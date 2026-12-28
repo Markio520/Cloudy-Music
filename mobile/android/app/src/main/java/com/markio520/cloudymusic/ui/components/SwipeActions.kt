@@ -3,9 +3,7 @@ package com.markio520.cloudymusic.ui.components
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
@@ -108,20 +108,29 @@ fun SwipeSongRow(
     }
     Box(
         modifier
-            .draggable(
-                state = rememberDraggableState { delta -> offset = (offset + delta).coerceIn(-full, 0f) },
-                orientation = Orientation.Horizontal,
-                enabled = enabled,
-                onDragStarted = {
-                    dragging = true
-                    if (reveal.openKey != key) reveal.openKey = null
-                },
-                onDragStopped = { velocity ->
-                    val toOpen = if (velocity > FlingSpeed) false else velocity < -FlingSpeed || offset < -full * 0.4f
-                    reveal.openKey = if (toOpen) key else null
-                    dragging = false
-                },
-            ),
+            .pointerInput(enabled, key, reveal, full) {
+                if (!enabled) return@pointerInput
+                val tracker = VelocityTracker()
+                val fling = 800.dp.toPx()
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragging = true
+                        tracker.resetTracking()
+                        if (reveal.openKey != key) reveal.openKey = null
+                    },
+                    onDragCancel = { dragging = false },
+                    onDragEnd = {
+                        val velocity = tracker.calculateVelocity().x
+                        val open = velocity < -fling || (velocity <= fling && offset < -full * 0.4f)
+                        reveal.openKey = if (open) key else null
+                        dragging = false
+                    },
+                    onHorizontalDrag = { change, delta ->
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        offset = (offset + delta).coerceIn(-full, 0f)
+                    },
+                )
+            },
     ) {
         content()
         val showActions by remember(key) { derivedStateOf { offset < 0f } }
@@ -148,8 +157,6 @@ fun SwipeSongRow(
         }
     }
 }
-
-private const val FlingSpeed = 800f
 
 @Composable
 private fun SwipeAction(icon: ImageVector, label: String, color: Color, onClick: () -> Unit) {

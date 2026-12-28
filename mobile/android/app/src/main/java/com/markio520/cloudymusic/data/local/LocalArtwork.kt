@@ -29,9 +29,14 @@ internal class ArtworkRequests<T : Any> {
         val key = uri to side
         while (true) {
             currentCoroutineContext().ensureActive()
-            val mine = CompletableDeferred<T>()
-            val pending = synchronized(loading) { loading.getOrPut(key) { mine } }
-            if (pending !== mine) {
+            var owner = false
+            val pending = synchronized(loading) {
+                loading.getOrPut(key) {
+                    owner = true
+                    CompletableDeferred()
+                }
+            }
+            if (!owner) {
                 try {
                     return pending.await()
                 } catch (_: CancellationException) {
@@ -45,14 +50,14 @@ internal class ArtworkRequests<T : Any> {
                     currentCoroutineContext().ensureActive()
                     read().also { currentCoroutineContext().ensureActive() }
                 }
-                mine.complete(result)
+                pending.complete(result)
                 return result
             } catch (error: Throwable) {
-                synchronized(loading) { loading.remove(key, mine) }
-                mine.completeExceptionally(error)
+                synchronized(loading) { loading.remove(key, pending) }
+                pending.completeExceptionally(error)
                 throw error
             } finally {
-                synchronized(loading) { loading.remove(key, mine) }
+                synchronized(loading) { loading.remove(key, pending) }
             }
         }
     }

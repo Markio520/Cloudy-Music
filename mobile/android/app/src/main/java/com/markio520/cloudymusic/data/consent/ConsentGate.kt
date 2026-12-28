@@ -21,7 +21,13 @@ class SharedPrefsConsentStorage(context: Context) : ConsentStorage {
     private val prefs = context.getSharedPreferences("consent", Context.MODE_PRIVATE)
     override fun acceptedVersion(): Int = prefs.getInt(KEY, 0)
     override fun saveAcceptedVersion(version: Int) {
-        prefs.edit().putInt(KEY, version).commit()
+        // The gate only opens after a durable write. A failed commit can still
+        // change the in-process preference, so restore its previous value too.
+        val previous = acceptedVersion()
+        if (!prefs.edit().putInt(KEY, version).commit()) {
+            prefs.edit().putInt(KEY, previous).apply()
+            throw java.io.IOException("无法保存同意状态")
+        }
     }
 
     private companion object {

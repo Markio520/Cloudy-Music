@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -28,9 +27,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
@@ -43,7 +44,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyType
  * `.srow`, `.ico-tile`, `.note`).
  */
 
-/** Plain 44dp round icon button without a filled background (mock `.ibtn`). */
+/** Keep the line glyph small, with a full touch target on both sides. */
 @Composable
 fun PlainIconButton(
     icon: ImageVector,
@@ -55,7 +56,7 @@ fun PlainIconButton(
 ) {
     Box(
         modifier = modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -136,7 +137,7 @@ fun GroupNote(text: String, modifier: Modifier = Modifier) {
         text = text,
         modifier = modifier.padding(start = 36.dp, end = 36.dp, top = 8.dp),
         style = MaterialTheme.typography.bodyMedium,
-        color = CloudyTheme.colors.inkMuted,
+        color = CloudyTheme.colors.inkSecondary,
     )
 }
 
@@ -225,35 +226,54 @@ fun GroupRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         leading?.invoke()
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                fontSize = CloudyType.Body,
-                fontWeight = titleWeight,
-                color = if (enabled) titleColor else c.inkMuted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!subtitle.isNullOrBlank()) {
+        val label: @Composable () -> Unit = {
+            Column {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = subtitleColor,
+                    text = title,
+                    fontSize = CloudyType.Body,
+                    fontWeight = titleWeight,
+                    color = if (enabled) titleColor else c.inkMuted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = subtitleColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
-        if (value != null || chevron) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!value.isNullOrBlank()) {
-                    Text(value, fontSize = CloudyType.Value, color = valueColor, maxLines = 1)
-                }
-                if (chevron) {
-                    Spacer(Modifier.width(2.dp))
-                    Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
+        if (value.isNullOrBlank()) {
+            Box(Modifier.weight(1f)) { label() }
+        } else {
+            // Measure the actual font and the space left by icons and switches.
+            // If they compete, keep the label intact and put the value below it.
+            Layout(
+                modifier = Modifier.weight(1f),
+                content = {
+                    label()
+                    Text(value, fontSize = CloudyType.Value, color = valueColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                },
+            ) { children, constraints ->
+                val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                val detail = children[1].measure(loose)
+                val room = constraints.maxWidth - detail.width - 10.dp.roundToPx()
+                val stacked = room < children[0].maxIntrinsicWidth(Constraints.Infinity)
+                val name = children[0].measure(if (stacked) loose else loose.copy(maxWidth = room))
+                val height = if (stacked) name.height + detail.height else maxOf(name.height, detail.height)
+                layout(constraints.maxWidth, height) {
+                    name.placeRelative(0, if (stacked) 0 else (height - name.height) / 2)
+                    if (stacked) detail.placeRelative(0, name.height)
+                    else detail.placeRelative(constraints.maxWidth - detail.width, (height - detail.height) / 2)
                 }
             }
+        }
+        if (chevron) {
+            Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
         }
         trailing?.invoke()
     }

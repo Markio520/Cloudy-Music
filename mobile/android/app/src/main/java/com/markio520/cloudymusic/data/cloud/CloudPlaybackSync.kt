@@ -132,8 +132,10 @@ internal suspend fun CloudSyncSession.syncPlayback(
     },
 ) {
     // The cloud skips an upload that was made without knowing its newest content. After reading that, try once more.
-    if (exchangePlayback(repo, prefs, upload, connected, check, exchange)) {
-        exchangePlayback(repo, prefs, upload, connected, check, exchange)
+    val expected = connectionVersion
+    val isCurrent = { connectionVersion == expected && connected() }
+    if (exchangePlayback(repo, prefs, upload, isCurrent, check, exchange, expected) && connectionVersion == expected) {
+        exchangePlayback(repo, prefs, upload, isCurrent, check, exchange, expected)
     }
 }
 
@@ -145,6 +147,7 @@ private suspend fun CloudSyncSession.exchangePlayback(
     connected: () -> Boolean,
     check: suspend (List<CloudChange>) -> CoreResult<List<CheckedChange>>,
     exchange: suspend (Long, List<CloudExtraUploadItem>) -> CoreResult<CloudExtrasOutcome>,
+    expected: Long,
 ): Boolean {
     val db = repo.db
     val version = JSONObject(db.getState("cloud_optional", "{}"))
@@ -267,6 +270,7 @@ private suspend fun CloudSyncSession.exchangePlayback(
     }
     var waiting = false
     db.writableDatabase.transaction {
+        if (connectionVersion != expected) return@transaction
         if (prefs.syncLyricOffsets) {
             val cloud = response.lyricOffset?.offsets?.filterValues { it != 0 }
                 ?.mapValues { it.value.toLong().coerceIn(LyricsUserPrefs.MIN_OFFSET_MS, LyricsUserPrefs.MAX_OFFSET_MS) }
@@ -291,12 +295,17 @@ private suspend fun CloudSyncSession.exchangePlayback(
         db.putState("cloud_optional", version.put("after", response.after).toString())
     }
     if (!connected()) return false
-    if (putBack || !rereading && (response.progress != null || response.queue != null)) {
+    val replaceOffer = putBack || !rereading && (response.progress != null || response.queue != null)
+    val offer = if (replaceOffer && !putBack) {
         val p = progress?.takeUnless { "progress" in refused }
         val q = queue?.takeUnless { "queue" in refused }
-        continuation.value = if (putBack || p == null && q == null) null else Coordinator.resolveRemoteContinuation(p, q, local)
+        if (p == null && q == null) null else Coordinator.resolveRemoteContinuation(p, q, local)
+    } else null
+    synchronized(this) {
+        if (connectionVersion != expected) return false
+        if (replaceOffer) continuation.value = offer
+        if (prefs.syncHistory && "history" !in refused) response.history?.let { history.value = it.songs }
     }
-    if (prefs.syncHistory && "history" !in refused) response.history?.let { history.value = it.songs }
     if (storageFull) throw CloudSyncFailure(STORAGE_FULL_MESSAGE, STORAGE_FULL)
     return upload && (rereading || waiting || refused.isNotEmpty())
 }

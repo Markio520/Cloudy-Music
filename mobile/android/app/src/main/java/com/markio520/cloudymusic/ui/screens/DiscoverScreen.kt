@@ -53,6 +53,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,7 +78,7 @@ import kotlinx.coroutines.delay
 
 /** Where the 每日推荐 label sits, as a fraction of the screen height (HB1/HB2: 316dp of 915dp). */
 private const val HERO_TOP_FRACTION = 0.345f
-private val HEADER_HEIGHT = 44.dp
+private val HEADER_HEIGHT = 52.dp
 private val HeartRed = Color(0xFFFF5A64)
 
 /**
@@ -117,7 +120,7 @@ fun DiscoverScreen(
     val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
     val ink = if (c.isDark) Color.White else Color(0xFF1D1D1F)
-    val sub = if (c.isDark) Color.White.copy(alpha = 0.7f) else Color(0xFF1D1D1F).copy(alpha = 0.6f)
+    val sub = if (c.isDark) Color.White.copy(alpha = 0.82f) else Color(0xFF1D1D1F).copy(alpha = 0.76f)
 
     // Greeting and date follow the clock (re-checked every minute).
     val now by produceState(LocalDateTime.now()) {
@@ -149,11 +152,17 @@ fun DiscoverScreen(
 
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         // With nothing to recommend yet the picture steps back so 导入 is on the first screen.
-        val heroGap = (maxHeight * (if (libraryEmpty) 0.2f else HERO_TOP_FRACTION) - statusTop - HEADER_HEIGHT).coerceAtLeast(24.dp)
-        // Keep all four 13sp labels on one line at 320dp / 130%, without shrinking text.
-        val tightTiles = maxWidth < 320.dp * LocalDensity.current.fontScale
-        val tileInset = if (tightTiles) 12.dp else 20.dp
-        val gap = if (tightTiles) 6.dp else 13.dp
+        // Keep the artist line on the shaded sky even when the font grows on short screens.
+        val scale = LocalDensity.current.fontScale
+        val heroTop = if (libraryEmpty) maxHeight * 0.2f else minOf(
+            maxHeight * HERO_TOP_FRACTION,
+            maxHeight * 0.45f - with(LocalDensity.current) { (if (dailyTracks.isEmpty()) 48.sp else 68.sp).toDp() },
+        )
+        val heroGap = (heroTop - statusTop - HEADER_HEIGHT).coerceAtLeast(12.dp)
+        val tightTiles = maxWidth < 320.dp * scale
+        val narrow = maxWidth < 244.dp * scale
+        val tileInset = if (narrow) 6.dp else if (tightTiles) 12.dp else 20.dp
+        val gap = if (narrow) 4.dp else if (tightTiles) 6.dp else 13.dp
         val tileSize = ((maxWidth - tileInset * 2 - gap * 3) / 4).coerceIn(56.dp, 110.dp)
 
         LazyColumn(
@@ -166,12 +175,14 @@ fun DiscoverScreen(
                         .fillMaxWidth()
                         .heightIn(min = HEADER_HEIGHT)
                         .then(longPressScene)
-                        .padding(start = 20.dp, end = 20.dp, top = 12.dp),
+                        .padding(start = 20.dp, end = 12.dp, top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = homeGreeting(now.hour),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).semantics {
+                            onLongClick("更换场景") { onOpenScenePicker(); true }
+                        },
                         style = sceneTextStyle(blur = 8.dp, alpha = 0.3f),
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
@@ -233,7 +244,7 @@ fun DiscoverScreen(
                             }
                         }
                         EntryTile(Modifier.weight(1f), tileSize, "私人 FM", "漫游", ink, sub, onPlayPrivateFm) {
-                            CoverArt(covers.first, tileSize, cornerRadius = 14.dp, seed = "home-fm")
+                            CoverArt(covers.first, tileSize, cornerRadius = 14.dp, seed = "home-fm", fallbackIcon = CloudyIcons.Wave)
                             if (ui.isPrivateFm && isPlaying) {
                                 AnimatedEqBars(
                                     isPlaying = true,
@@ -248,10 +259,10 @@ fun DiscoverScreen(
                             Modifier.weight(1f), tileSize, "最近添加", tileCountLabel(counts.recentAdded), ink, sub,
                             { onOpenRecentAdded(recentAdded) },
                         ) {
-                            CoverArt(covers.second, tileSize, cornerRadius = 14.dp, seed = "home-recent")
+                            CoverArt(covers.second, tileSize, cornerRadius = 14.dp, seed = "home-recent", fallbackIcon = CloudyIcons.Clock)
                         }
                         EntryTile(Modifier.weight(1f), tileSize, "无损音乐", tileCountLabel(counts.lossless), ink, sub, onOpenLossless) {
-                            CoverArt(covers.third, tileSize, cornerRadius = 14.dp, seed = "home-lossless")
+                            CoverArt(covers.third, tileSize, cornerRadius = 14.dp, seed = "home-lossless", fallbackIcon = CloudyIcons.Disc)
                         }
                     }
                 }
@@ -284,12 +295,12 @@ fun DiscoverScreen(
                             color = sub,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable(onClick = onOpenRecentPlays)
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                .clickable(onClickLabel = "查看全部最近播放", onClick = onOpenRecentPlays)
+                                .padding(horizontal = 12.dp, vertical = 16.dp),
                         )
                     }
                 }
-                itemsIndexed(recentPlays, key = { _, t -> "home_recent_${t.identityKey}" }) { index, track ->
+                itemsIndexed(recentPlays, key = { i, t -> "home_recent_${i}_${t.identityKey}" }) { index, track ->
                     RecentRow(
                         modifier = Modifier.staggerIn(staggerGate, index),
                         track = track,
@@ -330,14 +341,16 @@ private fun DailyHero(
             style = shadowed,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
-            color = Color.White.copy(alpha = 0.85f),
+            color = Color.White,
         )
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(
                 Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClickLabel = "打开每日推荐", onClick = onOpen),
+                    .clickable(onClickLabel = "打开每日推荐", role = Role.Button, onClick = onOpen)
+                    .heightIn(min = 48.dp),
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(
                     text = title,
@@ -354,7 +367,7 @@ private fun DailyHero(
                         text = artists,
                         style = shadowed,
                         fontSize = 12.5.sp,
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
@@ -365,7 +378,7 @@ private fun DailyHero(
                 Spacer(Modifier.width(12.dp))
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(48.dp)
                         .cssShadow(CircleShape, CloudyShadows.PlayButton)
                         .clip(CircleShape)
                         .background(Color.White)
@@ -397,7 +410,7 @@ private fun EntryTile(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClickLabel = title,
+                role = Role.Button,
                 onClick = onClick,
             ),
     ) {
@@ -417,7 +430,7 @@ private fun EntryTile(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 7.dp).heightIn(
-                min = with(LocalDensity.current) { if (size < 53.dp * fontScale) 40.sp.toDp() else 0.dp },
+                min = with(LocalDensity.current) { if (size < 52.dp * fontScale) 40.sp.toDp() else 0.dp },
             ),
         )
         Text(text = meta, fontSize = 11.5.sp, color = sub, maxLines = 1)
@@ -464,7 +477,7 @@ private fun RecentRow(
         }
         Box(
             Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .clickable(onClickLabel = if (isFavorite) "取消喜欢" else "喜欢", onClick = onToggleFavorite),
             contentAlignment = Alignment.Center,

@@ -2,6 +2,7 @@ package com.markio520.cloudymusic.data.download
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
 import java.util.Locale
 
@@ -74,7 +75,10 @@ data class DownloadTask(
     /** Length and ETag / Last-Modified of the remote file the partial data came from. */
     val partTotalBytes: Long = 0L,
     val partValidator: String = "",
+    /** Only library cleanup can be retried. The former path may already name a different file. */
+    val fileRemoved: Boolean = false,
 ) {
+    internal val hasCompletedFile: Boolean get() = status == DownloadStatus.COMPLETED && !fileRemoved
     val isActive: Boolean
         get() = status == DownloadStatus.QUEUED ||
             status == DownloadStatus.DOWNLOADING ||
@@ -125,6 +129,7 @@ data class DownloadTask(
         put("completedAt", completedAt)
         put("partTotalBytes", partTotalBytes)
         put("partValidator", partValidator)
+        if (fileRemoved) put("fileRemoved", true)
     }
 
     companion object {
@@ -165,6 +170,7 @@ data class DownloadTask(
                 completedAt = obj.optLong("completedAt", 0L),
                 partTotalBytes = obj.optLong("partTotalBytes", 0L),
                 partValidator = obj.optString("partValidator", ""),
+                fileRemoved = obj.optBoolean("fileRemoved", false),
             )
         }
     }
@@ -466,17 +472,24 @@ object DownloadStateCodec {
         return arr.toString()
     }
 
-    fun decodeTasks(raw: String): List<DownloadTask> {
-        if (raw.isBlank()) return emptyList()
+    fun decodeTasks(raw: String): List<DownloadTask> = decodeSnapshot(raw)?.tasks.orEmpty()
+
+    internal data class Snapshot(val tasks: List<DownloadTask>, val complete: Boolean)
+
+    /** A valid empty array is authoritative. A damaged document must not trigger orphan cleanup. */
+    internal fun decodeSnapshot(raw: String): Snapshot? {
+        if (raw.isBlank()) return null
         return runCatching {
-            val arr = JSONArray(raw)
-            buildList(arr.length()) {
+            val input = JSONTokener(raw)
+            val arr = JSONArray(input)
+            val tasks = buildList<DownloadTask>(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     DownloadTask.fromJson(obj)?.let { add(it) }
                 }
             }
-        }.getOrDefault(emptyList())
+            Snapshot(tasks, tasks.size == arr.length() && input.nextClean() == '\u0000')
+        }.getOrNull()
     }
 
     /**

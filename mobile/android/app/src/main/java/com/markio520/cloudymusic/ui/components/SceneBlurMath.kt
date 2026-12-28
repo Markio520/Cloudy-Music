@@ -16,31 +16,24 @@ object StackBlur {
         val out = IntArray(pixels.size)
         val line = IntArray(max(width, height))
         val blurred = IntArray(max(width, height))
-        val channels = Array(4) { IntArray(pixels.size) }
-        for (i in pixels.indices) {
-            val p = pixels[i]
-            channels[0][i] = (p ushr 24) and 0xFF
-            channels[1][i] = (p ushr 16) and 0xFF
-            channels[2][i] = (p ushr 8) and 0xFF
-            channels[3][i] = p and 0xFF
-        }
-        for (ch in channels) {
-            // Horizontal pass
+        // Reuse the horizontal scratch buffer for all four channels. Pack
+        // each vertical pass straight into the output, leaving pixels intact.
+        val horizontal = IntArray(pixels.size)
+        for (shift in 0..24 step 8) {
             for (y in 0 until height) {
                 val row = y * width
-                for (x in 0 until width) line[x] = ch[row + x]
+                for (x in 0 until width) line[x] = (pixels[row + x] ushr shift) and 0xFF
                 blurLine(line, blurred, width, radius)
-                for (x in 0 until width) ch[row + x] = blurred[x]
+                blurred.copyInto(horizontal, row, 0, width)
             }
-            // Vertical pass
             for (x in 0 until width) {
-                for (y in 0 until height) line[y] = ch[y * width + x]
+                for (y in 0 until height) line[y] = horizontal[y * width + x]
                 blurLine(line, blurred, height, radius)
-                for (y in 0 until height) ch[y * width + x] = blurred[y]
+                for (y in 0 until height) {
+                    val i = y * width + x
+                    out[i] = out[i] or (blurred[y] shl shift)
+                }
             }
-        }
-        for (i in out.indices) {
-            out[i] = (channels[0][i] shl 24) or (channels[1][i] shl 16) or (channels[2][i] shl 8) or channels[3][i]
         }
         return out
     }
@@ -213,25 +206,27 @@ class SceneLightness(internal val rows: FloatArray) {
             val left = (width - w) / 2
             val top = (height - h) / 2
             val count = minOf(ROWS, h)
+            val values = FloatArray(w * ((h + count - 1) / count))
             return SceneLightness(
                 FloatArray(count) { row ->
-                    val values = ArrayList<Float>()
+                    var size = 0
                     for (y in top + h * row / count until top + h * (row + 1) / count) {
-                        for (x in left until left + w) values += toSrgb(luminance(pixels[y * width + x]))
+                        for (x in left until left + w) values[size++] = luminance(pixels[y * width + x])
                     }
-                    values.sort()
-                    values[(values.lastIndex * PERCENTILE).roundToInt()]
+                    // sRGB is monotone, so only the selected pixel needs conversion.
+                    values.sort(0, size)
+                    toSrgb(values[((size - 1) * PERCENTILE).roundToInt()])
                 },
             )
         }
 
-        internal fun luminance(argb: Int): Float {
-            fun linear(channel: Int): Float {
-                val s = (channel and 0xFF) / 255f
-                return if (s <= 0.04045f) s / 12.92f else ((s + 0.055f) / 1.055f).pow(2.4f)
-            }
-            return 0.2126f * linear(argb shr 16) + 0.7152f * linear(argb shr 8) + 0.0722f * linear(argb)
+        private val linear = FloatArray(256) {
+            val s = it / 255f
+            if (s <= 0.04045f) s / 12.92f else ((s + 0.055f) / 1.055f).pow(2.4f)
         }
+
+        internal fun luminance(argb: Int): Float =
+            0.2126f * linear[(argb ushr 16) and 0xFF] + 0.7152f * linear[(argb ushr 8) and 0xFF] + 0.0722f * linear[argb and 0xFF]
 
         internal fun toSrgb(linear: Float): Float =
             if (linear <= 0.0031308f) linear * 12.92f else 1.055f * linear.pow(1 / 2.4f) - 0.055f
@@ -262,14 +257,15 @@ object SceneShade {
 
     fun extra(lightness: SceneLightness, mode: SceneMode, dark: Boolean): List<SceneStop> {
         val bands = if (mode == SceneMode.HOME) home else player
+        val tint = if (mode == SceneMode.HOME) SceneGradients.homeTint(dark) else emptyList()
         val shades = bands.map { band ->
             val picture = lightness.between(band.from, band.to) * if (mode == SceneMode.HOME && dark) BlurMath.DARK_DIM else 1f
             (0..4).maxOf { step ->
                 val at = band.from + (band.to - band.from) * step / 4
                 val shade = if (mode == SceneMode.HOME) SceneGradients.alphaAt(SceneGradients.homeShadeBand, at) else SceneGradients.alphaAt(SceneGradients.playerShade, at)
-                val top = if (mode == SceneMode.HOME && at < 0.16f) SceneGradients.alphaAt(SceneGradients.homeTint(dark), at) else 0f
+                val top = if (mode == SceneMode.HOME && at < 0.16f) SceneGradients.alphaAt(tint, at) else 0f
                 // The light wash over the lower part comes on top and lightens what is behind the text further.
-                val wash = if (mode == SceneMode.HOME && at > 0.3f && !dark) SceneGradients.alphaAt(SceneGradients.homeTint(dark), at) else 0f
+                val wash = if (mode == SceneMode.HOME && at > 0.3f && !dark) SceneGradients.alphaAt(tint, at) else 0f
                 val through = (1 - shade) * (1 - top)
                 if (needed(picture, through, band.contrast) == 0f) 0f
                 else needed(picture * through * (1 - wash) + wash, 1f, band.contrast)

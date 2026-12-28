@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -160,9 +161,8 @@ fun ScanManageScreen(
                                 )
                             }
                         }
-                        Row(
+                        FlowRow(
                             modifier = Modifier.padding(top = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             CloudyPrimaryButton(
@@ -171,16 +171,17 @@ fun ScanManageScreen(
                                 enabled = !isScanning,
                                 onClick = onIncrementalScan,
                                 compact = true,
+                                modifier = Modifier.heightIn(min = 48.dp),
                             )
                             Text(
                                 text = if (isScanning) "停止" else "完整重新扫描",
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button, onClick = if (isScanning) onStopScan else onRescanAll)
-                                    .padding(vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 16.dp),
                                 fontSize = CloudyType.Control,
                                 fontWeight = FontWeight.SemiBold,
-                                color = c.accent,
+                                color = c.accentInk,
                             )
                         }
                     }
@@ -202,7 +203,7 @@ fun ScanManageScreen(
                     }
                     GroupRow(
                         title = "添加文件夹…",
-                        titleColor = c.accent,
+                        titleColor = c.accentInk,
                         titleWeight = FontWeight.SemiBold,
                         leading = { Icon(CloudyIcons.Add, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
                         chevron = false,
@@ -272,7 +273,7 @@ fun ScanManageScreen(
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                     fontSize = CloudyType.Control,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = c.accent,
+                                    color = c.accentInk,
                                 )
                             }
                         }
@@ -399,7 +400,7 @@ private fun ScanFolderRow(
     val status = buildList {
         add("${entry.trackCount} 首")
         if (!entry.enabled) add("已停用")
-        if (!entry.permissionValid) add("权限失效，需重新授权")
+        if (!entry.permissionValid) add(if (entry.enabled) "权限失效，点按重新授权" else "权限失效，需重新授权")
     }.joinToString(" · ")
     GroupRow(
         title = entry.displayName,
@@ -409,7 +410,7 @@ private fun ScanFolderRow(
         leading = { Icon(CloudyIcons.Folder, null, tint = c.inkSecondary, modifier = Modifier.size(22.dp)) },
         chevron = false,
         divider = divider,
-        onClick = { menu = true },
+        onClick = if (!entry.permissionValid && entry.enabled) onReauthorize else ({ menu = true }),
         trailing = {
             Box {
                 PlainIconButton(
@@ -418,7 +419,7 @@ private fun ScanFolderRow(
                     onClick = { menu = true },
                     tint = c.inkMuted,
                     iconSize = 18.dp,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                 )
                 CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }) {
                     CloudyMenuItem(

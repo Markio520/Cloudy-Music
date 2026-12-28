@@ -2,8 +2,10 @@ package com.markio520.cloudymusic.data.recommend
 
 import com.markio520.cloudymusic.data.local.CloudyDatabase
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.model.mediaStoreAlbumId
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.ln
@@ -166,10 +168,11 @@ object RecommendationEngine {
                 val signal = computeRawTrackAffinity(isFav, stats)
                 if (signal == 0.0) continue
 
-                for (artistToken in splitArtists(t.artist)) {
+                val artists = splitArtists(t.artist)
+                for (artistToken in artists) {
                     artistScores[artistToken] = (artistScores[artistToken] ?: 0.0) + signal
                 }
-                val albumToken = normalizeAlbum(t.album)
+                val albumToken = affinityAlbum(t, artists)
                 if (albumToken.isNotEmpty()) {
                     albumScores[albumToken] = (albumScores[albumToken] ?: 0.0) + signal
                 }
@@ -308,7 +311,7 @@ object RecommendationEngine {
         }
 
         // 9. Frequent album affinity
-        val albumToken = normalizeAlbum(track.album)
+        val albumToken = affinityAlbum(track, artistTokens)
         val albumAffinity = if (albumToken.isNotEmpty()) profile.albumScores[albumToken] ?: 0.0 else 0.0
         if (albumAffinity > 8.0) {
             val albumBoost = min(12.0, ln(1.0 + albumAffinity) * 3.6)
@@ -686,6 +689,16 @@ object RecommendationEngine {
 
     internal fun normalizeAlbum(album: String): String = normalizeToken(album)
 
+    // MediaStore groups a compilation even when the individual performers differ.
+    // A title alone (e.g. “精选”) is not evidence of a shared release.
+    private fun affinityAlbum(track: TrackItem, artists: List<String>): String {
+        val title = normalizeAlbum(track.album)
+        if (title.isEmpty()) return ""
+        track.mediaStoreAlbumId()?.let { return "media:$it" }
+        val primary = artists.firstOrNull() ?: return ""
+        return "album:${primary.length}:$primary:$title"
+    }
+
     internal fun splitArtists(artist: String): List<String> {
         if (artist.isBlank()) return emptyList()
         return artist.split(ARTIST_SPLIT_REGEX)
@@ -757,6 +770,7 @@ class PrivateFmEngine(
         avoidKeys: Set<String> = emptySet(),
     ): List<RecommendedTrack> {
         purgeExcludedFromQueue()
+        if (avoidKeys.isNotEmpty()) queue.removeAll { it.track.identityKey in avoidKeys }
         if (queue.size >= minSize) return queue.toList()
 
         val eligible = allTracks
@@ -779,7 +793,7 @@ class PrivateFmEngine(
         }
         if (candidates.isEmpty()) return queue.toList()
 
-        val dateKey = LocalDate.now().toString()
+        val dateKey = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate().toString()
         val profile = RecommendationEngine.buildAffinityProfile(allTracks, favoriteKeys, playStats, preferences, dateKey)
         val rng = Random((randomSeed ?: nowMs) xor (++refillCounter * -7046029254386353131L))
 

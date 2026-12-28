@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,7 +28,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -136,7 +136,7 @@ fun TrackActionBottomSheet(
 }
 
 /** Extra bottom room a list needs while [BatchActionBar] floats over it. */
-internal val BatchActionBarSpace = 124.dp
+internal val BatchActionBarSpace = 140.dp
 
 /**
  * Reusable batch selection action bar (B01).
@@ -151,10 +151,10 @@ fun BatchActionBar(
     onAppendToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onFavorite: () -> Unit,
+    modifier: Modifier = Modifier,
     onDownload: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     removeLabel: String = "移除",
-    modifier: Modifier = Modifier,
     onMoveToPlaylist: (() -> Unit)? = null,
     allFavorited: Boolean = false,
     onInvert: (() -> Unit)? = null,
@@ -177,21 +177,18 @@ fun BatchActionBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "已选 $selectedCount / $totalVisibleCount 首",
-                    fontSize = CloudyType.Value,
-                    fontWeight = FontWeight.Bold,
-                    color = c.inkPrimary,
-                )
-                TextButton(onClick = onToggleSelectAll, enabled = totalVisibleCount > 0) {
-                    Text(if (allSelected) "取消全选" else "全选", color = c.accent, fontSize = CloudyType.Secondary)
-                }
-                if (onInvert != null && !allSelected && selectedCount > 0) TextButton(onClick = onInvert) {
-                    Text("反选", color = c.accent, fontSize = CloudyType.Secondary)
-                }
+            Text(
+                text = "已选 $selectedCount / $totalVisibleCount 首",
+                modifier = Modifier.weight(1f),
+                fontSize = CloudyType.Value,
+                fontWeight = FontWeight.Bold,
+                color = c.inkPrimary,
+            )
+            BatchSelectionButton(if (allSelected) "取消全选" else "全选", totalVisibleCount > 0, onToggleSelectAll)
+            if (onInvert != null && !allSelected && selectedCount > 0) {
+                BatchSelectionButton("反选", true, onInvert)
             }
-            IconButton(onClick = onExit, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onExit, modifier = Modifier.size(48.dp)) {
                 Icon(CloudyIcons.Close, contentDescription = "退出批量选择", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
             }
         }
@@ -214,24 +211,43 @@ fun BatchActionBar(
 }
 
 @Composable
+private fun BatchSelectionButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Box(
+        modifier = Modifier
+            .widthIn(min = 48.dp)
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = if (enabled) c.accentInk else c.inkMuted, fontSize = CloudyType.Secondary)
+    }
+}
+
+@Composable
 private fun BatchPill(label: String, enabled: Boolean, onClick: () -> Unit, danger: Boolean = false) {
     val c = CloudyTheme.colors
     val bg = when {
-        !enabled -> c.hoverVeil.copy(alpha = 0.4f)
+        !enabled -> c.segTrack
         danger -> c.danger.copy(alpha = 0.14f)
         else -> c.accent.copy(alpha = 0.14f)
     }
     val fg = when {
         !enabled -> c.inkMuted
-        danger -> c.danger
-        else -> c.accent
+        danger -> c.dangerInk
+        else -> c.accentInk
     }
     Box(
         modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(vertical = 4.dp)
             .clip(CircleShape)
             .background(bg)
-            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(label, fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, color = fg)
     }

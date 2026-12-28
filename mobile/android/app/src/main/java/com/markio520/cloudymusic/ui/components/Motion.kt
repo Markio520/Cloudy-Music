@@ -224,11 +224,11 @@ fun Modifier.pressScale(enabled: Boolean = true): Modifier = if (!enabled) this 
  * Heart toggle bounce: when [liked] turns on, the icon pops (1 → 1.3 → 1 with a bouncy spring);
  * turning off gives a small dip. Nothing happens on first composition.
  */
-fun Modifier.heartBounce(liked: Boolean): Modifier = composed {
-    if (LocalReduceMotion.current) return@composed this
-    val factor = remember { Animatable(1f) }
-    var previous by remember { mutableStateOf(liked) }
-    LaunchedEffect(liked) {
+fun Modifier.heartBounce(liked: Boolean, key: Any? = null): Modifier = composed {
+    if (stillDecor()) return@composed this
+    val factor = remember(key) { Animatable(1f) }
+    var previous by remember(key) { mutableStateOf(liked) }
+    LaunchedEffect(liked, key) {
         if (previous == liked) return@LaunchedEffect
         previous = liked
         if (liked) {
@@ -334,8 +334,9 @@ fun animatedProgress(progress: () -> Float): androidx.compose.runtime.State<Floa
 fun Modifier.dialogEnter(): Modifier = composed {
     val reduce = LocalReduceMotion.current
     val progress = remember { Animatable(if (reduce) 1f else 0f) }
-    LaunchedEffect(Unit) {
-        if (!reduce) launch { progress.animateTo(1f, tween(Motion.MEDIUM, easing = Motion.Decelerate)) }
+    LaunchedEffect(reduce) {
+        if (reduce) progress.snapTo(1f)
+        else progress.animateTo(1f, tween(Motion.MEDIUM, easing = Motion.Decelerate))
     }
     graphicsLayer {
         val p = progress.value

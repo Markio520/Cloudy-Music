@@ -32,6 +32,7 @@ import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.core.AccountProfile
 import com.markio520.cloudymusic.core.AuthorizedDevice
 import com.markio520.cloudymusic.core.CloudDevice
+import com.markio520.cloudymusic.data.CloudyRepository.Binding
 import com.markio520.cloudymusic.core.CoreResult
 import com.markio520.cloudymusic.core.DeviceLimitMeta
 import com.markio520.cloudymusic.core.DevicePairingInvite
@@ -47,6 +48,7 @@ import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.InstalledSourcePack
 import com.markio520.cloudymusic.model.PlayerStageStyle
 import com.markio520.cloudymusic.model.PlaylistItem
+import com.markio520.cloudymusic.model.PlaylistRemoveUndo
 import com.markio520.cloudymusic.model.PlaylistSort
 import com.markio520.cloudymusic.model.arrangePlaylists
 import com.markio520.cloudymusic.model.playlistFileName
@@ -68,6 +70,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -205,8 +208,11 @@ data class MainUiState(
     val searchError: String? = null,
     // Private Cloud
     val cloudDevice: CloudDevice? = null,
+    val cloudVersion: Long = 0L,
     /** First-run 用户协议 / 隐私政策 consent given (see [com.markio520.cloudymusic.data.consent.ConsentGate]). */
     val consentAccepted: Boolean = true,
+    val savingConsent: Boolean = false,
+    val consentSaveFailed: Boolean = false,
     val accountProfile: AccountProfile? = null,
     val myDevices: List<AuthorizedDevice> = emptyList(),
     val isSyncing: Boolean = false,
@@ -236,7 +242,7 @@ data class MainUiState(
     val recentClearUndo: com.markio520.cloudymusic.model.RecentClearUndo? = null,
     val playlistExtraMeta: Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta> = emptyMap(),
     val playlistImportRecords: Map<String, com.markio520.cloudymusic.model.PlaylistImportRecord> = emptyMap(),
-    val playlistRemoveUndo: com.markio520.cloudymusic.model.PlaylistRemoveUndo? = null,
+    val playlistRemoveUndo: PlaylistRemoveUndo? = null,
     val lyricsPrefs: com.markio520.cloudymusic.model.LyricsUserPrefs = com.markio520.cloudymusic.model.LyricsUserPrefs(),
     val scanConfig: com.markio520.cloudymusic.data.local.ScanConfig = com.markio520.cloudymusic.data.local.ScanConfig(),
     val mediaStoreExtra: com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata = com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata(emptyMap(), emptyMap(), emptyMap()),
@@ -344,7 +350,49 @@ data class MainUiState(
     )
 }
 
+// Callbacks can outlive the UI that displayed them, including while a second notice
+// with the same title is waiting for the next frame.
+internal fun MutableStateFlow<MainUiState>.claimPlaylistUndo(expected: PlaylistRemoveUndo): Boolean =
+    getAndUpdate { if (it.playlistRemoveUndo === expected) it.copy(playlistRemoveUndo = null) else it }
+        .playlistRemoveUndo === expected
+
+internal fun MutableStateFlow<MainUiState>.consumeSnackbar(message: String, action: Pair<String, () -> Unit>?): Boolean {
+    val prior = getAndUpdate {
+        if (it.snackbarMessage == message && it.snackbarAction === action) {
+            it.copy(snackbarMessage = null, snackbarAction = null)
+        } else it
+    }
+    return prior.snackbarMessage == message && prior.snackbarAction === action
+}
+
 private const val NAVIGATION = "navigation"
+
+/** UI-thread ownership. An expired timer must not commit a later deletion of the same list. */
+internal class PendingPlaylistDeletes {
+    class Ticket(val id: String) {
+        var committing = false
+    }
+
+    private val tickets = mutableMapOf<String, Ticket>()
+
+    operator fun contains(id: String) = id in tickets
+
+    fun begin(id: String): Ticket? =
+        if (id in tickets) null else Ticket(id).also { tickets[id] = it }
+
+    fun undo(ticket: Ticket): Boolean =
+        !ticket.committing && tickets.remove(ticket.id, ticket)
+
+    fun claim(ticket: Ticket): Boolean {
+        if (tickets[ticket.id] !== ticket || ticket.committing) return false
+        ticket.committing = true
+        return true
+    }
+
+    fun finish(ticket: Ticket) {
+        tickets.remove(ticket.id, ticket)
+    }
+}
 
 class MainViewModel(application: Application, saved: SavedStateHandle) : AndroidViewModel(application) {
 
@@ -393,6 +441,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     val sheets = RootSheets()
 
     private var approvalPollJob: Job? = null
+    private var inviteJob: Job? = null
     private var syncJob: Job? = null
     private var profileJob: Job? = null
     private var searchJob: Job? = null
@@ -402,7 +451,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     private var favoriteRead: Job? = null
     private var createJob: Job? = null
     /** Playlists that are gone from the pages but can still be brought back. */
-    private val deletedPlaylists = mutableSetOf<String>()
+    private val deletedPlaylists = PendingPlaylistDeletes()
     private var reorderJob: Job? = null
     private var importJob: Job? = null
     private val libraryReads = Mutex()
@@ -417,6 +466,13 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             refreshLibrary()
         }
         viewModelScope.launch { playback.recentUpdates.collect { refreshRecents() } }
+        viewModelScope.launch { downloadManager.notices.collect { showMessage(it) } }
+        viewModelScope.launch {
+            playbackState.map { it.playSource }.distinctUntilChanged().collect { source ->
+                val fm = source == com.markio520.cloudymusic.data.stats.ListeningPlaySources.FM
+                _ui.update { if (it.isPrivateFm == fm) it else it.copy(isPrivateFm = fm) }
+            }
+        }
         viewModelScope.launch {
             playback.favoriteUpdates.collect { (key, liked) ->
                 _ui.update { st ->
@@ -467,6 +523,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                         tapSongMode = repo.getTapSongMode(),
                         searchHistory = repo.getSearchHistory(),
                         cloudDevice = savedDevice,
+                        cloudVersion = repo.cloud.connectionVersion,
                         lastSyncAt = repo.getLastSyncTimestamp(),
                         playlistExtraMeta = extraMeta,
                         playlistImportRecords = importRecords?.records.orEmpty(),
@@ -497,11 +554,27 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
 
     /** 「同意并继续」. */
     fun acceptConsent() {
-        app.consent.accept()
-        _ui.update { it.copy(consentAccepted = true) }
+        if (_ui.value.savingConsent || _ui.value.consentAccepted) return
+        _ui.update { it.copy(savingConsent = true, consentSaveFailed = false) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { app.consent.accept() }
+                _ui.update { it.copy(consentAccepted = true, savingConsent = false) }
+            } catch (_: java.io.IOException) {
+                _ui.update { it.copy(savingConsent = false, consentSaveFailed = true) }
+            }
+        }
     }
 
-    fun diagnostics(): String {
+    suspend fun diagnostics(): String {
+        val owner = cloudOwner()
+        val lastSync = if (owner.device == null) 0L else withContext(Dispatchers.IO) {
+            try {
+                repo.getLastSyncTimestamp()
+            } catch (_: android.database.sqlite.SQLiteException) {
+                0L
+            }
+        }
         val st = _ui.value
         return diagnosticsText(
             DiagnosticFacts(
@@ -512,7 +585,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 playlistCount = st.playlists.size,
                 sourcePackCount = st.sourcePacks.size,
                 cloudConnected = st.cloudDevice != null,
-                lastSyncAt = st.lastSyncAt,
+                lastSyncAt = if (owner.matches(st.cloudDevice, repo.cloud.connectionVersion)) lastSync else 0L,
                 playback = playback.state.value,
                 downloads = downloadTasks.value,
             ),
@@ -592,11 +665,23 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     fun setCustomAccent(argb: Long) {
-        viewModelScope.launch(preferences) {
-            repo.setCustomAccent(argb)
-            repo.setAccentPreset(AccentPreset.CUSTOM)
-        }
         _ui.update { it.copy(accentPreset = AccentPreset.CUSTOM, accentCustom = argb) }
+        viewModelScope.launch(preferences) {
+            try {
+                repo.selectCustomAccent(argb)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                val saved = repo.getCustomAccent()
+                val preset = repo.getAccentPreset()
+                _ui.update {
+                    if (it.accentCustom != argb) it else it.copy(
+                        accentCustom = saved,
+                        accentPreset = if (it.accentPreset == AccentPreset.CUSTOM) preset else it.accentPreset,
+                    )
+                }
+                showMessage("自定义主题色未保存，请检查存储空间")
+            }
+        }
     }
 
     fun setSourceFailover(on: Boolean) {
@@ -719,9 +804,8 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         _ui.update { it.copy(tapSongMode = mode) }
     }
 
-    fun clearSnackbar() {
-        _ui.update { it.copy(snackbarMessage = null, snackbarAction = null) }
-    }
+    fun consumeSnackbar(message: String, action: Pair<String, () -> Unit>?): Boolean =
+        _ui.consumeSnackbar(message, action)
 
     fun showMessage(msg: String) {
         _ui.update { it.copy(snackbarMessage = msg, snackbarAction = null) }
@@ -745,13 +829,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     // --- Private FM ---
 
     fun playPrivateFm() {
-        val state = _ui.value
-        if (state.isPrivateFm && playbackState.value.currentTrack != null) {
-            playback.resumePlayback()
-            openPlayer()
-            return
-        }
-        music.playFm { _ui.update { it.copy(isPrivateFm = true, isPlayerExpanded = true) } }
+        music.playFm { _ui.update { it.copy(isPlayerExpanded = true) } }
     }
 
     // --- Local Library ---
@@ -767,7 +845,9 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                     // Keep the same list when nothing changed: search and recommendations rebuild on a new one.
                     _ui.value.localTracks.takeIf { it == read } ?: read
                 }
-                val conflicts = repo.getConflictNotices()
+                val device = _ui.value.cloudDevice
+                val connection = repo.cloud.connectionVersion
+                val conflicts = if (device == null) emptyList() else repo.getConflictNotices()
                 val imports = withContext(Dispatchers.IO) { repo.loadPlaylistImportRecords() }?.records
                 // The MediaStore details only change with a scan, which clears them.
                 val msExtra = _ui.value.mediaStoreExtra.takeIf { mediaStoreRead } ?: readMediaStoreExtra()
@@ -780,7 +860,9 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                         localTracks = local,
                         libraryReady = true,
                         mediaStoreExtra = msExtra,
-                        syncConflicts = conflicts,
+                        syncConflicts = if (it.cloudDevice == device && repo.cloud.connectionVersion == connection) {
+                            conflicts
+                        } else it.syncConflicts,
                         playlistImportRecords = imports ?: it.playlistImportRecords,
                         activeCollection = if (col?.id == "virtual_local") {
                             col.copy(tracks = local, subtitle = "${local.size} 首本地音频")
@@ -912,7 +994,9 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     fun playNow(track: TrackItem) {
-        if (_ui.value.isSearchVisible && !_ui.value.isPrivateFm) playback.setPlaySource("search")
+        if (_ui.value.isSearchVisible &&
+            playbackState.value.playSource != com.markio520.cloudymusic.data.stats.ListeningPlaySources.FM
+        ) playback.setPlaySource("search")
         playback.insert(track, true, ::showMessage)
     }
 
@@ -968,12 +1052,14 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         if (tracks.isEmpty()) return
         val available = tracks.filter { it.playable }
         if (available.isEmpty()) return showMessage("这些歌都放不了，播放队列没有变")
-        _ui.update { it.copy(isPrivateFm = false) }
         val skipped = if (available.size != tracks.size) "已跳过 ${tracks.size - available.size} 首放不了的歌曲" else ""
         if (skipped.isNotEmpty()) showMessage(skipped)
-        playback.setPlaySource(source)
-        playback.playQueue(available, tracks.take(index.coerceAtLeast(0)).count { it.playable }, startPositionMs) {
-            showUndoable(listOf("已替换播放列表", skipped).filter { it.isNotEmpty() }.joinToString("，"), ::undoLastQueueChange)
+        playback.playQueue(available, tracks.take(index.coerceAtLeast(0)).count { it.playable }, startPositionMs, source = source) {
+            val undoId = playbackState.value.queueUndo?.id
+            showUndoable(listOf("已替换播放列表", skipped).filter { it.isNotEmpty() }.joinToString("，")) {
+                if (undoId != null && playbackState.value.queueUndo?.id == undoId) undoLastQueueChange()
+                else showMessage("播放队列已变化，无法撤销这次替换")
+            }
         }
     }
 
@@ -1012,7 +1098,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
      * time to undo is over, so undoing has nothing to repair.
      */
     fun deletePlaylist(id: String) {
-        if (!deletedPlaylists.add(id)) return
+        val ticket = deletedPlaylists.begin(id) ?: return
         _ui.update { it.withoutPlaylist(id) }
         refreshPlaylists()
         viewModelScope.launch {
@@ -1020,20 +1106,24 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 delay(PLAYLIST_UNDO_MS)
             } finally {
                 // Also when the app is closed in the meantime.
-                if (id in deletedPlaylists) withContext(kotlinx.coroutines.NonCancellable) {
+                if (deletedPlaylists.claim(ticket)) withContext(kotlinx.coroutines.NonCancellable) {
                     try {
                         repo.deletePlaylist(id)
                         PlaylistCovers.delete(app, id)
                         _ui.update { it.copy(playlistImportRecords = it.playlistImportRecords - id) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        showMessage("删除未完成，请检查存储空间后重试")
                     } finally {
-                        deletedPlaylists.remove(id)
+                        deletedPlaylists.finish(ticket)
                         refreshPlaylists()
                     }
                 }
             }
         }
         showUndoable("已删除歌单") {
-            if (deletedPlaylists.remove(id)) refreshPlaylists() else showMessage("歌单已经删除")
+            if (deletedPlaylists.undo(ticket)) refreshPlaylists() else showMessage("撤销时间已过")
         }
     }
 
@@ -1100,36 +1190,26 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
 
     fun removeTrackFromPlaylist(playlistId: String, track: TrackItem) {
         viewModelScope.launch {
-            val currentTracks = if (_ui.value.activePlaylist?.id == playlistId) {
-                _ui.value.activePlaylistTracks
-            } else {
-                repo.getPlaylistTracks(playlistId)
-            }
-            val idx = currentTracks.indexOfFirst { it.identityKey == track.identityKey }
-            val undo = if (idx >= 0) {
-                com.markio520.cloudymusic.model.createPlaylistRemoveUndo(playlistId, currentTracks, idx)
-            } else null
-            repo.removeTrackFromPlaylist(playlistId, track)
+            val (before, removed) = removeSongs(playlistId, listOf(track)) ?: return@launch
+            val idx = before.indexOf(track.identityKey)
+            val undo = PlaylistRemoveUndo(
+                playlistId, removed.single(), idx, before.getOrNull(idx - 1), before.getOrNull(idx + 1),
+            )
             _ui.update { it.copy(playlistRemoveUndo = undo) }
-            refreshPlaylists()
             showMessage("已从歌单移除「${track.title}」")
         }
     }
 
-    fun undoPlaylistTrackRemove() {
-        val undo = _ui.value.playlistRemoveUndo ?: return
-        _ui.update { it.copy(playlistRemoveUndo = null) }
+    fun undoPlaylistTrackRemove(undo: PlaylistRemoveUndo) {
+        if (!_ui.claimPlaylistUndo(undo)) return
         viewModelScope.launch {
             runCatching {
-                val current = repo.getPlaylistTracks(undo.playlistId).map { it.identityKey }
-                repo.addTrackToPlaylist(undo.playlistId, undo.removedTrack)
-                // Adding to a deleted playlist does nothing, so confirm the song is back.
-                check(repo.getPlaylistTracks(undo.playlistId).any { it.identityKey == undo.removedTrack.identityKey })
-                val restoredOrder = com.markio520.cloudymusic.model.restoreRemovedTrackOrder(current, undo)
-                repo.reorderPlaylistTracks(undo.playlistId, restoredOrder)
+                repo.undoPlaylistRemoval(undo.playlistId, listOf(undo.removedTrack)) { current ->
+                    com.markio520.cloudymusic.model.restoreRemovedTrackOrder(current, undo)
+                }
             }.onSuccess {
                 refreshPlaylists()
-                showMessage("已撤销移除，恢复「${undo.removedTrack.title}」至原位置")
+                showMessage("已恢复「${undo.removedTrack.title}」")
             }.onFailure { e ->
                 if (e is CancellationException) throw e
                 refreshPlaylists()
@@ -1138,8 +1218,8 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         }
     }
 
-    fun dismissPlaylistRemoveUndo() {
-        _ui.update { it.copy(playlistRemoveUndo = null) }
+    fun dismissPlaylistRemoveUndo(undo: PlaylistRemoveUndo) {
+        _ui.claimPlaylistUndo(undo)
     }
 
     fun moveActivePlaylistTrack(fromIndex: Int, toIndex: Int) {
@@ -1188,7 +1268,21 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
 
     private fun savePlaylistArrangement(sort: PlaylistSort, order: List<String>) {
         _ui.update { it.copy(playlistSort = sort, playlistOrder = order, playlists = arrangePlaylists(it.playlists, sort, order)) }
-        viewModelScope.launch(preferences) { repo.savePlaylistArrangement(sort, order) }
+        viewModelScope.launch(preferences) {
+            try {
+                repo.savePlaylistArrangement(sort, order)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                val (savedSort, savedOrder) = repo.loadPlaylistArrangement()
+                _ui.update {
+                    if (it.playlistSort != sort || it.playlistOrder != order) it else it.copy(
+                        playlistSort = savedSort, playlistOrder = savedOrder,
+                        playlists = arrangePlaylists(it.playlists, savedSort, savedOrder),
+                    )
+                }
+                showMessage("歌单顺序未保存，请检查存储空间")
+            }
+        }
     }
 
     // --- Playlist Import ---
@@ -1395,25 +1489,56 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
 
     // --- Private Cloud & Family Auth ---
 
+    private fun cloudOwner() = Binding(_ui.value.cloudDevice, repo.cloud.connectionVersion)
+
+    private fun Binding.isCurrent() = matches(_ui.value.cloudDevice, repo.cloud.connectionVersion)
+
+    private fun beginLogin(work: suspend () -> Unit) {
+        if (_ui.value.isCloudBusy) return
+        cancelPendingLogin()
+        _ui.update { it.copy(isCloudBusy = true) }
+        viewModelScope.launch {
+            try {
+                settingsLoaded.join()
+                work()
+            } finally {
+                _ui.update { it.copy(isCloudBusy = false, cloudVersion = repo.cloud.connectionVersion) }
+            }
+        }
+    }
+
+    private fun stopCloudRequests() {
+        profileJob?.cancel()
+        syncJob?.cancel()
+        inviteJob?.cancel()
+    }
+
+    private fun connected(device: CloudDevice, pair: PairOutcome? = null) {
+        stopCloudRequests()
+        _ui.update {
+            val clean = it.disconnected()
+            val page = if (pair == null) clean else clean.push(AppOverlay.PRIVATE_CLOUD)
+            page.copy(
+                cloudDevice = device,
+                cloudVersion = repo.cloud.connectionVersion,
+                firstJoinPrompt = pair?.takeIf { out -> out.firstJoin && out.canSetPassword && !out.hasPassword },
+            )
+        }
+        refreshCloudProfile()
+        refreshLibrary()
+    }
+
     fun pairWithCloud(invite: String) {
         if (!isPairingInvite(invite)) {
             showMessage("请输入完整配对链接，或填写服务器地址和配对码")
             return
         }
-        viewModelScope.launch {
-            _ui.update { it.copy(isCloudBusy = true) }
+        beginLogin {
             val res = repo.pairWithCloud(invite)
-            _ui.update { it.copy(isCloudBusy = false) }
             if (res.ok && res.data != null) {
                 val out = res.data!!
-                _ui.update {
-                    it.push(AppOverlay.PRIVATE_CLOUD).copy(
-                        cloudDevice = out.device,
-                        firstJoinPrompt = if (out.firstJoin && out.canSetPassword && !out.hasPassword) out else null,
-                    )
-                }
+                connected(out.device, out)
                 showMessage("私人云配对成功")
-                refreshCloudProfile()
             } else if (res.deviceLimit != null) {
                 _ui.update {
                     it.push(AppOverlay.PRIVATE_CLOUD).copy(
@@ -1437,15 +1562,12 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             showMessage("请填写完整服务器地址、用户名与至少 8 位密码")
             return
         }
-        viewModelScope.launch {
-            _ui.update { it.copy(isCloudBusy = true) }
+        beginLogin {
             val res = repo.loginWithPassword(cleanBase, username.trim(), password)
-            _ui.update { it.copy(isCloudBusy = false) }
             when {
                 res.ok && res.data != null -> {
-                    _ui.update { it.copy(cloudDevice = res.data, pendingLoginContext = null) }
+                    connected(res.data!!)
                     showMessage("账号登录成功")
-                    refreshCloudProfile()
                 }
                 res.deviceLimit != null -> {
                     _ui.update {
@@ -1481,12 +1603,14 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
 
     private fun startApprovalPolling(base: String, meta: PendingApprovalMeta) {
         approvalPollJob?.cancel()
+        val owner = cloudOwner()
         approvalPollJob = viewModelScope.launch {
             val giveUpAt = android.os.SystemClock.elapsedRealtime() + approvalWaitMs(meta.expires, System.currentTimeMillis())
             var failures = 0
             while (isActive) {
                 delay(approvalPollDelayMs(failures))
                 val res = repo.pollPendingApproval(base, meta.pollToken)
+                if (!owner.isCurrent() || _ui.value.pendingLoginContext?.approvalMeta != meta) break
                 if (res.code == "credential_error") {
                     showMessage(res.error)
                     _ui.update { it.copy(pendingLoginContext = null) }
@@ -1505,15 +1629,18 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 failures = 0
                 when (outcome.status) {
                     "approved" -> {
-                        val dev = withContext(Dispatchers.IO) { repo.loadSavedCloudDevice() }
-                        if (dev == null) {
-                            cancelPendingLogin()
-                            showMessage(repo.takeCredentialError() ?: "未能保存授权，请重新登录")
-                            break
+                        // The poll itself is read-only. Claim the still-visible
+                        // request before starting any persistent write.
+                        _ui.update { it.copy(isCloudBusy = true, pendingLoginContext = null) }
+                        try {
+                            val saved = repo.acceptApproval(base, outcome, owner.version)
+                            if (saved.ok && saved.data != null) {
+                                connected(saved.data!!)
+                                showMessage("新设备授权已通过")
+                            } else showMessage(saved.error.ifBlank { "未能保存授权，请重新登录" })
+                        } finally {
+                            _ui.update { it.copy(isCloudBusy = false, cloudVersion = repo.cloud.connectionVersion) }
                         }
-                        _ui.update { it.copy(cloudDevice = dev, pendingLoginContext = null) }
-                        showMessage("新设备授权已通过")
-                        refreshCloudProfile()
                         break
                     }
                     "rejected", "expired" -> {
@@ -1527,15 +1654,16 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     fun cancelPendingLogin() {
+        if (_ui.value.pendingLoginContext == null) return
         approvalPollJob?.cancel()
         _ui.update { it.copy(pendingLoginContext = null) }
     }
 
     suspend fun submitQuotaRequest(requestedLimit: Int, reason: String): String? {
         val pending = _ui.value.pendingLoginContext
-        return submitCloudChange("已提交设备提额申请，请等待管理员审批") {
-            if (_ui.value.cloudDevice != null) {
-                repo.requestQuotaIncrease(requestedLimit, reason)
+        return submitCloudChange("已提交设备提额申请，请等待管理员审批") { owner ->
+            if (owner.device != null) {
+                repo.requestQuotaIncrease(owner, requestedLimit, reason)
             } else if (pending != null && pending.base.isNotBlank()) {
                 repo.requestQuotaWithLogin(pending.base, pending.username, pending.password, requestedLimit, reason)
             } else {
@@ -1545,17 +1673,21 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     fun refreshCloudProfile() {
-        val device = _ui.value.cloudDevice ?: return
+        val owner = cloudOwner()
+        if (owner.device == null) return
         profileJob?.cancel()
         profileJob = viewModelScope.launch {
-            val account = repo.fetchAccountProfile()
+            val account = repo.fetchAccountProfile(owner)
+            if (!owner.isCurrent()) return@launch
             val devices = if (account.code == "unauthorized") null
-                else repo.fetchMyDevices()
-            if (_ui.value.cloudDevice != device) return@launch
+                else repo.fetchMyDevices(owner)
+            if (!owner.isCurrent()) return@launch
             if (account.code == "unauthorized" || devices?.code == "unauthorized") {
                 syncJob?.cancel()
-                val cleared = withContext(Dispatchers.IO) { repo.clearCloudDeviceLocal() }
-                _ui.update { it.disconnected() }
+                inviteJob?.cancel()
+                val cleared = repo.clearCloudDeviceLocal(owner)
+                if (cleared.code == "superseded" || _ui.value.cloudDevice != owner.device) return@launch
+                _ui.update { it.disconnected().copy(cloudVersion = repo.cloud.connectionVersion) }
                 showMessage(if (cleared.ok) "本机授权已失效或被撤销，请重新配对" else cleared.error)
                 return@launch
             }
@@ -1588,13 +1720,16 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     fun syncNow(restart: Boolean = false) {
-        val device = _ui.value.cloudDevice ?: return
-        if (_ui.value.isSyncing) return
+        val owner = cloudOwner()
+        if (owner.device == null || _ui.value.isSyncing || _ui.value.isCloudBusy) return
         syncJob = viewModelScope.launch {
             _ui.update { it.copy(isSyncing = true) }
-            val res = if (restart) repo.restartSync() else repo.syncWithCloud()
-            if (_ui.value.cloudDevice != device) return@launch
-            _ui.update { it.copy(isSyncing = false) }
+            val res = try {
+                repo.syncWithCloud(restart = restart, owner = owner)
+            } finally {
+                if (owner.isCurrent()) _ui.update { it.copy(isSyncing = false) }
+            }
+            if (!owner.isCurrent() || res.code == "superseded") return@launch
             if (res.ok && res.data != null) {
                 val sum = res.data!!
                 _ui.update { it.copy(lastSyncAt = System.currentTimeMillis(), lastSyncSummary = sum) }
@@ -1614,22 +1749,26 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     private suspend fun submitCloudChange(
         success: String,
         refresh: Boolean = false,
-        request: suspend () -> CoreResult<*>,
-    ): String? = viewModelScope.outliveForm({ error: String? -> error?.let(::showMessage) }) {
-        val result = withContext(Dispatchers.IO) { request() }
-        if (result.ok) {
-            if (refresh) refreshCloudProfile()
-            showMessage(success)
-            null
-        } else result.error.ifBlank { "未能保存，请稍后重试" }
+        request: suspend (Binding) -> CoreResult<*>,
+    ): String? {
+        val owner = cloudOwner()
+        return viewModelScope.outliveForm({ error: String? -> if (owner.isCurrent()) error?.let(::showMessage) }) {
+            val result = withContext(Dispatchers.IO) { request(owner) }
+            if (!owner.isCurrent()) return@outliveForm "私人云连接已改变，请重新操作"
+            if (result.ok) {
+                if (refresh) refreshCloudProfile()
+                showMessage(success)
+                null
+            } else result.error.ifBlank { "未能保存，请稍后重试" }
+        }
     }
 
     suspend fun updateNickname(nickname: String) =
-        submitCloudChange("昵称已更新", refresh = true) { repo.updateNickname(nickname.trim()) }
+        submitCloudChange("昵称已更新", refresh = true) { repo.updateNickname(it, nickname.trim()) }
 
     suspend fun setInitialPassword(username: String, password: String, nickname: String) =
         submitCloudChange("已设置个人账号密码", refresh = true) {
-            repo.setInitialPassword(username.trim(), password, nickname.trim())
+            repo.setInitialPassword(it, username.trim(), password, nickname.trim())
         }
 
     fun dismissFirstJoinPrompt() {
@@ -1637,7 +1776,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     suspend fun changePassword(current: String, next: String) =
-        submitCloudChange("密码已修改") { repo.changePassword(current, next) }
+        submitCloudChange("密码已修改") { repo.changePassword(it, current, next) }
 
     suspend fun resetPasswordWithCode(base: String, username: String, code: String, newPassword: String) =
         submitCloudChange("密码已重置，可使用新密码登录") {
@@ -1645,11 +1784,13 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         }
 
     suspend fun renameDevice(hash: String, name: String) =
-        submitCloudChange("设备名称已更新", refresh = true) { repo.renameDevice(hash, name.trim()) }
+        submitCloudChange("设备名称已更新", refresh = true) { repo.renameDevice(it, hash, name.trim()) }
 
     fun removeDevice(hash: String) {
+        val owner = cloudOwner()
         viewModelScope.launch {
-            val res = repo.removeDevice(hash)
+            val res = repo.removeDevice(owner, hash)
+            if (!owner.isCurrent()) return@launch
             if (res.ok) {
                 showMessage("已移除该设备授权")
                 refreshCloudProfile()
@@ -1658,8 +1799,11 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     fun generateDeviceInvite() {
-        viewModelScope.launch {
-            val res = repo.createDeviceInvite()
+        val owner = cloudOwner()
+        if (owner.device == null || inviteJob?.isActive == true) return
+        inviteJob = viewModelScope.launch {
+            val res = repo.createDeviceInvite(owner)
+            if (!owner.isCurrent()) return@launch
             if (res.ok && res.data != null) {
                 _ui.update { it.copy(deviceInvite = res.data) }
             } else showMessage(res.error)
@@ -1667,12 +1811,15 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     fun dismissDeviceInvite() {
+        inviteJob?.cancel()
         _ui.update { it.copy(deviceInvite = null) }
     }
 
     fun resolveApproval(approvalId: String, approve: Boolean) {
+        val owner = cloudOwner()
         viewModelScope.launch {
-            val res = repo.resolveDeviceApproval(approvalId, approve)
+            val res = repo.resolveDeviceApproval(owner, approvalId, approve)
+            if (!owner.isCurrent()) return@launch
             if (res.ok) {
                 showMessage(if (approve) "已允许该设备接入" else "已拒绝该设备请求")
                 refreshCloudProfile()
@@ -1681,23 +1828,33 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     suspend fun logoutCloud(): String? = viewModelScope.outliveForm({ error: String? -> error?.let(::showMessage) }) {
-        profileJob?.cancel()
-        syncJob?.cancel()
-        _ui.update { it.copy(isSyncing = false) }
-        val result = repo.logoutCloud()
-        if (result.code == "credential_error") result.error.ifBlank { "未能清除本机登录信息" }
-        else {
-            _ui.update { it.disconnected() }
-            showMessage(if (result.ok || result.code == "unauthorized") "已退出私人云并释放本机设备名额"
-                else "已在本机断开连接，服务器上的设备名额尚未释放")
-            null
+        if (_ui.value.isCloudBusy) return@outliveForm "正在处理私人云连接，请稍后重试"
+        val owner = cloudOwner()
+        if (owner.device == null) return@outliveForm null
+        stopCloudRequests()
+        cancelPendingLogin()
+        _ui.update { it.copy(isSyncing = false, isCloudBusy = true) }
+        try {
+            val result = repo.logoutCloud(owner)
+            if (result.code == "superseded" || _ui.value.cloudDevice != owner.device) return@outliveForm null
+            if (result.code == "credential_error") result.error.ifBlank { "未能清除本机登录信息" }
+            else {
+                _ui.update { it.disconnected() }
+                showMessage(if (result.ok) "已退出私人云并释放本机设备名额"
+                    else "已在本机断开连接，服务器上的设备名额尚未释放")
+                null
+            }
+        } finally {
+            _ui.update { it.copy(isCloudBusy = false, cloudVersion = repo.cloud.connectionVersion) }
         }
     }
 
     fun dismissConflict(id: Long) {
+        if (_ui.value.syncConflicts.none { it.id == id }) return
+        val owner = cloudOwner()
         viewModelScope.launch {
-            repo.dismissConflictNotice(id)
-            refreshLibrary()
+            repo.dismissConflictNotice(id, owner)
+            if (owner.isCurrent()) refreshLibrary()
         }
     }
 
@@ -1865,18 +2022,8 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     fun setDownloadFolderTree(uri: Uri) {
-        viewModelScope.launch {
-            runCatching {
-                app.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-            }
-            val label = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "自定义目录" } ?: "自定义目录"
-            downloadManager.setDownloadTreeUri(uri, label)
-            showMessage("已设置下载目录：$label")
-        }
+        val label = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "自定义目录" } ?: "自定义目录"
+        downloadManager.setDownloadTreeUri(uri, label)
     }
 
     // --- L02-L05 Local Library Management ---
@@ -1890,23 +2037,26 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
 
     fun addScanFolder(uri: Uri) {
         viewModelScope.launch {
-            runCatching {
-                app.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
             val displayName = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "已选文件夹" } ?: "已选文件夹"
             val folders = withContext(preferences) {
+                try {
+                    app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                    return@withContext null
+                } catch (_: IllegalArgumentException) {
+                    return@withContext null
+                }
                 val store = repo.db.asKeyValueStore()
                 val known = LibraryManager.loadScanConfig(store).folders.firstOrNull { it.uri == uri.toString() }
                 LibraryManager.addOrUpdateScanFolder(
                     store,
-                    com.markio520.cloudymusic.data.local.ScanFolderEntry(uri.toString(), displayName, trackCount = known?.trackCount ?: 0),
+                    known?.copy(displayName = displayName, permissionValid = true)
+                        ?: com.markio520.cloudymusic.data.local.ScanFolderEntry(uri.toString(), displayName),
                 )
-            }
+            } ?: return@launch showMessage("未能保留读取权限，请重新选择音乐文件夹")
             _ui.update { it.copy(scanConfig = it.scanConfig.copy(folders = folders)) }
-            scans.request(incremental = true)
+            if (folders.any { it.uri == uri.toString() && it.enabled }) scans.request(incremental = true)
+            else showMessage("已恢复读取权限，文件夹仍处于停用状态")
         }
     }
 
@@ -2041,25 +2191,32 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         }
     }
 
+    private suspend fun removeSongs(playlistId: String, tracks: List<TrackItem>) = try {
+        val change = repo.removeTracksFromPlaylist(playlistId, tracks)
+        refreshPlaylists()
+        if (change.removed.isEmpty()) showMessage("所选歌曲已不在歌单中")
+        change.takeIf { it.removed.isNotEmpty() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        showMessage("未能移除歌曲，请检查存储空间后重试")
+        null
+    }
+
     fun batchRemoveFromPlaylist(playlistId: String, tracks: List<TrackItem>) {
         if (tracks.isEmpty()) return
         viewModelScope.launch {
-            val before = repo.getPlaylistTracks(playlistId).map { it.identityKey }
-            repo.removeTracksFromPlaylist(playlistId, tracks)
-            refreshPlaylists()
-            showUndoable("已从歌单移除 ${tracks.size} 首") { undoBatchRemove(playlistId, tracks, before) }
+            val (before, removed) = removeSongs(playlistId, tracks) ?: return@launch
+            showUndoable("已从歌单移除 ${removed.size} 首") { undoBatchRemove(playlistId, removed, before) }
         }
     }
 
     private fun undoBatchRemove(playlistId: String, tracks: List<TrackItem>, before: List<String>) {
         viewModelScope.launch {
             runCatching {
-                val current = repo.getPlaylistTracks(playlistId).map { it.identityKey }
-                repo.addTracksToPlaylist(playlistId, tracks)
-                // Adding to a deleted playlist does nothing, so confirm the songs are back.
-                val restored = repo.getPlaylistTracks(playlistId).map { it.identityKey }.toSet()
-                check(tracks.all { it.identityKey in restored })
-                repo.reorderPlaylistTracks(playlistId, com.markio520.cloudymusic.model.restoreRemovedOrder(current, before, tracks.map { it.identityKey }))
+                repo.undoPlaylistRemoval(playlistId, tracks) { current ->
+                    com.markio520.cloudymusic.model.restoreRemovedOrder(current, before, tracks.map { it.identityKey })
+                }
             }.onSuccess {
                 refreshPlaylists()
                 showMessage("已恢复 ${tracks.size} 首")
@@ -2146,9 +2303,8 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 showMessage("歌单内没有重复歌曲")
                 return@launch
             }
-            repo.removeTracksFromPlaylist(playlistId, result.removed)
-            refreshPlaylists()
-            showMessage("已清理 ${result.removed.size} 首重复歌曲")
+            val (before, removed) = removeSongs(playlistId, result.removed) ?: return@launch
+            showUndoable("已清理 ${removed.size} 首重复歌曲") { undoBatchRemove(playlistId, removed, before) }
         }
     }
 

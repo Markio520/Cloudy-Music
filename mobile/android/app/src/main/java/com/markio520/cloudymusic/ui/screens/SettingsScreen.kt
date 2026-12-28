@@ -482,6 +482,11 @@ private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit, 
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.inkPrimary),
                 cursorBrush = SolidColor(c.accent),
+                decorationBox = { editor ->
+                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                        editor()
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "搜索设置" },
             )
         }
@@ -493,10 +498,8 @@ private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit, 
     }
 }
 
-/**
- * 主题色 row (mock 25): one `.srow` (padding 12/14, row gap 12) with label + current name, then 9 swatches
- * (28dp) spread across; the selected one gets a 2dp page-colour gap and a 2dp ring outside its bounds.
- */
+/** A 24dp colour sample inside a separate 48dp radio target, wrapping on narrow screens. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun AccentSwatchRow(selected: AccentPreset, custom: Color, onSelect: (AccentPreset) -> Unit, divider: Boolean) {
     val c = CloudyTheme.colors
@@ -516,9 +519,9 @@ private fun AccentSwatchRow(selected: AccentPreset, custom: Color, onSelect: (Ac
             Text(selected.label, fontSize = CloudyType.Value, color = c.inkSecondary, maxLines = 1)
         }
         Spacer(Modifier.height(12.dp))
-        Row(
+        androidx.compose.foundation.layout.FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.Start,
         ) {
             AccentPreset.entries.forEach { preset ->
                 val active = preset == selected
@@ -530,7 +533,13 @@ private fun AccentSwatchRow(selected: AccentPreset, custom: Color, onSelect: (Ac
                 }
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(48.dp)
+                        .semantics {
+                            contentDescription = preset.label
+                            this.selected = active
+                        }
+                        .clickable(role = Role.RadioButton) { onSelect(preset) }
+                        .padding(12.dp)
                         .drawBehind {
                             if (active) {
                                 // box-shadow: 0 0 0 2px var(--bg2), 0 0 0 4px <colour>
@@ -539,11 +548,6 @@ private fun AccentSwatchRow(selected: AccentPreset, custom: Color, onSelect: (Ac
                             }
                         }
                         .clip(CircleShape)
-                        .semantics {
-                            contentDescription = preset.label
-                            this.selected = active
-                        }
-                        .clickable(role = Role.RadioButton) { onSelect(preset) }
                         .background(
                             when {
                                 preset == AccentPreset.COVER -> Brush.sweepGradient(

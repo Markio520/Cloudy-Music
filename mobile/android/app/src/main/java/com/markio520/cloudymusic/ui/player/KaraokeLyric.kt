@@ -314,19 +314,21 @@ fun KaraokeLine(
     dimAlpha: Float = 0.28f,
     fadeOutWhenSung: Boolean = true,
     centered: Boolean = false,
+    uniform: Boolean = false,
 ) {
     val units = remember(line, nextStartMs) { KaraokeTiming.units(line, nextStartMs) }
     val seed = line.startMs
     val popStart = KaraokeTiming.popStartScale(intensity)
+    val variation = if (uniform) 0f else intensity
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(modifier) {
     // Long lines shrink instead of pushing the next line off the screen.
-    val fit = remember(units, style, intensity, constraints.maxWidth) {
+    val fit = remember(units, style, variation, constraints.maxWidth, measurer) {
         karaokeFitScale { scale ->
             measurer.measure(
                 text = buildAnnotatedString {
                     units.forEachIndexed { index, unit ->
-                        val factor = if (unit.isSpace) 1f else KaraokeTiming.sizeFactor(seed, index, intensity)
+                        val factor = if (unit.isSpace) 1f else KaraokeTiming.sizeFactor(seed, index, variation)
                         withStyle(SpanStyle(fontSize = style.fontSize * (scale * factor))) { append(if (unit.isSpace) " " else unit.text) }
                     }
                 },
@@ -347,8 +349,8 @@ fun KaraokeLine(
                 Text(" ", style = fitted, modifier = Modifier.alignByBaseline())
                 return@forEachIndexed
             }
-            val factor = KaraokeTiming.sizeFactor(seed, index, intensity)
-            val tilt = KaraokeTiming.tiltDegrees(seed, index, intensity)
+            val factor = KaraokeTiming.sizeFactor(seed, index, variation)
+            val tilt = KaraokeTiming.tiltDegrees(seed, index, variation)
             Text(
                 text = unit.text,
                 style = fitted.copy(fontSize = fitted.fontSize * factor),

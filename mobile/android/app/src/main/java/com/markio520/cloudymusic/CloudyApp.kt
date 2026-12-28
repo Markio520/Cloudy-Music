@@ -82,7 +82,10 @@ class CloudyApp : Application(), ImageLoaderFactory {
         CloudyMediaButtonReceiver.canResume = {
             consent.isAccepted && runCatching { repository.hasResumableQueue() }.getOrDefault(false)
         }
-        downloadManager = DownloadManager(this, repository, coverCache, startGate = consent::whenAccepted)
+        downloadManager = DownloadManager(
+            this, repository, coverCache, startGate = consent::whenAccepted,
+            onFileDownloaded = playback::onFileDownloaded,
+        )
         downloadManager.onFilesDeleted = playback::onLocalFilesDeleted
         downloadBackground = DownloadBackground(this, downloadManager).apply { attach(CoroutineScope(Dispatchers.Default)) }
     }

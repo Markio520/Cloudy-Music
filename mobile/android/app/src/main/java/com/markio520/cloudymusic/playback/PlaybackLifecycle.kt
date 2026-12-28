@@ -82,6 +82,7 @@ internal fun keepPlaybackService(playWhenReady: Boolean, itemCount: Int, state: 
 internal class PlaybackServiceGate {
     private enum class State { NEW, STARTING, READY, CLOSED }
     private var state = State.NEW
+    val ready: Boolean get() = state == State.READY
 
     fun ensureStarted(accepted: Boolean, initialize: () -> Unit): Boolean {
         if (!accepted) return false
@@ -90,10 +91,15 @@ internal class PlaybackServiceGate {
             initialize()
             if (state == State.STARTING) state = State.READY
         }
-        return state == State.READY
+        return ready
     }
 
     fun close() {
         state = State.CLOSED
     }
 }
+
+/** A remote pause while waiting for connectivity changes no player flag, so no listener fires. */
+internal fun externalPause(commands: Player.Commands, playWhenReady: Boolean): Boolean =
+    commands.contains(Player.COMMAND_STOP) ||
+        (!playWhenReady && commands.contains(Player.COMMAND_PLAY_PAUSE))

@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -303,7 +304,6 @@ internal fun LibraryScreen(
     BackHandler(enabled = segTab == "folders" && currentFolderPath.isNotBlank()) {
         currentFolderPath = com.markio520.cloudymusic.data.local.LibraryManager.getParentFolderPath(currentFolderPath)
     }
-    BackHandler(enabled = batchState.active) { batchState = batchState.exit() }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     val searching = showSearch || ui.libraryQuery.isNotEmpty()
     val playlistGroups = if (segTab == "playlists") {
@@ -313,7 +313,7 @@ internal fun LibraryScreen(
     } else null
     val listState = rememberLibraryScroll(
         segTab, loading = if (segTab == "playlists") playlistGroups == null else listing == null,
-        filtering = segTab != "playlists" && searching,
+        filtering = segTab != "playlists" && searching, query = q,
     )
     val swipes = key(listState) { com.markio520.cloudymusic.ui.components.rememberSwipeReveal(listState) }
     var orderingPlaylists by remember(segTab) { mutableStateOf(false) }
@@ -328,6 +328,8 @@ internal fun LibraryScreen(
         onQueryChange("")
     }
     BackHandler(enabled = searching && segTab != "playlists") { closeSearch() }
+    // BackHandler gives the last registered handler priority. Keep the query on selection exit.
+    BackHandler(enabled = batchState.active) { batchState = batchState.exit() }
     // Everything above the first song: page header, search field, toolbar, filter chip.
     val rowsAbove = 2 + (if (searching) 1 else 0) + (if (filtersActive) 1 else 0)
     val letters = if (segTab == "songs" && !batchState.active) listing?.letters.orEmpty() else emptyList()
@@ -357,7 +359,7 @@ internal fun LibraryScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding().sideInsets(),
+                .statusBarsPadding().sideInsets().imePadding(),
             contentPadding = PaddingValues(bottom = bottomContentPadding + actionSpace),
         ) {
             // Page header + segments stay on top while the list scrolls (designs 03–07).
@@ -427,6 +429,10 @@ internal fun LibraryScreen(
                         }
                     }
                     if (browse == null) {
+                        // Five equal segments must leave room for three full-size glyphs in 文件夹.
+                        val inset = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp <
+                            250 * LocalDensity.current.fontScale
+                        ) 8.dp else 20.dp
                         DesktopSegmentedControl(
                             items = librarySegments,
                             selected = tabSegment,
@@ -435,7 +441,7 @@ internal fun LibraryScreen(
                                 batchState = batchState.exit()
                             },
                             fill = true,
-                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
+                            modifier = Modifier.padding(start = inset, end = inset, top = 12.dp),
                         )
                     } else {
                         Spacer(Modifier.height(4.dp))
@@ -894,7 +900,8 @@ internal fun LibraryScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .sideInsets()
-                    .padding(start = 12.dp, end = 12.dp, bottom = bottomContentPadding - 8.dp),
+                    .imePadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = (bottomContentPadding - 8.dp).coerceAtLeast(8.dp)),
             )
         }
 
@@ -1079,7 +1086,8 @@ internal fun buildLibraryListing(
 ): LibraryListing {
     val prefs = stored ?: CategorySortFilterPrefs()
     var visited = 0
-    val unique = localTracks.uniqueRows {
+    val identities = identityIndex(localTracks.size)
+    val unique = localTracks.uniqueRows(identities) {
         if (visited++ % 256 == 0) checkActive()
         it.identityKey
     }
@@ -1119,8 +1127,13 @@ internal fun buildLibraryListing(
         )
         "sources" -> LibraryListing(query, tracks, request = request, sources = tracks.groupBy { it.librarySource() }.entries.toList())
         else -> {
-            val positions = HashMap<String, Int>(tracks.size)
-            tracks.forEachIndexed { index, track -> positions[track.identityKey] = index }
+            // Sorting preserves identities. Only reuse the deduplication map when no row was
+            // filtered out, or the index would still contain tracks outside the current results.
+            val positions = if (tracks.size == identities.size) identities else identityIndex(tracks.size)
+            tracks.forEachIndexed { index, track ->
+                if (index % 256 == 0) checkActive()
+                positions[track.identityKey] = index
+            }
             LibraryListing(query, tracks, letters = letterSections(tracks, prefs.sortField), positions = positions, request = request)
         }
     }

@@ -185,6 +185,8 @@ fun CloudySheet(
 ) {
     val c = CloudyTheme.colors
     val dismissible by rememberUpdatedState(canDismiss)
+    var closing by remember { mutableStateOf(false) }
+    val dismiss by rememberUpdatedState(onDismiss)
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden || dismissible() },
@@ -206,8 +208,16 @@ fun CloudySheet(
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
         BackHandler {
-            if (dismissible() && !onBack()) {
-                scope.launch { sheetState.hide() }.invokeOnCompletion { if (!sheetState.isVisible) onDismiss() }
+            if (!closing && dismissible() && !onBack()) {
+                closing = true
+                scope.launch {
+                    try {
+                        sheetState.hide()
+                        if (!sheetState.isVisible) dismiss()
+                    } finally {
+                        closing = false
+                    }
+                }
             }
         }
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -494,8 +504,14 @@ fun CloudyTextField(
                 visualTransformation = visualTransformation,
                 keyboardOptions = keyboardOptions,
                 keyboardActions = keyboardActions,
+                decorationBox = { editor ->
+                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                        editor()
+                    }
+                },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .semantics { if (placeholder.isNotBlank()) contentDescription = placeholder }
                     .onFocusChanged { focused = it.isFocused },
             )
         }
@@ -651,14 +667,16 @@ fun CloudyScrubBar(
     inactiveColor: Color = Color.White.copy(alpha = 0.22f),
     /** Spoken position, e.g. 「1:02 / 3:45」. */
     stateText: String = "",
+    onValueChangeCancelled: () -> Unit = {},
 ) {
     // The gesture detectors live as long as the bar: always call the current song's callbacks.
     val change by rememberUpdatedState(onValueChange)
     val finished by rememberUpdatedState(onValueChangeFinished)
+    val cancelled by rememberUpdatedState(onValueChangeCancelled)
     var isDragging by remember { mutableStateOf(false) }
     val thumbRadius by animateDpAsState(
         targetValue = if (isDragging) 6.5.dp else 4.5.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (LocalReduceMotion.current) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
         label = "scrubThumb",
     )
     val current by rememberUpdatedState(value)
@@ -703,7 +721,7 @@ fun CloudyScrubBar(
                     },
                     onDragCancel = {
                         isDragging = false
-                        finished()
+                        cancelled()
                     },
                     onHorizontalDrag = { pointer, _ ->
                         pointer.consume()

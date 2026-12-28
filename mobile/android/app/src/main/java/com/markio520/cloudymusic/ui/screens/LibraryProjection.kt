@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.markio520.cloudymusic.data.local.CategorySortFilterPrefs
 import com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata
@@ -63,16 +64,21 @@ internal data class LibraryRequest(
 
 /** One slot per fixed segment. A transient empty/loading list cannot clamp a restored index to zero. */
 @Composable
-internal fun rememberLibraryScroll(segment: String, loading: Boolean, filtering: Boolean): LazyListState {
+internal fun rememberLibraryScroll(
+    segment: String, loading: Boolean, filtering: Boolean, query: String = "",
+): LazyListState {
     val songs = rememberLazyListState()
     val albums = rememberLazyListState()
     val artists = rememberLazyListState()
     val playlists = rememberLazyListState()
     val folders = rememberLazyListState()
     val sources = rememberLazyListState()
+    val results = if (filtering) {
+        rememberSaveable(segment, query, saver = LazyListState.Saver) { LazyListState() }
+    } else null
     return when {
         loading -> remember { LazyListState() }
-        filtering -> remember(segment) { LazyListState() }
+        results != null -> results
         segment == "songs" -> songs
         segment == "albums" -> albums
         segment == "artists" -> artists
@@ -82,12 +88,18 @@ internal fun rememberLibraryScroll(segment: String, loading: Boolean, filtering:
     }
 }
 
+/** Reserve enough buckets for the default load factor, including at powers of two. */
+internal fun identityIndex(rows: Int) =
+    HashMap<String, Int>(if (rows < (1 shl 30)) rows + (rows + 2) / 3 else Int.MAX_VALUE)
+
 /** Keep the original list for the normal unique case. The first occurrence owns a duplicated identity. */
-internal inline fun <T> List<T>.uniqueRows(key: (T) -> String): List<T> {
-    val seen = HashSet<String>(size)
+internal inline fun <T> List<T>.uniqueRows(
+    seen: HashMap<String, Int> = identityIndex(size),
+    key: (T) -> String,
+): List<T> {
     var result: ArrayList<T>? = null
     forEachIndexed { index, item ->
-        if (seen.add(key(item))) {
+        if (seen.putIfAbsent(key(item), 0) == null) {
             result?.add(item)
         } else if (result == null) {
             result = ArrayList(subList(0, index))

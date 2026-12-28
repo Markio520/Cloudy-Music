@@ -64,6 +64,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -306,19 +310,16 @@ fun SearchScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 48.dp)
                             .clip(CircleShape)
                             .background(c.segTrack)
                             .padding(start = 14.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = CloudyIcons.Search,
-                            contentDescription = null,
-                            tint = if (q.isEmpty()) c.inkMuted else c.inkPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
+                        if (ui.searchQuery.isEmpty()) {
+                            Icon(CloudyIcons.Search, null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (ui.searchQuery.isEmpty()) {
                                 Text(
@@ -341,13 +342,19 @@ fun SearchScreen(
                                 cursorBrush = SolidColor(c.accent),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = { if (canSubmit) submit() }),
+                                decorationBox = { editor ->
+                                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                                        editor()
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .focusRequester(focusRequester),
+                                    .focusRequester(focusRequester)
+                                    .semantics { contentDescription = "搜索歌曲、歌手、专辑或歌词" },
                             )
                         }
                         if (ui.searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(48.dp)) {
                                 Icon(CloudyIcons.Close, contentDescription = "清空", tint = c.inkMuted, modifier = Modifier.size(17.dp))
                             }
                         }
@@ -369,11 +376,11 @@ fun SearchScreen(
                             text = if (ui.isSearching) "搜索中" else "搜索",
                             fontSize = CloudyType.Action,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (canSubmit) c.accent else c.inkMuted,
+                            color = if (canSubmit) c.accentInk else c.inkMuted,
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .clickable(enabled = canSubmit, onClick = submit)
-                                .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
+                                .padding(horizontal = 10.dp, vertical = 14.dp),
                         )
                     }
                 }
@@ -425,7 +432,7 @@ fun SearchScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            IconButton(onClick = { onRemoveHistory(term) }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { onRemoveHistory(term) }, modifier = Modifier.size(48.dp)) {
                                 Icon(CloudyIcons.Close, contentDescription = "删除搜索记录「$term」", tint = c.inkMuted, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -771,8 +778,8 @@ fun SearchScreen(
                         ) {
                             Text("没有启用的音源", fontSize = CloudyType.Body, color = c.inkSecondary, modifier = Modifier.weight(1f))
                             Text(
-                                "去添加", fontSize = CloudyType.Action, fontWeight = FontWeight.SemiBold, color = c.accent,
-                                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenSources).padding(horizontal = 8.dp, vertical = 6.dp),
+                                "去添加", fontSize = CloudyType.Action, fontWeight = FontWeight.SemiBold, color = c.accentInk,
+                                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenSources).padding(horizontal = 10.dp, vertical = 16.dp),
                             )
                         }
                     }
@@ -805,7 +812,13 @@ fun SearchScreen(
                                 cornerRadius = CloudyCorners.Pane,
                                 padding = 14.dp,
                             ) {
-                                Text(ui.searchError, fontSize = CloudyType.Secondary, color = c.inkSecondary)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        ui.searchError, fontSize = CloudyType.Secondary, color = c.inkSecondary,
+                                        modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                                    )
+                                    BarIconButton(CloudyIcons.Refresh, "重试在线搜索", submit, enabled = canSubmit, tint = c.accent)
+                                }
                             }
                         }
                     } else if (remoteTracks.isNotEmpty()) {
@@ -1022,7 +1035,7 @@ private fun HighlightedSearchTrackRow(
                 )
             }
         }
-        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
+        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
                 contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
@@ -1030,7 +1043,7 @@ private fun HighlightedSearchTrackRow(
                 modifier = Modifier.heartBounce(isFavorite).size(20.dp),
             )
         }
-        IconButton(onClick = onMoreClick, modifier = Modifier.size(40.dp)) {
+        IconButton(onClick = onMoreClick, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = CloudyIcons.MoreV,
                 contentDescription = "更多操作",
@@ -1078,7 +1091,7 @@ private fun SearchFilterMenu(
     val c = CloudyTheme.colors
     var expanded by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { expanded = true }, modifier = Modifier.size(32.dp)) {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
             Icon(
                 CloudyIcons.Funnel,
                 contentDescription = "搜索范围与筛选：${scope.label}",

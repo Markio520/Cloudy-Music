@@ -66,12 +66,15 @@ internal fun ContentResolver.displayName(uri: Uri): String {
 internal class ExternalAudioCopies(private val dir: File, private val limitBytes: Long = 1L shl 30) {
 
     /** Returns null when there is no room left; the song then plays from where it is. */
+    @Synchronized
     fun copy(source: String, displayName: String, open: () -> java.io.InputStream?): File? {
         val folder = File(dir, key(source))
-        folder.listFiles()?.firstOrNull { !it.name.endsWith(PART) }?.let { return it }
-        folder.mkdirs()
+        folder.listFiles()?.firstOrNull { it.isFile && it.length() > 0 && !it.name.endsWith(PART) }?.let { return it }
+        if (!folder.isDirectory && !folder.mkdirs()) return null
         val name = displayName.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").takeLast(80).trimStart('.').ifBlank { "audio" }
         val part = File(folder, "audio$PART")
+        // An interrupted large transfer must not consume its own retry quota.
+        if (part.exists() && (!part.isFile || !part.delete())) return null
         var room = minOf(limitBytes - size(), dir.usableSpace - SPARE)
         val whole = try {
             open()?.use { input ->
@@ -84,19 +87,23 @@ internal class ExternalAudioCopies(private val dir: File, private val limitBytes
                         if (room < 0) return@use false
                         output.write(buffer, 0, count)
                     }
-                    true
+                    part.length() > 0L
                 }
             } == true
         } catch (_: IOException) {
             false
+        } catch (_: SecurityException) {
+            false
         }
-        val file = File(folder, name)
+        val file = File(folder, if (name.endsWith(PART)) "$name.audio" else name)
         if (whole && part.renameTo(file)) return file
-        folder.deleteRecursively()
+        part.delete()
+        folder.delete() // only if empty
         return null
     }
 
     /** [inUse]: the `file://` addresses of the queue and the library. */
+    @Synchronized
     fun prune(inUse: Set<String>) {
         dir.listFiles()?.forEach { folder ->
             if (folder.listFiles().orEmpty().none { Uri.fromFile(it).toString() in inUse }) folder.deleteRecursively()

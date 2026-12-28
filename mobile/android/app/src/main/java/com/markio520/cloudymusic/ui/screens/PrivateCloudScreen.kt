@@ -134,7 +134,7 @@ fun PrivateCloudScreen(
     var showLogoutConfirm by rememberSaveable { mutableStateOf(false) }
     var confirmRemoveHash by rememberSaveable { mutableStateOf<String?>(null) }
     var renameDeviceTarget by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
-    var discardCopy by remember { mutableStateOf<ConflictCopyRecord?>(null) }
+    var discardCopy by remember(cloud) { mutableStateOf<ConflictCopyRecord?>(null) }
     discardCopy?.let { record ->
         CloudyDialog(
             title = "不再保留「${record.title}」？",
@@ -148,8 +148,9 @@ fun PrivateCloudScreen(
         ) {}
     }
 
-    LaunchedEffect(ui.cloudDevice) {
+    LaunchedEffect(cloud) {
         showResetDialog = false
+        resetPrefill = "" to ""
         showNicknameDialog = false
         showPasswordDialog = false
         showQuotaDialog = false
@@ -980,7 +981,8 @@ internal fun CloudPairingSection(
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(22.dp))
-            CloudyPrimaryButton(label = "扫码配对", icon = CloudyIcons.Scan, onClick = onOpenQrScanner)
+            CloudyPrimaryButton(label = "扫码配对", icon = CloudyIcons.Scan, enabled = !isBusy, onClick = onOpenQrScanner,
+                modifier = Modifier.heightIn(min = 48.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -994,7 +996,12 @@ internal fun CloudPairingSection(
         DesktopSegmentedControl(
             items = listOf(0 to "配对码", 1 to "账号登录"),
             selected = loginTab,
-            onSelect = { loginTab = it },
+            onSelect = {
+                if (!isBusy && loginTab != it) {
+                    keyboard?.hide()
+                    loginTab = it
+                }
+            },
             fill = true,
         )
 
@@ -1003,6 +1010,7 @@ internal fun CloudPairingSection(
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (loginTab == 0) {
+                var nothingToPaste by remember { mutableStateOf(false) }
                 val shortCode = inviteInput.trim().matches(Regex("[0-9]{6}"))
                 val isLink = inviteInput.contains("://")
                 val canPair = !isBusy && (isLink || (shortCode && serverUrl.isNotBlank()))
@@ -1011,17 +1019,19 @@ internal fun CloudPairingSection(
                     onPair(if (shortCode) "$serverUrl#${inviteInput.trim()}" else inviteInput.trim())
                 }
                 val submitPair = { if (canPair) pair() }
-                PairCodeField(value = inviteInput, imeAction = if (isLink) ImeAction.Done else ImeAction.Next, onDone = submitPair, onValueChange = { inviteInput = it })
+                PairCodeField(value = inviteInput, imeAction = if (isLink) ImeAction.Done else ImeAction.Next, onDone = submitPair) {
+                    nothingToPaste = false
+                    inviteInput = it
+                }
                 val clipboard = LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
-                var nothingToPaste by remember { mutableStateOf(false) }
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     Text(
                         text = if (nothingToPaste) "剪贴板里没有配对码或链接" else "",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = c.danger,
+                        color = c.dangerInk,
                         modifier = Modifier.weight(1f),
                     )
-                    CloudySecondaryButton(label = "粘贴", onClick = {
+                    CloudySecondaryButton(label = "粘贴", modifier = Modifier.heightIn(min = 48.dp), enabled = !isBusy, onClick = {
                         val copied = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
                         val invite = pairingInvite(copied?.toString().orEmpty())
                         nothingToPaste = invite.isEmpty()
@@ -1032,7 +1042,7 @@ internal fun CloudPairingSection(
                     CloudyTextField(
                         value = baseUrlInput,
                         onValueChange = { baseUrlInput = it },
-                        placeholder = "服务器地址，如 home.cloudy.local",
+                        placeholder = "服务器地址",
                         leadingIcon = CloudyIcons.Globe,
                         keyboardOptions = loginKeyboard(KeyboardType.Uri, ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { submitPair() }),
@@ -1042,7 +1052,7 @@ internal fun CloudPairingSection(
                     label = if (isBusy) "连接中…" else "确认配对",
                     enabled = canPair,
                     onClick = pair,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 )
             } else {
                 val canLogin = !isBusy && serverUrl.isNotBlank() && passwordError(usernameInput, passwordInput) == null
@@ -1053,7 +1063,7 @@ internal fun CloudPairingSection(
                 CloudyTextField(
                     value = baseUrlInput,
                     onValueChange = { baseUrlInput = it },
-                    placeholder = "服务器地址，如 home.cloudy.local",
+                    placeholder = "服务器地址",
                     leadingIcon = CloudyIcons.Globe,
                     keyboardOptions = loginKeyboard(KeyboardType.Uri),
                 )
@@ -1073,24 +1083,24 @@ internal fun CloudPairingSection(
                     keyboardActions = KeyboardActions(onDone = { if (canLogin) login() }),
                 )
                 if (passwordInput.isNotEmpty() && passwordError(null, passwordInput) != null) {
-                    Text("请输入至少 8 位密码", style = MaterialTheme.typography.bodyMedium, color = c.danger)
+                    Text("请输入至少 8 位密码", style = MaterialTheme.typography.bodyMedium, color = c.dangerInk)
                 }
                 CloudyPrimaryButton(
                     label = if (isBusy) "登录中…" else "登录并授权此设备",
                     enabled = canLogin,
                     onClick = login,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 )
                 Text(
                     text = "忘记密码…",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = c.accent,
+                    color = c.accentInk,
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = !isBusy) { onOpenReset(serverUrl, usernameInput) }
-                        .padding(vertical = 12.dp, horizontal = 6.dp),
+                        .padding(vertical = 16.dp, horizontal = 10.dp),
                 )
             }
             Row(

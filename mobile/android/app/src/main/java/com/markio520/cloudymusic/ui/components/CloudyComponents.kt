@@ -446,6 +446,7 @@ fun CoverArt(
     cornerRadius: Dp = CloudyCorners.Card,
     modifier: Modifier = Modifier,
     seed: String = "",
+    fallbackIcon: ImageVector? = null,
 ) {
     val c = CloudyTheme.colors
     val shape = RoundedCornerShape(cornerRadius)
@@ -474,22 +475,29 @@ fun CoverArt(
             )
         } else {
             Icon(
-                imageVector = Icons.Rounded.MusicNote,
+                imageVector = fallbackIcon ?: Icons.Rounded.MusicNote,
                 contentDescription = null,
-                tint = if (c.isDark) Color.White.copy(alpha = 0.42f) else c.inkPrimary.copy(alpha = 0.28f),
+                tint = when {
+                    fallbackIcon != null -> c.inkPrimary.copy(alpha = 0.85f)
+                    c.isDark -> Color.White.copy(alpha = 0.42f)
+                    else -> c.inkPrimary.copy(alpha = 0.28f)
+                },
                 modifier = Modifier.size(size * 0.40f),
             )
         }
     }
 }
 
-/**
- * Song row (mock `.song`: 54 high, 42dp cover r8, title 15 with the quality badge right after it,
- * `歌手 · 专辑` 12.5 muted, heart + ⋯ 40dp buttons). Recommendation reasons replace the album in the
- * second line, in the accent colour (design 11).
- */
+/** Short labels for the title row. Eligibility (including the seven-day limit) belongs to the engine. */
 internal fun recommendationLabel(reason: String): String? = when {
     reason == "近期新加入曲库" -> "新入库"
+    reason == "曲库精选发现" -> "精选"
+    reason == "你收藏的歌曲" -> "已收藏"
+    reason == "经常完整听完" -> "常听全曲"
+    reason.startsWith("曲库中尚未听过") -> "未听过"
+    reason.startsWith("曲库中较少播放") -> "少播放"
+    reason.startsWith("根据你刚喜欢的歌手") -> "同歌手"
+    reason == "根据你的本地听歌偏好推荐" -> "合口味"
     reason.startsWith("常听歌手") -> "常听歌手"
     reason.startsWith("常听专辑") -> "常听专辑"
     reason == "经常收听的曲目" || reason == "最近常听" -> "常听"
@@ -547,19 +555,11 @@ internal fun TrackTitle(title: String, current: Boolean, badge: String? = null) 
 }
 
 @Composable
-private fun TrackSubtitle(text: String, accentTail: String? = null) {
+private fun TrackSubtitle(text: String, modifier: Modifier = Modifier) {
     val c = CloudyTheme.colors
-    val annotated = androidx.compose.ui.text.buildAnnotatedString {
-        append(text)
-        if (!accentTail.isNullOrBlank()) {
-            if (text.isNotEmpty()) append(" · ")
-            pushStyle(androidx.compose.ui.text.SpanStyle(color = c.accent))
-            append(accentTail)
-            pop()
-        }
-    }
     Text(
-        text = annotated,
+        text = text,
+        modifier = modifier,
         fontSize = CloudyType.Secondary,
         lineHeight = 18.sp,
         color = c.inkSecondary,
@@ -590,7 +590,7 @@ fun TrackRow(
     var showActionSheet by remember { mutableStateOf(false) }
     val hasMenu = onMoreClick != null || onPlayNext != null || onAddToPlaylist != null || onRemove != null
     val openMenu = { if (onMoreClick != null) onMoreClick() else showActionSheet = true }
-    val reasonLabel = recommendationReason.takeIf { it.isNotBlank() }?.let { recommendationLabel(it) ?: it }
+    val reasonLabel = recommendationReason.takeIf { it.isNotBlank() }?.let(::recommendationLabel)
 
     Row(
         modifier = Modifier
@@ -621,11 +621,21 @@ fun TrackRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            TrackTitle(track.title, isPlaying, track.listBadge(LocalInstalledSources.current))
-            TrackSubtitle(
-                text = track.rowSubtitle(withAlbum = reasonLabel == null),
-                accentTail = reasonLabel,
-            )
+            // Keep the reason next to the title. Move a competing quality/source badge
+            // to the second line so even at 320dp the two labels cannot crowd out the title.
+            val badge = track.listBadge(LocalInstalledSources.current)
+            TrackTitle(track.title, isPlaying, reasonLabel ?: badge)
+            val subtitle = track.rowSubtitle(withAlbum = true)
+            if (reasonLabel != null && badge != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TrackSubtitle(subtitle, Modifier.weight(1f, fill = false))
+                    Spacer(Modifier.width(6.dp))
+                    QualityBadge(badge)
+                }
+            } else {
+                val fallbackReason = recommendationReason.takeIf { reasonLabel == null && it.isNotBlank() }
+                TrackSubtitle(if (fallbackReason == null) subtitle else listOf(subtitle, fallbackReason).filter { it.isNotBlank() }.joinToString(" · "))
+            }
         }
         IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
             Icon(
@@ -684,8 +694,8 @@ fun IndexedTrackRow(
     track: TrackItem,
     isPlaying: Boolean,
     isActuallyPlaying: Boolean,
-    isFavorite: Boolean = false,
     modifier: Modifier = Modifier,
+    isFavorite: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
     onPlayNext: (() -> Unit)? = null,
@@ -793,8 +803,7 @@ fun CapsuleBottomBar(
             .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            // `.nav.glass`: blurred backdrop + tint, 0.5dp inner edge, 0 18 44 -12 shadow.
-            .glass(CircleShape, glassPane())
+            .glass(CircleShape, glassPane().copy(shadows = listOf(CloudyShadows.Tile)))
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -859,8 +868,8 @@ fun FloatingMiniPlayer(
     onCoverBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
-    val angle = rememberDiscRotation(isPlaying)
-    val ringState = animatedProgress(progress)
+    val angle = rememberDiscRotation(isPlaying, track.identityKey)
+    val ringState = androidx.compose.runtime.key(track.identityKey) { animatedProgress(progress) }
 
     // `.mini.glass` (design 10): 60dp capsule, 12dp from the sides; cover inside a 50dp progress ring.
     Row(
@@ -868,7 +877,7 @@ fun FloatingMiniPlayer(
             .fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, bottom = bottomGap)
             .heightIn(min = 60.dp)
-            .glass(CircleShape, glassPane())
+            .glass(CircleShape, glassPane().copy(shadows = CloudyShadows.SegCap))
             .clip(CircleShape)
             .clickable(onClickLabel = "打开播放页", onClick = onOpenPlayer)
             .padding(start = 4.dp, end = 6.dp),
@@ -897,7 +906,10 @@ fun FloatingMiniPlayer(
                     .background(Color(0xFF1A1B22), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                CoverArt(coverUri = track.coverUri, size = 44.dp, cornerRadius = 22.dp)
+                CoverArt(
+                    coverUri = track.coverUri, size = 44.dp, cornerRadius = 22.dp,
+                    seed = track.identityKey, fallbackIcon = Icons.Rounded.MusicNote,
+                )
             }
         }
         Spacer(Modifier.width(10.dp))
@@ -950,11 +962,11 @@ fun AlbumGalleryCard(
     title: String,
     subtitle: String,
     coverUri: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     qualityBadge: String? = null,
     showPlayOverlay: Boolean = false,
-    onClick: () -> Unit,
     onPlayClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
     // No clip on the whole card: its rounded bottom-left corner used to shave the first glyph of the
@@ -1048,13 +1060,13 @@ fun AlbumGalleryCard(
 
 @Composable
 fun EmptyStateView(
-    icon: ImageVector = Icons.Rounded.Album,
     title: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Rounded.Album,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
     Column(

@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,6 +52,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -252,7 +257,12 @@ fun DownloadsScreen(
     val (activeTasks, completedTasks) = remember(SnapshotRef(tasks)) {
         tasks.partition { it.status != DownloadStatus.COMPLETED }
     }
-    val completedBytes = remember(SnapshotRef(completedTasks)) { completedTasks.sumOf { it.totalBytes.coerceAtLeast(0L) } }
+    val completedBytes = remember(SnapshotRef(completedTasks)) {
+        completedTasks.sumOf { if (it.fileRemoved) 0L else it.totalBytes.coerceAtLeast(0L) }
+    }
+    val pendingCleanup = remember(SnapshotRef(completedTasks)) { completedTasks.any { it.fileRemoved } }
+    val available = LocalConfiguration.current.screenHeightDp.dp - bottomContentPadding
+    val short = available < 450.dp || (mobileDataPrompt.visible && available < 660.dp)
     val activeState = androidx.compose.foundation.lazy.rememberLazyListState()
     val completedState = androidx.compose.foundation.lazy.rememberLazyListState()
 
@@ -274,36 +284,47 @@ fun DownloadsScreen(
                 .then(if (bottomContentPadding > 0.dp) Modifier.padding(bottom = bottomContentPadding) else Modifier.navigationBarsPadding()),
         ) {
             // Plain back + ⋯ settings, large title, segment (mock 21).
+            val title = if (currentTab == DownloadsTab.CACHE) "缓存" else "下载"
             PageTopBar(onBack = goBack) {
+                if (short) Text(title, fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = c.inkPrimary, modifier = Modifier.weight(1f))
                 PlainIconButton(icon = CloudyIcons.More, contentDescription = "下载设置", onClick = { showSettingsDialog = true })
             }
-            PageTitle(if (currentTab == DownloadsTab.CACHE) "缓存" else "下载")
+            if (!short) PageTitle(title)
 
             if (currentTab != DownloadsTab.CACHE) DownloadsSegmentBar(
                 selected = currentTab,
                 activeCount = activeTasks.size,
                 completedCount = completedTasks.size,
+                pendingCleanup = pendingCleanup,
                 onSelect = { pages = DownloadsPages(it) },
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = if (short) 0.dp else 12.dp),
             )
 
-            // Mobile data confirmation banner
-            if (mobileDataPrompt.visible && currentTab == DownloadsTab.ACTIVE) {
-                MobileDataPromptCard(
-                    pendingCount = mobileDataPrompt.pendingTaskCount,
-                    onAllowOnce = onAllowMobileDataOnce,
-                    onDismiss = onDismissMobileDataPrompt,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
+            // A pinned prompt, notice and storage summary can consume the entire list viewport
+            // in landscape. Keep them reachable in the list when space is tight.
+            val storage: @Composable () -> Unit = {
+                StorageStrip(completedBytes, cacheStats.totalCacheBytes, onManage = { pages = pages.openCache() })
             }
+            val extras: @Composable () -> Unit = {
+                if (mobileDataPrompt.visible && currentTab == DownloadsTab.ACTIVE) {
+                    MobileDataPromptCard(
+                        pendingCount = mobileDataPrompt.pendingTaskCount,
+                        onAllowOnce = onAllowMobileDataOnce,
+                        onDismiss = onDismissMobileDataPrompt,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
 
-            if (currentTab == DownloadsTab.ACTIVE && activeTasks.isNotEmpty()) notice()
+                if (currentTab == DownloadsTab.ACTIVE && activeTasks.isNotEmpty()) notice()
+            }
+            if (!short) extras()
 
             // Main content
             when (currentTab) {
                 DownloadsTab.ACTIVE -> {
                     ActiveDownloadsContent(
                         state = activeState,
+                        header = if (short) ({ extras(); storage() }) else null,
                         tasks = activeTasks,
                         onPauseTask = onPauseTask,
                         onResumeTask = onResumeTask,
@@ -319,6 +340,7 @@ fun DownloadsScreen(
                 DownloadsTab.COMPLETED -> {
                     CompletedDownloadsContent(
                         state = completedState,
+                        header = if (short) storage else null,
                         tasks = completedTasks,
                         onPlayTrack = rememberDownloadClick(onPlayDownloadedTrack),
                         onRequestDelete = { task -> deleteTaskId = task.id },
@@ -337,15 +359,7 @@ fun DownloadsScreen(
                 }
             }
 
-            // 手机存储 strip pinned above the mini player (mock 21); 管理 opens the cache tools.
-            if (currentTab != DownloadsTab.CACHE) {
-                StorageStrip(
-                    downloadedBytes = completedBytes,
-                    cacheBytes = cacheStats.totalCacheBytes,
-                    onManage = { pages = pages.openCache() },
-                )
-            }
-
+            if (!short && currentTab != DownloadsTab.CACHE) storage()
         }
     }
 
@@ -364,7 +378,7 @@ fun DownloadsScreen(
 
     deleteTaskId?.let { id -> tasks.firstOrNull { it.id == id } }?.let { task ->
         CloudyDialog(
-            title = "删除已下载曲目",
+            title = if (task.fileRemoved) "更新曲库记录" else "删除已下载曲目",
             subtitle = "${task.title} · ${task.artist}",
             onDismissRequest = { deleteTaskId = null },
             confirmLabel = "仅删记录",
@@ -374,12 +388,13 @@ fun DownloadsScreen(
             },
         ) {
             CloudySecondaryButton(
-                label = "删除记录并删除本地文件",
-                icon = CloudyIcons.Trash,
-                isDanger = true,
+                label = if (task.fileRemoved) "重试清理曲库和下载记录" else "删除记录并删除本地文件",
+                icon = if (task.fileRemoved) CloudyIcons.Refresh else CloudyIcons.Trash,
+                isDanger = !task.fileRemoved,
                 onClick = {
                     deleteTaskId = null
-                    deleteFileTaskId = task.id
+                    if (task.fileRemoved) onDeleteRecordAndFile(task.id)
+                    else deleteFileTaskId = task.id
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -388,11 +403,11 @@ fun DownloadsScreen(
 
     deleteFileTaskId?.let { id -> tasks.firstOrNull { it.id == id } }?.let { task ->
         CloudyDialog(
-            title = "确认永久删除本地文件？",
-            subtitle = "删除后无法撤销。",
+            title = if (task.fileRemoved) "更新曲库记录" else "确认永久删除本地文件？",
+            subtitle = if (task.fileRemoved) "仅清理曲库和下载记录，不会再次删除文件。" else "删除后无法撤销。",
             onDismissRequest = { deleteFileTaskId = null },
-            confirmLabel = "确认删除文件",
-            isDanger = true,
+            confirmLabel = if (task.fileRemoved) "重试清理" else "确认删除文件",
+            isDanger = !task.fileRemoved,
             onConfirm = {
                 deleteFileTaskId = null
                 onDeleteRecordAndFile(task.id)
@@ -424,12 +439,13 @@ private fun DownloadsSegmentBar(
     selected: DownloadsTab,
     activeCount: Int,
     completedCount: Int,
+    pendingCleanup: Boolean,
     onSelect: (DownloadsTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val items = buildList {
         add(DownloadsTab.ACTIVE to "下载中 · $activeCount")
-        add(DownloadsTab.COMPLETED to "已完成 · $completedCount")
+        add(DownloadsTab.COMPLETED to if (pendingCleanup) "下载记录 · $completedCount" else "已完成 · $completedCount")
     }
     DesktopSegmentedControl(
         items = items,
@@ -441,6 +457,7 @@ private fun DownloadsSegmentBar(
 }
 
 /** Bottom strip: 手机存储 · 下载 / 缓存 / 剩余, a two-tone usage bar and 管理. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun StorageStrip(downloadedBytes: Long, cacheBytes: Long, onManage: () -> Unit) {
     val c = CloudyTheme.colors
@@ -455,28 +472,20 @@ private fun StorageStrip(downloadedBytes: Long, cacheBytes: Long, onManage: () -
         Modifier
             .fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color.Transparent, c.background.copy(alpha = 0.96f), c.background)))
+            .clickable(onClickLabel = "管理存储", onClick = onManage)
             .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 16.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("手机存储", fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-            Text(
-                text = buildString {
-                    append("下载 ${formatByteSize(downloadedBytes)} · 缓存 ${formatByteSize(cacheBytes)}")
-                    if (stat != null) append(" · 剩余 ${formatByteSize(stat.first)}")
-                },
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelMedium,
-                color = c.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "管理",
-                modifier = Modifier.clickable(onClick = onManage),
-                fontSize = CloudyType.Small,
-                fontWeight = FontWeight.SemiBold,
-                color = c.accent,
-            )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("手机存储", fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, color = c.inkPrimary,
+                modifier = Modifier.weight(1f))
+            Text("管理", fontSize = CloudyType.Small, fontWeight = FontWeight.SemiBold, color = c.accentInk)
+        }
+        // Each label travels with its quantity and unit, even when a third group needs a new line.
+        FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val style = MaterialTheme.typography.labelMedium
+            Text("下载 ${formatByteSize(downloadedBytes)}", style = style, color = c.inkSecondary)
+            Text("缓存 ${formatByteSize(cacheBytes)}", style = style, color = c.inkSecondary)
+            if (stat != null) Text("剩余 ${formatByteSize(stat.first)}", style = style, color = c.inkSecondary)
         }
         Spacer(Modifier.height(8.dp))
         Row(
@@ -492,6 +501,7 @@ private fun StorageStrip(downloadedBytes: Long, cacheBytes: Long, onManage: () -
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun MobileDataPromptCard(
     pendingCount: Int,
@@ -523,13 +533,13 @@ private fun MobileDataPromptCard(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            CloudySecondaryButton(label = "稍后", onClick = onDismiss)
-            Spacer(Modifier.width(8.dp))
-            CloudyPrimaryButton(label = "本次允许流量下载", onClick = onAllowOnce)
+            CloudySecondaryButton(label = "稍后", onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp))
+            CloudyPrimaryButton(label = "本次允许流量下载", onClick = onAllowOnce, modifier = Modifier.heightIn(min = 48.dp))
         }
     }
 }
@@ -537,6 +547,7 @@ private fun MobileDataPromptCard(
 @Composable
 private fun ActiveDownloadsContent(
     state: androidx.compose.foundation.lazy.LazyListState,
+    header: (@Composable () -> Unit)?,
     tasks: List<DownloadTask>,
     onPauseTask: (String) -> Unit,
     onResumeTask: (String) -> Unit,
@@ -549,7 +560,7 @@ private fun ActiveDownloadsContent(
     wifiOnly: Boolean = false,
 ) {
     val c = CloudyTheme.colors
-    if (tasks.isEmpty()) {
+    if (tasks.isEmpty() && header == null) {
         EmptyStateBlock(
             icon = Icons.Rounded.CloudDownload,
             title = "暂无进行中的下载",
@@ -566,6 +577,11 @@ private fun ActiveDownloadsContent(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp),
     ) {
+        if (header != null) item { header() }
+        if (tasks.isEmpty()) {
+            item { EmptyStateBlock(Icons.Rounded.CloudDownload, "暂无进行中的下载", Modifier.padding(vertical = 24.dp)) }
+            return@LazyColumn
+        }
         item {
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 20.dp),
@@ -606,7 +622,7 @@ private fun ActiveDownloadsContent(
     }
 }
 
-/** 72dp download row (mock 21): 42dp cover, title + badge, 3dp progress, 11.5sp meta, one action. */
+/** Keep the title separate from transfer metadata so long names remain distinguishable. */
 @Composable
 private fun ActiveTaskCard(
     task: DownloadTask,
@@ -616,18 +632,22 @@ private fun ActiveTaskCard(
     onRetry: () -> Unit,
 ) {
     val failed = task.status == DownloadStatus.FAILED
+    val compact = LocalConfiguration.current.screenWidthDp < 340 * androidx.compose.ui.platform.LocalDensity.current.fontScale
     val c = CloudyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(72.dp)
+            .heightIn(min = 72.dp)
             .clip(RoundedCornerShape(CloudyCorners.Card))
-            .then(if (failed) Modifier.clickable(onClick = onRetry) else Modifier)
-            .padding(start = 20.dp, end = 6.dp),
+            .then(if (failed) Modifier.clickable(onClickLabel = "重试下载", onClick = onRetry) else Modifier)
+            .padding(start = if (compact) 12.dp else 20.dp, end = if (compact) 4.dp else 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp),
     ) {
-        CoverArt(coverUri = task.coverUri, size = 42.dp, cornerRadius = CloudyCorners.Small, seed = task.title + task.artist)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CoverArt(coverUri = task.coverUri, size = 42.dp, cornerRadius = CloudyCorners.Small, seed = task.title + task.artist)
+            if (compact) QualityBadge(task.qualityBadge, Modifier.padding(top = 6.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -635,10 +655,10 @@ private fun ActiveTaskCard(
                     modifier = Modifier.weight(1f, fill = false),
                     fontSize = CloudyType.Body,
                     color = c.inkPrimary,
-                    maxLines = 1,
+                    maxLines = if (compact) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                QualityBadge(label = task.qualityBadge)
+                if (!compact) QualityBadge(task.qualityBadge)
             }
             val fraction = task.progress.coerceIn(0f, 1f)
             Box(
@@ -672,7 +692,7 @@ private fun ActiveTaskCard(
                         if (task.speedBytesPerSec > 0L) add(formatTransferSpeed(task.speedBytesPerSec))
                         if (sizeText.isEmpty()) add("准备中")
                     }
-                    DownloadStatus.FAILED -> add("下载失败 · " + task.errorMessage.ifBlank { "网络中断" } + "，点按重试")
+                    DownloadStatus.FAILED -> add("下载失败，点按重试 · " + task.errorMessage.ifBlank { "原因未知" })
                     else -> {
                         add(if (task.status == DownloadStatus.QUEUED) "等待中" else task.status.label)
                         if (sizeText.isNotEmpty()) add(sizeText)
@@ -682,32 +702,35 @@ private fun ActiveTaskCard(
             Text(
                 text = meta,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (failed) c.danger else c.inkSecondary,
-                maxLines = 1,
+                color = if (failed) c.dangerInk else c.inkSecondary,
+                maxLines = if (failed) 4 else 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        when (task.status) {
-            DownloadStatus.DOWNLOADING -> PlainIconButton(CloudyIcons.Pause, "暂停", onPause, tint = c.inkSecondary, iconSize = 18.dp)
-            DownloadStatus.QUEUED -> PlainIconButton(CloudyIcons.Clock, "暂停", onPause, tint = c.inkSecondary, iconSize = 20.dp)
-            DownloadStatus.PAUSED -> PlainIconButton(CloudyIcons.Play, "继续", onResume, tint = c.accent, iconSize = 18.dp)
-            DownloadStatus.FAILED -> PlainIconButton(CloudyIcons.Refresh, "重试", onRetry, tint = c.accent, iconSize = 18.dp)
-            else -> Unit
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            when (task.status) {
+                DownloadStatus.DOWNLOADING -> PlainIconButton(CloudyIcons.Pause, "暂停", onPause, tint = c.inkSecondary, iconSize = 18.dp)
+                DownloadStatus.QUEUED -> PlainIconButton(CloudyIcons.Clock, "暂停", onPause, tint = c.inkSecondary, iconSize = 20.dp)
+                DownloadStatus.PAUSED -> PlainIconButton(CloudyIcons.Play, "继续", onResume, tint = c.accent, iconSize = 18.dp)
+                DownloadStatus.FAILED -> PlainIconButton(CloudyIcons.Refresh, "重试", onRetry, tint = c.accent, iconSize = 18.dp)
+                else -> Unit
+            }
+            PlainIconButton(CloudyIcons.Close, if (failed) "删除记录" else "取消", onCancel, tint = c.inkMuted, iconSize = 16.dp, modifier = Modifier.size(48.dp))
         }
-        PlainIconButton(CloudyIcons.Close, if (failed) "删除记录" else "取消", onCancel, tint = c.inkMuted, iconSize = 16.dp, modifier = Modifier.size(36.dp))
     }
 }
 
 @Composable
 private fun CompletedDownloadsContent(
     state: androidx.compose.foundation.lazy.LazyListState,
+    header: (@Composable () -> Unit)?,
     tasks: List<DownloadTask>,
     onPlayTrack: (DownloadTask) -> Unit,
     onRequestDelete: (DownloadTask) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
-    if (tasks.isEmpty()) {
+    if (tasks.isEmpty() && header == null) {
         EmptyStateBlock(
             icon = Icons.Rounded.CheckCircle,
             title = "还没有已完成的下载",
@@ -721,12 +744,16 @@ private fun CompletedDownloadsContent(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(vertical = 8.dp),
     ) {
+        if (header != null) item { header() }
+        if (tasks.isEmpty()) item {
+            EmptyStateBlock(Icons.Rounded.CheckCircle, "还没有已完成的下载", Modifier.padding(vertical = 24.dp))
+        }
         items(tasks, key = { it.id }, contentType = { "download" }) { task ->
             Column(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(CloudyCorners.Card))
-                    .clickable { onPlayTrack(task) }
+                    .then(if (task.fileRemoved) Modifier else Modifier.clickable { onPlayTrack(task) })
                     .padding(start = 20.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -752,7 +779,7 @@ private fun CompletedDownloadsContent(
                             Text(
                                 text = buildString {
                                     append(task.artist)
-                                    if (task.totalBytes > 0L) {
+                                    if (!task.fileRemoved && task.totalBytes > 0L) {
                                         append(" · ")
                                         append(formatByteSize(task.totalBytes))
                                     }
@@ -764,14 +791,24 @@ private fun CompletedDownloadsContent(
                             )
                         }
                     }
-                    IconButton(onClick = { onRequestDelete(task) }, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = { onRequestDelete(task) }, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = CloudyIcons.Trash,
-                            contentDescription = "删除",
+                            imageVector = if (task.fileRemoved) CloudyIcons.Refresh else CloudyIcons.Trash,
+                            contentDescription = if (task.fileRemoved) "重试清理记录" else "删除",
                             tint = c.inkMuted,
                             modifier = Modifier.size(19.dp),
                         )
                     }
+                }
+                // A refused delete can still play. Once the file is gone, retry only the library update.
+                if (task.errorMessage.isNotBlank()) {
+                    Text(
+                        text = if (task.fileRemoved) task.errorMessage else "删除失败：${task.errorMessage}",
+                        modifier = Modifier.padding(start = 54.dp, end = 12.dp, top = 4.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        color = c.dangerInk,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
             }
         }

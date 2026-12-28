@@ -3,6 +3,8 @@ package com.markio520.cloudymusic.data.download
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.database.sqlite.SQLiteException
+import androidx.core.database.sqlite.transaction
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -28,6 +30,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -136,7 +140,7 @@ internal data class EnqueueDecision(
 )
 
 internal fun downloadedKeys(tasks: List<DownloadTask>, missingIds: Set<String>): Set<String> = tasks
-    .filter { it.status == DownloadStatus.COMPLETED && it.id !in missingIds }
+    .filter { it.hasCompletedFile && it.id !in missingIds }
     .mapTo(HashSet()) { it.trackIdentityKey }
 
 /**
@@ -166,7 +170,7 @@ internal suspend fun evaluateEnqueueCandidate(
     }
 
     val existingCompleted = existingTasks.firstOrNull {
-        it.trackIdentityKey == track.identityKey && it.status == DownloadStatus.COMPLETED
+        it.trackIdentityKey == track.identityKey && it.hasCompletedFile
     }
     if (existingCompleted != null && isCompletedFilePresent(existingCompleted)) {
         return EnqueueDecision(
@@ -317,6 +321,8 @@ class DownloadManager(
     /** Replaced in tests, which have neither a network service nor the shared core. */
     private val resolver: (suspend (TrackItem, DownloadQuality) -> ResolvedStream?)? = null,
     private val online: (() -> Boolean)? = null,
+    /** Installed before restoration. Called under stateMutex on IO, only to retire a cached URL. */
+    private val onFileDownloaded: (String) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -368,6 +374,8 @@ class DownloadManager(
 
     private val _settings = MutableStateFlow(DownloadSettings())
     val settings: StateFlow<DownloadSettings> = _settings.asStateFlow()
+    private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 2)
+    internal val notices = _notices.asSharedFlow()
 
     internal val meteredAllowed: Flow<Boolean> = combine(_settings, allowedOnce) { settings, once -> !settings.wifiOnly || once }
 
@@ -394,13 +402,15 @@ class DownloadManager(
         scope.launch {
             val loadedSettings = loadSettings()
             _settings.value = loadedSettings
-            val restored = loadAndRestoreTasks()
+            val loaded = loadAndRestoreTasks()
+            val restored = loaded?.tasks.orEmpty()
             stateMutex.withLock {
                 _tasks.value = restored
                 refreshDownloadedKeys(restored)
             }
             restoredState.complete(Unit)
-            runCatching { deleteOrphanCovers() }
+            // A corrupt task list proves nothing about which covers are orphaned.
+            if (loaded?.complete == true) runCatching { deleteOrphanCovers() }
             checkDownloadedFiles()
             scanCacheStats()
             if (restored.any { it.status == DownloadStatus.QUEUED }) {
@@ -434,7 +444,7 @@ class DownloadManager(
     suspend fun downloadedFile(identityKey: String): String? = withContext(Dispatchers.IO) {
         withTimeoutOrNull(RESTORE_WAIT_MS) { restoredState.await() } ?: return@withContext null
         val task = _tasks.value.firstOrNull {
-            it.trackIdentityKey == identityKey && it.status == DownloadStatus.COMPLETED
+            it.trackIdentityKey == identityKey && it.hasCompletedFile
         } ?: return@withContext null
         val present = isTargetAccessible(task)
         if (present == (task.id in missingIds)) checkDownloadedFiles()
@@ -448,7 +458,7 @@ class DownloadManager(
         fileCheck = scope.launch {
             restoredState.await()
             val missing = _tasks.value
-                .filter { it.status == DownloadStatus.COMPLETED && !isTargetAccessible(it) }
+                .filter { it.hasCompletedFile && !isTargetAccessible(it) }
                 .mapTo(HashSet()) { it.id }
             val lost = stateMutex.withLock {
                 val newly = missing - missingIds
@@ -494,7 +504,7 @@ class DownloadManager(
                 )
             }
             val completed = current.firstOrNull {
-                it.trackIdentityKey == track.identityKey && it.status == DownloadStatus.COMPLETED
+                it.trackIdentityKey == track.identityKey && it.hasCompletedFile
             }
             if (completed != null && isTargetAccessible(completed)) {
                 return@withLock EnqueueSingleResult(
@@ -506,7 +516,7 @@ class DownloadManager(
             }
             // Remove stale completed/failed records for the same track before re-queuing.
             val cleaned = current.filterNot {
-                it.trackIdentityKey == track.identityKey && !it.isActive
+                it.trackIdentityKey == track.identityKey && !it.isActive && !it.fileRemoved
             }
             val updated = listOf(task) + cleaned
             updateTasksLocked(updated, persist = true)
@@ -544,7 +554,7 @@ class DownloadManager(
                 val current = _tasks.value
                 val activeKeys = current.filter { it.isActive }.mapTo(HashSet()) { it.trackIdentityKey }
                 val completedAccessibleKeys = current
-                    .filter { it.status == DownloadStatus.COMPLETED && isTargetAccessible(it) }
+                    .filter { it.hasCompletedFile && isTargetAccessible(it) }
                     .mapTo(HashSet()) { it.trackIdentityKey }
                 val accepted = mutableListOf<DownloadTask>()
                 for (task in created) {
@@ -561,7 +571,7 @@ class DownloadManager(
                 if (accepted.isNotEmpty()) {
                     val acceptedKeys = accepted.mapTo(HashSet()) { it.trackIdentityKey }
                     val retained = current.filterNot {
-                        it.trackIdentityKey in acceptedKeys && !it.isActive
+                        it.trackIdentityKey in acceptedKeys && !it.isActive && !it.fileRemoved
                     }
                     updateTasksLocked(accepted + retained, persist = true)
                 }
@@ -726,42 +736,65 @@ class DownloadManager(
 
     fun deleteRecordAndFile(taskId: String) = deleteRecordsAndFiles(listOf(taskId))
 
+    // A stale JSON copy must not turn a database retry into a second physical deletion.
+    // Reserve a private marker before touching the file, even if storage is nearly full.
+    private fun removalMarker(id: String) =
+        File(appContext.filesDir, "download-removal-${UUID.nameUUIDFromBytes(id.toByteArray())}")
+
+    private fun removeFileOnce(task: DownloadTask): String? {
+        if (task.fileRemoved) return null
+        val marker = removalMarker(task.id)
+        if (!runCatching { marker.createNewFile() }.getOrDefault(false)) {
+            return "无法确认删除状态，请检查可用空间后重试"
+        }
+        val failure = deleteDownloadedTarget(task)
+        if (failure != null) marker.delete()
+        return failure
+    }
+
     fun deleteRecordsAndFiles(taskIds: Collection<String>) {
         if (taskIds.isEmpty()) return
         val idSet = taskIds.toSet()
         control {
+            idSet.forEach(::stopJob)
             val targets = stateMutex.withLock {
                 _tasks.value.filter { it.id in idSet }
             }
-            idSet.forEach(::stopJob)
             val removedTaskIds = HashSet<String>()
             val failedDeleteErrors = HashMap<String, String>()
-            val libraryKeysToRemove = mutableListOf<String>()
+            val deletedFiles = mutableListOf<DownloadTask>()
             for (task in targets) {
-                if (task.status == DownloadStatus.COMPLETED && task.targetUri.isNotBlank()) {
-                    val deleteError = deleteDownloadedTarget(task)
+                if (task.status == DownloadStatus.COMPLETED) {
+                    val deleteError = removeFileOnce(task)
                     if (deleteError == null) {
-                        deletePrivateSidecars(task.id)
-                        removedTaskIds.add(task.id)
-                        libraryKeysToRemove.add("local:dl:${task.id}")
+                        deletedFiles.add(task)
                     } else {
                         failedDeleteErrors[task.id] = deleteError
                     }
                 } else {
                     deleteLeftovers(task.id)
                     removedTaskIds.add(task.id)
-                    if (task.status == DownloadStatus.COMPLETED) {
-                        libraryKeysToRemove.add("local:dl:${task.id}")
-                    }
                 }
             }
             // Also remove any taskIds that were not in targets snapshot (already gone).
             val targetIds = targets.mapTo(HashSet()) { it.id }
             idSet.forEach { id -> if (id !in targetIds) removedTaskIds.add(id) }
 
-            if (libraryKeysToRemove.isNotEmpty()) {
-                repository.db.removeTracks(libraryKeysToRemove)
+            if (deletedFiles.isNotEmpty()) {
+                try {
+                    repository.db.removeTracks(deletedFiles.map { "local:dl:${it.id}" })
+                    deletedFiles.forEach { task ->
+                        deletePrivateSidecars(task.id)
+                        removedTaskIds.add(task.id)
+                    }
+                } catch (_: SQLiteException) {
+                    // The files are gone, but the transaction failed. Keep the records for retry.
+                    deletedFiles.forEach { task ->
+                        failedDeleteErrors[task.id] = "文件已移除，曲库记录未能更新，请检查可用空间后重试"
+                    }
+                }
             }
+            val cleanupOnly = deletedFiles.filter { it.id in failedDeleteErrors }.mapTo(hashSetOf()) { it.id }
             stateMutex.withLock {
                 val now = System.currentTimeMillis()
                 val updated = _tasks.value.mapNotNull { task ->
@@ -769,15 +802,18 @@ class DownloadManager(
                         task.id in removedTaskIds -> null
                         task.id in failedDeleteErrors -> task.copy(
                             errorMessage = failedDeleteErrors[task.id].orEmpty(),
+                            fileRemoved = task.id in cleanupOnly,
                             updatedAt = now,
                         )
                         else -> task
                     }
                 }
-                updateTasksLocked(updated, persist = true)
+                val saved = persistTasks(updated)
+                updateTasksLocked(updated, persist = false)
+                if (saved) deletedFiles.filter { it.id in removedTaskIds }.forEach { removalMarker(it.id).delete() }
             }
-            filesDeleted(targets.filter { it.status == DownloadStatus.COMPLETED && it.id in removedTaskIds })
-            if (libraryKeysToRemove.isNotEmpty()) {
+            filesDeleted(deletedFiles.filterNot { it.fileRemoved })
+            if (deletedFiles.isNotEmpty()) {
                 localLibraryChangedListener?.invoke()
             }
             refreshMobileDataPromptLocked()
@@ -787,13 +823,12 @@ class DownloadManager(
 
     // --- D03: Storage & Network Settings ---
 
-    fun setWifiOnly(enabled: Boolean) {
+    fun setWifiOnly(enabled: Boolean) = control {
         if (enabled) {
             mobileDataAllowedOnce = false
         }
-        _settings.value = _settings.value.copy(wifiOnly = enabled)
-        scope.launch {
-            repository.db.putState(KEY_WIFI_ONLY, enabled.toString())
+        if (persistSetting { repository.db.putState(KEY_WIFI_ONLY, enabled.toString()) }) {
+            _settings.value = _settings.value.copy(wifiOnly = enabled)
             if (!enabled) {
                 _mobileDataPrompt.value = MobileDataPromptState(visible = false, pendingTaskCount = 0)
                 scheduleDownloads()
@@ -803,45 +838,52 @@ class DownloadManager(
         }
     }
 
-    fun setDownloadQuality(quality: DownloadQuality) {
-        _settings.value = _settings.value.copy(quality = quality)
-        scope.launch {
-            repository.db.putState(KEY_DOWNLOAD_QUALITY, quality.name)
+    fun setDownloadQuality(quality: DownloadQuality) = control {
+        if (persistSetting { repository.db.putState(KEY_DOWNLOAD_QUALITY, quality.name) }) {
+            _settings.value = _settings.value.copy(quality = quality)
         }
     }
 
-    fun setDownloadTreeUri(treeUri: Uri?, displayLabel: String = "") {
-        if (treeUri == null) {
-            clearDownloadTreeUri()
-            return
-        }
-        val label = displayLabel.ifBlank { deriveTreeLabel(treeUri) }
-        _settings.value = _settings.value.copy(
-            downloadTreeUri = treeUri.toString(),
-            downloadDirLabel = label,
-        )
-        scope.launch {
-            runCatching {
+    private suspend fun persistSetting(save: () -> Unit): Boolean = try {
+        save()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        _notices.emit("下载设置未保存，请检查存储空间后重试")
+        false
+    }
+
+    fun setDownloadTreeUri(treeUri: Uri?, displayLabel: String = "") = control {
+        if (treeUri != null) {
+            try {
                 appContext.contentResolver.takePersistableUriPermission(
                     treeUri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
+            } catch (_: SecurityException) {
+                _notices.emit("未获得目录读写权限，仍使用原下载目录")
+                return@control
+            } catch (_: IllegalArgumentException) {
+                _notices.emit("目录不可用，请重新选择下载目录")
+                return@control
             }
-            repository.db.putState(KEY_DOWNLOAD_TREE_URI, treeUri.toString())
-            repository.db.putState(KEY_DOWNLOAD_DIR_LABEL, label)
+        }
+        val label = if (treeUri == null) DEFAULT_DIR_LABEL else displayLabel.ifBlank { deriveTreeLabel(treeUri) }
+        val uri = treeUri?.toString().orEmpty()
+        val saved = persistSetting {
+            repository.db.writableDatabase.transaction {
+                repository.db.putState(KEY_DOWNLOAD_TREE_URI, uri)
+                repository.db.putState(KEY_DOWNLOAD_DIR_LABEL, label)
+            }
+        }
+        if (saved) {
+            _settings.value = _settings.value.copy(downloadTreeUri = uri, downloadDirLabel = label)
+            _notices.emit(if (treeUri == null) "已恢复默认下载目录" else "已设置下载目录：$label")
         }
     }
 
-    fun clearDownloadTreeUri() {
-        _settings.value = _settings.value.copy(
-            downloadTreeUri = "",
-            downloadDirLabel = DEFAULT_DIR_LABEL,
-        )
-        scope.launch {
-            repository.db.putState(KEY_DOWNLOAD_TREE_URI, "")
-            repository.db.putState(KEY_DOWNLOAD_DIR_LABEL, DEFAULT_DIR_LABEL)
-        }
-    }
+    fun clearDownloadTreeUri() = setDownloadTreeUri(null)
 
     fun allowMobileDataOnce() {
         mobileDataAllowedOnce = true
@@ -1764,7 +1806,7 @@ class DownloadManager(
     }
 
     private fun isTargetAccessible(task: DownloadTask): Boolean {
-        if (task.targetUri.isBlank()) return false
+        if (task.fileRemoved || task.targetUri.isBlank()) return false
         return runCatching {
             val uri = Uri.parse(task.targetUri)
             when (uri.scheme?.lowercase(Locale.ROOT)) {
@@ -1781,26 +1823,35 @@ class DownloadManager(
      */
     private fun deleteDownloadedTarget(task: DownloadTask): String? {
         val rawUri = task.targetUri
-        if (rawUri.isBlank()) return null
+        if (rawUri.isBlank()) return "下载文件位置缺失，请核对后仅删记录"
         val uri = Uri.parse(rawUri)
         return when (uri.scheme?.lowercase(Locale.ROOT)) {
             "file" -> {
                 val f = File(uri.path.orEmpty())
-                val deleted = !f.exists() || f.delete()
+                val hadFile = f.isFile
+                val deleted = deleteLocalFile(f)
                 val lrc = File(f.parentFile, replaceExtension(f.name, "lrc"))
-                if (deleted && task.lyricsSaved && lrc.exists()) runCatching { lrc.delete() }
+                if (deleted && hadFile && task.lyricsSaved && task.localFileName == f.name) deleteLocalFile(lrc)
                 if (deleted) null else "未能删除本地音频文件，请检查存储权限"
             }
             "content" -> {
-                val isMediaStore = rawUri.startsWith("content://media/", ignoreCase = true)
+                val isMediaStore = uri.authority.equals("media", ignoreCase = true)
                 if (!isMediaStore) {
+                    if (!singleDocument(uri)) return "文件位置不是单个文档，已保留下载记录"
+                    // A SAF child directory has exactly the same URI shape as a regular document.
+                    val type = runCatching { appContext.contentResolver.getType(uri) }.getOrNull()
+                    if (type?.startsWith("audio/", ignoreCase = true) != true) {
+                        if (type == null && isTargetGone(uri)) return null
+                        return "无法确认是音频文件，已保留下载记录"
+                    }
+                    val lyrics = if (task.lyricsSaved) verifiedLyrics(task, uri) else null
                     val deletedDoc = runCatching {
                         DocumentsContract.deleteDocument(appContext.contentResolver, uri)
                     }.getOrDefault(false)
                     // Providers report a file the user already removed as a failure.
                     if (deletedDoc || isTargetGone(uri)) {
-                        if (task.lyricsUri.isNotBlank()) runCatching {
-                            DocumentsContract.deleteDocument(appContext.contentResolver, Uri.parse(task.lyricsUri))
+                        if (deletedDoc && lyrics != null) runCatching {
+                            DocumentsContract.deleteDocument(appContext.contentResolver, lyrics)
                         }
                         null
                     } else {
@@ -1808,8 +1859,21 @@ class DownloadManager(
                     }
                 } else {
                     try {
+                        // A collection URI with a null selection would target
+                        // the entire collection. Only accept a single audio item.
+                        val parts = uri.pathSegments
+                        if (parts.size != 4 || parts[1] != "audio" || parts[2] != "media" ||
+                            parts[3].any { it !in '0'..'9' } || parts[3].toLongOrNull() == null
+                        ) {
+                            return "文件位置不是单首音频，已保留下载记录"
+                        }
+                        val type = appContext.contentResolver.getType(uri)
+                        if (type?.startsWith("audio/", ignoreCase = true) != true && type != "vnd.android.cursor.item/audio") {
+                            if (type == null && isTargetGone(uri)) return null
+                            return "无法确认媒体库中的音频文件，已保留下载记录"
+                        }
                         val rows = appContext.contentResolver.delete(uri, null, null)
-                        if (rows > 0 || !isTargetAccessible(task)) {
+                        if (rows > 0 || isTargetGone(uri)) {
                             null
                         } else {
                             "系统媒体库拒绝删除该文件，请手动清理"
@@ -1823,21 +1887,77 @@ class DownloadManager(
             }
             else -> {
                 val f = File(rawUri)
-                if (!f.exists() || f.delete()) null else "未能删除本地音频文件"
+                if (deleteLocalFile(f)) null else "未能删除本地音频文件"
             }
         }
     }
 
-    /** Only an explicit "not found" counts. Lost access must stay an error. */
-    private fun isTargetGone(uri: Uri): Boolean = try {
-        appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.close()
-        false
-    } catch (_: java.io.FileNotFoundException) {
-        true
-    } catch (_: IllegalArgumentException) {
-        true
-    } catch (_: Exception) {
-        false
+    private fun singleDocument(uri: Uri): Boolean {
+        val parts = uri.pathSegments
+        if (uri.scheme != "content" || uri.authority.isNullOrBlank() || parts.lastOrNull().isNullOrBlank()) return false
+        return parts.size == 2 && parts[0] == "document" ||
+            parts.size == 4 && parts[0] == "tree" && parts[2] == "document" && parts[1] != parts[3]
+    }
+
+    /** We only create sidecars directly in the selected tree. Opaque document IDs do not prove parentage. */
+    private fun verifiedLyrics(task: DownloadTask, audio: Uri): Uri? = runCatching {
+        val lyrics = Uri.parse(task.lyricsUri)
+        if (!singleDocument(lyrics) || lyrics.authority != audio.authority ||
+            !DocumentsContract.isTreeUri(audio) || !DocumentsContract.isTreeUri(lyrics) ||
+            task.localFileName.isBlank()
+        ) return null
+        val tree = DocumentsContract.getTreeDocumentId(audio)
+        if (tree != DocumentsContract.getTreeDocumentId(lyrics)) return null
+        val audioId = DocumentsContract.getDocumentId(audio)
+        val lyricsId = DocumentsContract.getDocumentId(lyrics)
+        if (audioId == lyricsId) return null
+        val expected = replaceExtension(task.localFileName, "lrc")
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(audio, tree)
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        appContext.contentResolver.query(children, columns, null, null, null)?.use { rows ->
+            if (rows.extras.getBoolean(DocumentsContract.EXTRA_LOADING) ||
+                !rows.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()
+            ) return null
+            var foundAudio = false
+            var foundLyrics = false
+            while (rows.moveToNext()) {
+                when (rows.getString(0)) {
+                    audioId -> foundAudio = rows.getString(1) == task.localFileName
+                    lyricsId -> foundLyrics = rows.getString(1) == expected &&
+                        rows.getString(2) in setOf("application/octet-stream", "text/plain", "text/lrc", "application/x-lrc")
+                }
+            }
+            lyrics.takeIf { foundAudio && foundLyrics }
+        }
+    }.getOrNull()
+
+    private fun deleteLocalFile(file: File): Boolean = file.isAbsolute && runCatching {
+        val path = file.toPath()
+        val noLinks = java.nio.file.LinkOption.NOFOLLOW_LINKS
+        java.nio.file.Files.notExists(path, noLinks) ||
+            (java.nio.file.Files.isRegularFile(path, noLinks) && file.delete())
+    }.getOrDefault(false)
+
+    /** A missing provider can itself throw FileNotFoundException. Require an empty, complete query too. */
+    private fun isTargetGone(uri: Uri): Boolean {
+        val resolver = appContext.contentResolver
+        try {
+            resolver.openAssetFileDescriptor(uri, "r")?.close()
+            return false
+        } catch (_: java.io.FileNotFoundException) {
+            // Check with the provider below before removing any library or download record.
+        } catch (_: Exception) {
+            return false
+        }
+        return runCatching {
+            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                !it.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
+                    it.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank() && it.count == 0
+            } == true
+        }.getOrDefault(false)
     }
 
     private fun deletePartFile(taskId: String) {
@@ -1885,7 +2005,12 @@ class DownloadManager(
     }
 
     private fun refreshDownloadedKeys(list: List<DownloadTask>) {
-        _downloadedTrackKeys.value = downloadedKeys(list, missingIds)
+        val previous = _downloadedTrackKeys.value
+        val next = downloadedKeys(list, missingIds)
+        if (next == previous) return
+        // Covers completion, re-downloads and files returning after a storage outage.
+        for (key in next) if (key !in previous) onFileDownloaded(key)
+        _downloadedTrackKeys.value = next
     }
 
     private suspend fun refreshMobileDataPromptLocked() {
@@ -1919,32 +2044,42 @@ class DownloadManager(
         )
     }
 
-    private fun loadAndRestoreTasks(): List<DownloadTask> {
+    private fun loadAndRestoreTasks(): DownloadStateCodec.Snapshot? {
         val fileRaw = runCatching {
             if (persistenceFile.exists()) persistenceFile.readText(Charsets.UTF_8) else ""
         }.getOrDefault("")
-        val raw = fileRaw.ifBlank { repository.db.getState(KEY_TASKS_JSON, "") }
-        val decoded = DownloadStateCodec.decodeTasks(raw)
-        val restored = DownloadStateCodec.restoreTasksAfterRestart(decoded)
-        if (restored != decoded) {
+        val primary = DownloadStateCodec.decodeSnapshot(fileRaw)
+        val snapshot = if (primary?.complete == true) primary else {
+            val backup = DownloadStateCodec.decodeSnapshot(repository.db.getState(KEY_TASKS_JSON, ""))
+            backup?.takeIf { it.complete } ?: primary ?: backup ?: return null
+        }
+        val restored = DownloadStateCodec.restoreTasksAfterRestart(snapshot.tasks).map { task ->
+            if (!task.fileRemoved && !removalMarker(task.id).exists()) task else task.copy(
+                status = DownloadStatus.COMPLETED,
+                fileRemoved = true,
+                errorMessage = task.errorMessage.ifBlank { "删除曾中断，请核对文件。重试仅清理曲库记录" },
+            )
+        }
+        if (snapshot.complete && restored != snapshot.tasks) {
             persistTasks(restored)
         }
-        return restored
+        return snapshot.copy(tasks = restored)
     }
 
-    private fun persistTasks(list: List<DownloadTask>) {
+    private fun persistTasks(list: List<DownloadTask>): Boolean {
         val encoded = DownloadStateCodec.encodeTasks(list)
-        runCatching {
+        val fileSaved = runCatching {
             val tmp = File(appContext.filesDir, "$PERSISTENCE_FILE_NAME.tmp")
             tmp.writeText(encoded, Charsets.UTF_8)
             if (!tmp.renameTo(persistenceFile)) {
                 persistenceFile.writeText(encoded, Charsets.UTF_8)
                 tmp.delete()
             }
-        }
-        runCatching {
+        }.isSuccess
+        val dbSaved = runCatching {
             repository.db.putState(KEY_TASKS_JSON, encoded)
-        }
+        }.isSuccess
+        return fileSaved && dbSaved
     }
 
     private fun DownloadTask.toMinimalTrack(): TrackItem = TrackItem(

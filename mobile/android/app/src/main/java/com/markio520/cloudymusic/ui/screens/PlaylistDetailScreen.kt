@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -51,11 +52,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import com.markio520.cloudymusic.model.PlaylistItem
+import com.markio520.cloudymusic.model.PlaylistRemoveUndo
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
@@ -67,7 +73,7 @@ import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.ui.components.IndexedTrackRow
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.VirtualCollection
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import com.markio520.cloudymusic.ui.icons.outlined.CheckBox
 import com.markio520.cloudymusic.ui.components.BarIconButton
 import com.markio520.cloudymusic.ui.components.BlurredCoverBackdrop
@@ -158,9 +164,9 @@ fun PlaylistDetailScreen(
     onCopyM3u8: (String, List<TrackItem>) -> Unit,
     playlistMeta: com.markio520.cloudymusic.model.PlaylistExtraMeta? = null,
     hasImportRecord: Boolean = false,
-    removeUndo: com.markio520.cloudymusic.model.PlaylistRemoveUndo? = null,
-    onUndoRemove: () -> Unit = {},
-    onDismissUndoRemove: () -> Unit = {},
+    removeUndo: PlaylistRemoveUndo? = null,
+    onUndoRemove: (PlaylistRemoveUndo) -> Unit = {},
+    onDismissUndoRemove: (PlaylistRemoveUndo) -> Unit = {},
     onTogglePinPlaylist: ((String, Boolean) -> Unit)? = null,
     onEditDescription: ((String, String) -> Unit)? = null,
     onPickCustomCover: ((String) -> Unit)? = null,
@@ -206,13 +212,19 @@ fun PlaylistDetailScreen(
     var showDescDialog by rememberSaveable { mutableStateOf(false) }
     var descText by rememberSaveable(playlistMeta?.description) { mutableStateOf(playlistMeta?.description.orEmpty()) }
     var adding by rememberSaveable(playlist?.id) { mutableStateOf(false) }
-    // Back closes the inline filter, then (first of all) reorder mode or multi-select, before leaving the page.
-    androidx.activity.compose.BackHandler(enabled = showSearch) {
-        showSearch = false
-        filterQuery = ""
+    // The top arrow and system Back both leave selection/reordering before closing the filter.
+    val leaveModeOrPage = {
+        when {
+            batchState.active -> batchState = batchState.exit()
+            reorderMode -> reorderMode = false
+            showSearch -> {
+                showSearch = false
+                filterQuery = ""
+            }
+            else -> onBack()
+        }
     }
-    androidx.activity.compose.BackHandler(enabled = reorderMode) { reorderMode = false }
-    androidx.activity.compose.BackHandler(enabled = batchState.active) { batchState = batchState.exit() }
+    androidx.activity.compose.BackHandler(enabled = showSearch || reorderMode || batchState.active, onBack = leaveModeOrPage)
     var showMoreMenu by rememberSaveable { mutableStateOf(false) }
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var renameText by rememberSaveable(title) { mutableStateOf(title) }
@@ -238,14 +250,12 @@ fun PlaylistDetailScreen(
         if (batchState.active && rows != null) batchState = batchState.pruneToVisible(visibleTracks).state
     }
 
-    val normalState = rememberSaveable(playlist?.id, collection?.id, saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
-        androidx.compose.foundation.lazy.LazyListState()
-    }
-    val listState = when {
-        showSearch -> rememberLazyListState()
-        rows == null -> remember { androidx.compose.foundation.lazy.LazyListState() }
-        else -> normalState
-    }
+    val normalState = rememberSaveable(playlist?.id, collection?.id, saver = LazyListState.Saver) { LazyListState() }
+    val filteredState = if (showSearch) {
+        rememberSaveable(playlist?.id, collection?.id, filterQuery.trim(), saver = LazyListState.Saver) { LazyListState() }
+    } else null
+    // A pending projection has only a header. Never let it clamp a restored filtered position.
+    val listState = if (rows == null) remember { LazyListState() } else filteredState ?: normalState
     val swipes = com.markio520.cloudymusic.ui.components.rememberSwipeReveal(listState)
     val reorder = if (reorderMode && filterQuery.isBlank() && rows != null) {
         val orderRows = remember(rows) { rowKeys.zip(visibleTracks) }
@@ -282,6 +292,10 @@ fun PlaylistDetailScreen(
             // Inline Search Field (when active)
             if (showSearch) {
                 item(key = "pd_search") {
+                    val searchField = remember { FocusRequester() }
+                    androidx.compose.runtime.LaunchedEffect(Unit) {
+                        if (filterQuery.isEmpty()) searchField.requestFocus()
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -304,11 +318,17 @@ fun PlaylistDetailScreen(
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.inkPrimary),
                                 cursorBrush = SolidColor(c.accent),
-                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { editor ->
+                                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                                        editor()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().focusRequester(searchField)
+                                    .semantics { contentDescription = "筛选歌单内歌曲" },
                             )
                         }
                         if (filterQuery.isNotEmpty()) {
-                            IconButton(onClick = { filterQuery = "" }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { filterQuery = "" }, modifier = Modifier.size(48.dp)) {
                                 Icon(CloudyIcons.Close, contentDescription = "清空", tint = c.inkMuted, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -320,12 +340,12 @@ fun PlaylistDetailScreen(
             item(key = "pd_header") {
                 DetailHeader(
                     title = title,
-                    cover = {
+                    cover = { coverSize ->
                         val custom = playlistMeta?.customCoverUri?.takeIf { it.isNotBlank() }
                         if (custom != null || headerCovers.size < 4) {
-                            CoverArt(coverUri = custom ?: coverUri, size = 132.dp, cornerRadius = 0.dp, seed = title)
+                            CoverArt(coverUri = custom ?: coverUri, size = coverSize, cornerRadius = 0.dp, seed = title)
                         } else {
-                            CoverMosaic(covers = headerCovers, size = 132.dp, cornerRadius = 0.dp, seed = title)
+                            CoverMosaic(covers = headerCovers, size = coverSize, cornerRadius = 0.dp, seed = title)
                         }
                     },
                     meta = metaLine,
@@ -356,14 +376,16 @@ fun PlaylistDetailScreen(
                             text = "撤销",
                             fontSize = CloudyType.Secondary,
                             fontWeight = FontWeight.Bold,
-                            color = c.accent,
+                            color = c.accentInk,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onUndoRemove)
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .clickable(role = androidx.compose.ui.semantics.Role.Button) { onUndoRemove(removeUndo) }
+                                .heightIn(min = 48.dp)
+                                .wrapContentHeight()
+                                .padding(horizontal = 14.dp),
                         )
                         Spacer(Modifier.width(4.dp))
-                        IconButton(onClick = onDismissUndoRemove, modifier = Modifier.size(40.dp)) {
+                        IconButton(onClick = { onDismissUndoRemove(removeUndo) }, modifier = Modifier.size(48.dp)) {
                             Icon(CloudyIcons.Close, contentDescription = "关闭", tint = c.inkMuted, modifier = Modifier.size(16.dp))
                         }
                     }
@@ -496,7 +518,7 @@ fun PlaylistDetailScreen(
             }
         }
 
-        if (batchState.active && visibleTracks.isNotEmpty()) {
+        if (batchState.active && rows != null) {
             val selectedOrdered = remember(batchState, rows) { batchState.orderedSelected(visibleTracks) }
             com.markio520.cloudymusic.ui.components.BatchActionBar(
                 selectedCount = selectedOrdered.size,
@@ -532,14 +554,14 @@ fun PlaylistDetailScreen(
                     .align(Alignment.BottomCenter)
                     .sideInsets()
                     .imePadding()
-                    .padding(start = 12.dp, end = 12.dp, bottom = bottomContentPadding - 8.dp),
+                    .padding(start = 12.dp, end = 12.dp, bottom = (bottomContentPadding - 8.dp).coerceAtLeast(8.dp)),
             )
         }
 
         DetailTopBar(
             title = title,
             collapsed = collapsed,
-            onBack = { if (reorderMode) reorderMode = false else onBack() },
+            onBack = leaveModeOrPage,
         ) {
             BarIconButton(
                 icon = CloudyIcons.Search,
@@ -594,7 +616,7 @@ fun PlaylistDetailScreen(
                             },
                         )
                     }
-                    if (visibleTracks.isNotEmpty() && !reorderMode) {
+                    if ((batchState.active || visibleTracks.isNotEmpty()) && !reorderMode) {
                         CloudyMenuItem(
                             label = if (batchState.active) "退出多选" else "多选",
                             icon = Icons.Outlined.CheckBox,

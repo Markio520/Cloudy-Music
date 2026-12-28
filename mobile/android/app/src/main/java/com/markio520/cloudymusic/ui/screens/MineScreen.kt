@@ -244,7 +244,7 @@ fun MineScreen(
                             } else {
                                 buildAnnotatedString {
                                     append("仅本地 · ")
-                                    withStyle(SpanStyle(color = c.accent, fontWeight = FontWeight.SemiBold)) { append("连接私人云…") }
+                                    withStyle(SpanStyle(color = c.accentInk, fontWeight = FontWeight.SemiBold)) { append("连接私人云") }
                                 }
                             }
                             Text(
@@ -252,8 +252,6 @@ fun MineScreen(
                                 modifier = Modifier.padding(top = 2.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = c.inkSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
@@ -444,15 +442,17 @@ fun UserAvatar(
     val c = CloudyTheme.colors
     Box(
         modifier = Modifier
-            .size(size)
+            .size(size.coerceAtLeast(48.dp))
             .clip(CircleShape)
-            .background(if (onScene) c.accent else c.accentSoft)
             .combinedClickable(
                 onClickLabel = onClickLabel,
                 onClick = onClick,
                 onLongClickLabel = if (onLongClick != null) "移除头像" else null,
                 onLongClick = onLongClick,
-            ),
+            )
+            .padding(((48.dp - size) / 2).coerceAtLeast(0.dp))
+            .clip(CircleShape)
+            .background(if (onScene) c.accent else c.accentSoft),
         contentAlignment = Alignment.Center,
     ) {
         if (file != null) {

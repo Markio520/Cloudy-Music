@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -202,7 +204,7 @@ fun DetailTopBar(
             .padding(horizontal = 8.dp),
     ) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                 Icon(
                     CloudyIcons.Back,
                     contentDescription = "返回",
@@ -233,7 +235,7 @@ fun DetailTopBar(
     }
 }
 
-/** 44dp borderless icon button used in top bars and the play-all bar (mock `.ibtn`). */
+/** 48dp borderless icon button used in top bars and the play-all bar (mock `.ibtn`). */
 @Composable
 fun BarIconButton(
     icon: ImageVector,
@@ -244,7 +246,7 @@ fun BarIconButton(
     enabled: Boolean = true,
     iconSize: Dp = 22.dp,
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(44.dp)) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(48.dp)) {
         Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(iconSize))
     }
 }
@@ -256,7 +258,7 @@ fun BarIconButton(
 @Composable
 fun DetailHeader(
     title: String,
-    cover: @Composable () -> Unit,
+    cover: @Composable (Dp) -> Unit,
     modifier: Modifier = Modifier,
     accentLine: String? = null,
     onAccentLineClick: (() -> Unit)? = null,
@@ -265,18 +267,21 @@ fun DetailHeader(
     extra: @Composable ColumnScope.() -> Unit = {},
 ) {
     val c = CloudyTheme.colors
+    val coverSize = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp <
+        340 * LocalDensity.current.fontScale
+    ) 100.dp else 132.dp
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.Bottom,
+        verticalAlignment = if (coverSize < 132.dp) Alignment.CenterVertically else Alignment.Bottom,
     ) {
         Box(
             Modifier
-                .size(132.dp)
+                .size(coverSize)
                 .cssShadow(RoundedCornerShape(14.dp), CssShadow(Color.Black.copy(alpha = 0.55f), 18.dp, 36.dp, (-16).dp))
                 .clip(RoundedCornerShape(14.dp)),
-        ) { cover() }
+        ) { cover(coverSize) }
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f).padding(bottom = 2.dp)) {
             Text(
@@ -294,12 +299,14 @@ fun DetailHeader(
                     text = accentLine,
                     fontSize = CloudyType.Action,
                     fontWeight = FontWeight.SemiBold,
-                    color = c.accent,
+                    color = c.accentInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .padding(top = 4.dp)
-                        .then(if (onAccentLineClick != null) Modifier.clickable(onClick = onAccentLineClick) else Modifier),
+                        .then(if (onAccentLineClick != null) Modifier
+                            .clickable(onClickLabel = "打开歌手", onClick = onAccentLineClick)
+                            .padding(vertical = 14.dp) else Modifier),
                 )
             }
             if (!meta.isNullOrBlank()) {
@@ -308,8 +315,6 @@ fun DetailHeader(
                     fontSize = CloudyType.Secondary,
                     lineHeight = 18.sp,
                     color = c.inkSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
@@ -352,6 +357,7 @@ fun CoverMosaic(covers: List<String>, size: Dp, cornerRadius: Dp, seed: String, 
  * One action bar for lists (mock: 32dp accent circle + 「播放全部」 14/600 + count 12.5 faint, small
  * icons on the right). [height] 56 on 音乐库, 44 on detail pages.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun PlayAllBar(
     count: Int?,
@@ -365,62 +371,68 @@ fun PlayAllBar(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val c = CloudyTheme.colors
-    Row(
+    // Measure the two groups independently. If they don't fit together, keep every action on
+    // a second line instead of measuring the final button at whatever width is left.
+    FlowRow(
         modifier = modifier
             .fillMaxWidth()
-            .height(height)
+            .heightIn(min = height)
             .padding(start = 20.dp, end = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Row(
-            modifier = Modifier
-                .pressScale(enabled)
-                .clip(CircleShape)
-                .clickable(enabled = enabled, onClick = onPlayAll),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(if (enabled) c.accent else c.hoverVeil),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(CloudyIcons.Play, contentDescription = null, tint = if (enabled) c.accentOnSolid else c.inkMuted, modifier = Modifier.size(16.dp))
-            }
-            Text(
-                text = label,
-                fontSize = CloudyType.Action,
-                fontWeight = FontWeight.SemiBold,
-                color = c.inkPrimary,
-                maxLines = 1,
-                modifier = Modifier.padding(start = 10.dp),
-            )
-            if (count != null) {
-                Text(
-                    text = "${formatCount(count)} 首",
-                    fontSize = CloudyType.Secondary,
-                    color = c.inkMuted,
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 10.dp, end = 6.dp),
-                )
-            }
-        }
-        if (onShuffle != null) {
-            Box(
-                modifier = Modifier
-                    .padding(start = 10.dp)
-                    .size(36.dp)
                     .pressScale(enabled)
                     .clip(CircleShape)
-                    .background(c.hoverVeil)
-                    .clickable(enabled = enabled, onClick = onShuffle),
-                contentAlignment = Alignment.Center,
+                    .clickable(enabled = enabled, onClick = onPlayAll)
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(CloudyIcons.Shuffle, contentDescription = "随机播放", tint = if (enabled) c.inkPrimary else c.inkMuted, modifier = Modifier.size(17.dp))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(if (enabled) c.accent else c.hoverVeil),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(CloudyIcons.Play, contentDescription = null, tint = if (enabled) c.accentOnSolid else c.inkMuted, modifier = Modifier.size(16.dp))
+                }
+                Text(
+                    text = label,
+                    fontSize = CloudyType.Action,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.inkPrimary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 10.dp),
+                )
+                if (count != null) {
+                    Text(
+                        text = "${formatCount(count)} 首",
+                        fontSize = CloudyType.Secondary,
+                        color = c.inkMuted,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 10.dp, end = 6.dp),
+                    )
+                }
+            }
+            if (onShuffle != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .size(48.dp)
+                        .pressScale(enabled)
+                        .clip(CircleShape)
+                        .clickable(enabled = enabled, onClick = onShuffle)
+                        .padding(6.dp)
+                        .background(c.hoverVeil, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(CloudyIcons.Shuffle, contentDescription = "随机播放", tint = if (enabled) c.inkPrimary else c.inkMuted, modifier = Modifier.size(17.dp))
+                }
             }
         }
-        Spacer(Modifier.weight(1f))
         Row(verticalAlignment = Alignment.CenterVertically, content = actions)
     }
 }
@@ -436,6 +448,7 @@ fun SortLabel(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) 
         modifier = modifier
             .clip(CircleShape)
             .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

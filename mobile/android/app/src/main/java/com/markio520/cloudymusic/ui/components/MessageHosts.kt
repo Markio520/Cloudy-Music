@@ -7,6 +7,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarData
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -36,8 +38,6 @@ import com.markio520.cloudymusic.ui.theme.CloudyTheme
  */
 class MessageHosts(
     val snackbar: SnackbarHostState = SnackbarHostState(),
-    /** A second button some messages get, next to their own one. */
-    val secondAction: (message: String) -> Pair<String, () -> Unit>? = { null },
 ) {
     private val sheets = mutableStateListOf<Any>()
 
@@ -53,12 +53,22 @@ class MessageHosts(
     fun isTop(sheet: Any?): Boolean = sheets.lastOrNull() === sheet
 }
 
+/** Keep the artist action with the displayed notice, even if a later song has the same title. */
+internal class ActionNotice(
+    override val message: String,
+    override val actionLabel: String?,
+    val secondAction: Pair<String, () -> Unit>?,
+) : SnackbarVisuals {
+    override val duration = SnackbarDuration.Short
+    override val withDismissAction = false
+}
+
 val LocalMessageHosts = staticCompositionLocalOf<MessageHosts?> { null }
 
 /** The page's own message host; stays quiet while a sheet covers the page. */
 @Composable
 fun PageMessages(hosts: MessageHosts, modifier: Modifier = Modifier) {
-    if (hosts.isTop(null)) SnackbarHost(hosts.snackbar, modifier) { CloudyMessage(it, hosts) }
+    if (hosts.isTop(null)) SnackbarHost(hosts.snackbar, modifier) { CloudyMessage(it) }
 }
 
 /** Floats the current message just above the sheet it is placed in, so it never covers the sheet's buttons. */
@@ -83,7 +93,7 @@ internal fun SheetMessages() {
         }
     }
     Popup(popupPositionProvider = above) {
-        SnackbarHost(hosts.snackbar, Modifier.padding(horizontal = 24.dp)) { CloudyMessage(it, hosts) }
+        SnackbarHost(hosts.snackbar, Modifier.padding(horizontal = 24.dp)) { CloudyMessage(it) }
     }
 }
 
@@ -92,15 +102,15 @@ internal fun messageOffset(sheetTop: Int, windowWidth: Int, message: IntSize, ga
     IntOffset((windowWidth - message.width) / 2, (sheetTop - gap - message.height).coerceAtLeast(gap))
 
 @Composable
-private fun CloudyMessage(data: SnackbarData, hosts: MessageHosts) {
+private fun CloudyMessage(data: SnackbarData) {
     val c = CloudyTheme.colors
     val label = data.visuals.actionLabel
-    val second = if (label != null) hosts.secondAction(data.visuals.message) else null
+    val second = (data.visuals as? ActionNotice)?.secondAction
     if (second != null) {
         Snackbar(
             action = {
                 Row {
-                    TextButton(onClick = { data.dismiss(); second.second() }) {
+                    TextButton(onClick = { second.second(); data.dismiss() }) {
                         Text(second.first, color = SnackbarDefaults.actionColor)
                     }
                     TextButton(onClick = data::performAction) {

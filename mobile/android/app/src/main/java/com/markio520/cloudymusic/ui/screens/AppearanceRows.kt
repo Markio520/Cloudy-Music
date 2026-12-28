@@ -163,15 +163,12 @@ internal fun InterfaceRows(shown: Set<SettingsRow>, onMessage: (String) -> Unit)
         ) {
             AppIcon.entries.forEach { choice ->
                 val active = choice == icon
-                val art = remember(choice) { context.getDrawable(choice.icon)!!.toBitmap(144, 144).asImageBitmap() }
+                val art = remember(choice) { androidx.core.content.ContextCompat.getDrawable(context, choice.icon)!!.toBitmap(144, 144).asImageBitmap() }
                 Image(
                     art,
                     contentDescription = null,
                     modifier = Modifier
                         .size(48.dp)
-                        .border(2.dp, if (active) c.accent else Color.Transparent, RoundedCornerShape(14.dp))
-                        .padding(3.dp)
-                        .clip(RoundedCornerShape(11.dp))
                         .semantics {
                             contentDescription = "图标：${choice.label}"
                             selected = active
@@ -180,7 +177,10 @@ internal fun InterfaceRows(shown: Set<SettingsRow>, onMessage: (String) -> Unit)
                             if (!active) runCatching { AppIcon.choose(context, choice) }
                                 .onSuccess { icon = choice }
                                 .onFailure { onMessage("未能更换图标") }
-                        },
+                        }
+                        .border(2.dp, if (active) c.accent else Color.Transparent, RoundedCornerShape(14.dp))
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(11.dp)),
                 )
             }
         }

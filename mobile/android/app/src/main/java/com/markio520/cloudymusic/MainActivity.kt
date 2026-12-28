@@ -123,6 +123,7 @@ import com.markio520.cloudymusic.ui.components.FloatingMiniPlayer
 import com.markio520.cloudymusic.ui.components.LocalBackdrop
 import com.markio520.cloudymusic.ui.components.LocalMessageHosts
 import com.markio520.cloudymusic.ui.components.MessageHosts
+import com.markio520.cloudymusic.ui.components.ActionNotice
 import com.markio520.cloudymusic.ui.components.PageMessages
 import com.markio520.cloudymusic.ui.components.LocalSheetBackdrop
 import com.markio520.cloudymusic.ui.components.LocalSceneFallbackSink
@@ -247,13 +248,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             lyrics = withContext(Dispatchers.IO) { FloatingLyricsConfig.load(app.repository.db) }
         }
     }
-    val messages = remember {
-        MessageHosts { message ->
-            val artist = viewModel.music.dislikedArtist
-            if (artist.isBlank() || message != viewModel.music.feedbackMessage) null
-            else "少推这位歌手" to { viewModel.music.reduceArtist(artist) }
-        }
-    }
+    val messages = remember { MessageHosts() }
 
     var showAddMusic by rememberSaveable { mutableStateOf(false) }
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
@@ -314,10 +309,14 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     LaunchedEffect(ui.snackbarMessage, ui.snackbarAction) {
         val msg = ui.snackbarMessage ?: return@LaunchedEffect
         val action = ui.snackbarAction
-            ?: ("撤销" to viewModel.music::undoFeedback).takeIf { viewModel.music.canUndo.value && viewModel.music.feedbackMessage == msg }
-        val result = messages.snackbar.showSnackbar(msg, actionLabel = action?.first, duration = SnackbarDuration.Short)
-        if (result == SnackbarResult.ActionPerformed) action?.second?.invoke()
-        viewModel.clearSnackbar()
+        val second = viewModel.music.feedbackArtistAction(action?.second)?.let { (label, run) ->
+            label to { if (viewModel.consumeSnackbar(msg, action)) run() }
+        }
+        val result = messages.snackbar.showSnackbar(ActionNotice(msg, action?.first, second))
+        // Consume only this notice before its action can post a new one.
+        if (viewModel.consumeSnackbar(msg, action) && result == SnackbarResult.ActionPerformed) {
+            action?.second?.invoke()
+        }
     }
     LaunchedEffect(playback.errorMessage) {
         val err = playback.errorMessage ?: return@LaunchedEffect
@@ -945,7 +944,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onSetTapSongMode = viewModel::setTapSongMode,
                         fadeOnPlayPause = playback.fadeOnPlayPause,
                         onSetFadeOnPlayPause = viewModel.playback::setFadeOnPlayPause,
-                        onExportDiagnostics = { diagnostics = viewModel.diagnostics() },
+                        onExportDiagnostics = { scope.launch { diagnostics = viewModel.diagnostics() } },
                         onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
                         sleepSummary = sleepTimer.summaryText.takeIf { sleepTimer.active },
                         onOpenSleepTimer = { settingsSheet = "sleep" },
@@ -1295,8 +1294,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onDismissError = viewModel.playback::clearError,
                     sceneSource = sceneSource,
                     sceneDynamic = ui.scene.dynamic,
-                    isPrivateFm = ui.isPrivateFm &&
-                        playback.playSource == com.markio520.cloudymusic.data.stats.ListeningPlaySources.FM,
+                    isPrivateFm = playback.playSource == com.markio520.cloudymusic.data.stats.ListeningPlaySources.FM,
                     isDownloaded = currentTrack != null && currentTrack.identityKey in downloadedKeys,
                     onDownload = viewModel::downloadTrack,
                     // In FM, dislike also drops the track from the FM queue (MusicInsights.applyFeedback).
@@ -1723,6 +1721,8 @@ private fun CloudyRoot(viewModel: MainViewModel) {
         if (!ui.consentAccepted && !readingLegal) {
             ConsentDialog(
                 step = consentStep,
+                saving = ui.savingConsent,
+                saveFailed = ui.consentSaveFailed,
                 onAgree = viewModel::acceptConsent,
                 onDisagree = { consentStep = ConsentStep.REQUIRED },
                 onExit = { (context as? ComponentActivity)?.finish() },

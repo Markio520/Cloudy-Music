@@ -9,7 +9,7 @@ internal fun List<DownloadTask>.downloadCounts(): DownloadCounts {
     var completed = 0
     for (task in this) {
         if (task.isActive) active++
-        if (task.status == DownloadStatus.COMPLETED) completed++
+        if (task.hasCompletedFile) completed++
     }
     return DownloadCounts(active, completed)
 }
@@ -19,9 +19,9 @@ internal data class DownloadSelection(val tracks: List<TrackItem>, val index: In
 /** Progress updates for unfinished downloads must not invalidate a click on a completed row. */
 internal fun List<DownloadTask>.sameCompletedDownloads(other: List<DownloadTask>): Boolean {
     if (this === other) return true
-    val rows = other.asSequence().filter { it.status == DownloadStatus.COMPLETED }.iterator()
+    val rows = other.asSequence().filter { it.hasCompletedFile }.iterator()
     for (task in this) {
-        if (task.status != DownloadStatus.COMPLETED) continue
+        if (!task.hasCompletedFile) continue
         if (!rows.hasNext()) return false
         val row = rows.next()
         if (task.id != row.id || task.targetUri != row.targetUri || task.trackIdentityKey != row.trackIdentityKey) return false
@@ -31,7 +31,7 @@ internal fun List<DownloadTask>.sameCompletedDownloads(other: List<DownloadTask>
 
 /** The library page keeps library order. A tapped download follows the order of the completed tasks. */
 internal fun downloadedLibrary(tasks: List<DownloadTask>, local: List<TrackItem>, taskId: String?): DownloadSelection {
-    val done = tasks.filter { it.status == DownloadStatus.COMPLETED }
+    val done = tasks.filter { it.hasCompletedFile }
     val uris = done.mapNotNullTo(hashSetOf()) { it.targetUri.ifBlank { null } }
     val keys = done.mapNotNullTo(hashSetOf()) { it.trackIdentityKey.ifBlank { null } }
     if (taskId == null) return DownloadSelection(local.filter { it.uri in uris || it.identityKey in keys }, -1)

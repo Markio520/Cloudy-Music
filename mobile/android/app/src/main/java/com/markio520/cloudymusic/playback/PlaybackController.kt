@@ -95,7 +95,28 @@ internal data class QueueUndoSnapshot(
     /** The change took the current song away, so taking it back returns to that song. */
     val currentLost: Boolean = true,
     val shuffle: Pair<List<String>, IntArray>? = null,
+    /** Original positions, in ascending order, for mapping surviving duplicate rows back on undo. */
+    val removedIndices: List<Int> = emptyList(),
 )
+
+internal fun PlaybackUiState.restoringQueue(snapshot: QueueUndoSnapshot, keep: Int?): PlaybackUiState =
+    copy(
+        queue = snapshot.queue,
+        currentIndex = keep ?: snapshot.currentIndex,
+        currentTrack = if (keep != null) snapshot.queue[keep] else currentTrack,
+        positionMs = if (keep != null) positionMs else snapshot.positionMs,
+        playSource = snapshot.playSource,
+        queueTotalDurationMs = snapshot.queue.totalDurationMs(),
+        errorMessage = if (keep != null) errorMessage else null,
+        recoveryHint = if (keep != null) recoveryHint else null,
+    )
+
+// Disk snapshots carry no source. Only a still-known FM queue can keep it
+// across controller reconnection, including the order of repeated rows.
+internal fun PlaybackUiState.reconnectedSource(restored: List<TrackItem>): String =
+    if (playSource == ListeningPlaySources.FM && restored.isNotEmpty() && queue.sameQueue(restored)) {
+        ListeningPlaySources.FM
+    } else ListeningPlaySources.OTHER
 
 internal data class QueueInsertResult(
     val queue: List<TrackItem>,
@@ -500,8 +521,10 @@ class PlaybackController(
                         val index = snap.queue.take(snap.index).count { it.playable }.coerceAtMost(restored.lastIndex)
                         val position = if (snap.queue[snap.index].playable) snap.positionMs.coerceAtLeast(0L) else 0L
                         val speed = speedFor(restored[index].durationMs)
+                        queueSource = _state.value.reconnectedSource(restored)
                         _state.value = PlaybackUiState(
                             queue = restored,
+                            playSource = queueSource,
                             currentIndex = index,
                             currentTrack = restored[index],
                             positionMs = position,
@@ -553,8 +576,10 @@ class PlaybackController(
         }
         val mode = playModeFromPlayer(ctrl.shuffleModeEnabled, ctrl.repeatMode)
         val activeSpeed = clampPlaybackSpeed(ctrl.playbackParameters.speed)
+        queueSource = _state.value.reconnectedSource(queue)
         _state.value = PlaybackUiState(
             queue = proAudioProvider()?.applyTagOverrides(queue) ?: queue,
+            playSource = queueSource,
             playMode = mode,
             playbackSpeed = activeSpeed,
             preservePitch = prefs.preservePitch,
@@ -643,6 +668,7 @@ class PlaybackController(
         tracks: List<TrackItem>,
         startIndex: Int = 0,
         startPositionMs: Long? = null,
+        source: String = _state.value.playSource,
         onReplaced: () -> Unit = {},
     ) {
         if (tracks.isEmpty()) return
@@ -659,19 +685,23 @@ class PlaybackController(
             }
             val reuse = ctrl.mediaItemCount == tracks.size &&
                 (if (position == null) st.queue.sameQueue(tracks) else st.queue.samePlaybackMedia(tracks))
+            val newSource = ListeningPlaySources.normalize(source)
             if (reuse) {
+                queueSource = newSource
+                _state.update { it.copy(playSource = newSource) }
                 playIndex(ctrl, index, position)
             } else {
                 val queue = tracks.toList()
                 if (position != null) streams.clear()
                 val replaced = st.queue.isNotEmpty()
                 if (replaced) rememberForUndo("已替换播放列表", currentLost = true) else forgetUndo()
-                queueSource = st.playSource
+                queueSource = newSource
                 leavingKey = null
                 persistOnlineTracks(queue)
                 _state.update {
                     it.copy(
                         queue = queue,
+                        playSource = newSource,
                         currentTrack = if (position != null && queue[index].identityKey == it.currentTrack?.identityKey) {
                             queue[index]
                         } else it.currentTrack,
@@ -807,21 +837,37 @@ class PlaybackController(
     // A quality or source setting change applies to future loads, leaving ongoing reads intact.
     fun invalidateResolvedStreams() = streams.clear()
 
+    /** May run on a download worker. The player and its current read remain untouched. */
+    internal fun onFileDownloaded(identityKey: String) = streams.fileDownloaded(identityKey)
+
     /** A source was removed or switched off: requests to it stop too. What is already playing goes on. */
     fun onSourcesLost() = streams.clear(cancel = true)
 
-    internal fun prepareExternalQueue(tracks: List<TrackItem>) {
-        _state.update { it.copy(queue = tracks, queueTotalDurationMs = tracks.totalDurationMs()) }
+    /** A later pause or selection takes precedence over a car search still reading the library. */
+    internal fun replaceExternalQueue(tracks: List<TrackItem>, revision: Long): Boolean {
+        if (revision != controlRevision || tracks.isEmpty()) return false
+        stopWaitingForNetwork()
+        forgetUndo()
+        // Do not let private FM refill an unrelated queue selected by an external controller.
+        queueSource = ListeningPlaySources.OTHER
+        leavingKey = null
+        prepareExternalQueue(tracks, queueSource)
+        return true
+    }
+
+    private fun prepareExternalQueue(tracks: List<TrackItem>, source: String) {
+        _state.update { it.copy(queue = tracks, queueTotalDurationMs = tracks.totalDurationMs(), playSource = source) }
     }
 
     internal fun applyExternalEdit(ids: List<String>, additions: List<TrackItem>, index: Int) {
         val st = _state.value
         val queue = externalQueueOrder(st.queue, additions, ids) ?: return
         if (st.queue.sameQueue(queue) || queue.isNotEmpty() && index !in queue.indices) return
+        notePlaybackControl()
         forgetUndo()
         if (queue.isEmpty()) return emptyQueue(clearPlayer = false)
         val current = queue[index]
-        prepareExternalQueue(queue)
+        prepareExternalQueue(queue, st.playSource)
         if (st.currentTrack?.identityKey == current.identityKey) {
             _state.update { it.copy(currentIndex = index) }
             persistSnapshot()
@@ -1667,7 +1713,7 @@ class PlaybackController(
         val st = _state.value
         val result = removeRowsAt(st.queue, st.currentIndex, rows.toSet())
         val removedCurrent = st.currentIndex in rows
-        if (undoLabel != null) rememberForUndo(undoLabel, currentLost = removedCurrent) else forgetUndo()
+        if (undoLabel != null) rememberForUndo(undoLabel, removedCurrent, result.removedIndices) else forgetUndo()
         if (result.queue.isEmpty()) {
             emptyQueue()
             return
@@ -1708,6 +1754,7 @@ class PlaybackController(
     }
 
     private fun emptyQueue(clearPlayer: Boolean = true) {
+        queueSource = ListeningPlaySources.OTHER
         explicitStart = null
         pendingResume.cancel()
         stopWaitingForNetwork()
@@ -1727,6 +1774,7 @@ class PlaybackController(
             it.copy(
                 currentTrack = null,
                 queue = emptyList(),
+                playSource = ListeningPlaySources.OTHER,
                 currentIndex = -1,
                 isPlaying = false,
                 isActive = false,
@@ -1745,7 +1793,7 @@ class PlaybackController(
 
     // --- Taking back the last queue change ---
 
-    private fun rememberForUndo(label: String, currentLost: Boolean) {
+    private fun rememberForUndo(label: String, currentLost: Boolean, removedIndices: List<Int> = emptyList()) {
         val st = _state.value
         pendingShuffle = null
         undoSnapshot = QueueUndoSnapshot(
@@ -1755,6 +1803,7 @@ class PlaybackController(
             playSource = queueSource,
             currentLost = currentLost,
             shuffle = shuffleNow,
+            removedIndices = if (currentLost) emptyList() else removedIndices,
         )
         _state.update { it.copy(queueUndo = QueueUndo(label, ++undoId)) }
     }
@@ -1775,24 +1824,12 @@ class PlaybackController(
         forgetUndo()
         select { ctrl ->
             val st = _state.value
-            val keep = undoKeepIndex(snap, st.currentTrack?.identityKey)
+            val keep = undoKeepIndex(snap, ctrl.currentMediaItem?.mediaId, ctrl.currentMediaItemIndex)
             pendingShuffle = snap.shuffle?.takeIf { (ids, _) -> ids == snap.queue.map { it.identityKey } }
             queueSource = snap.playSource
             leavingKey = null
             val index = keep ?: snap.currentIndex
-            val track = snap.queue[index]
-            _state.update {
-                it.copy(
-                    queue = snap.queue,
-                    currentIndex = index,
-                    currentTrack = if (keep != null) track else it.currentTrack,
-                    positionMs = if (keep != null) it.positionMs else snap.positionMs,
-                    playSource = snap.playSource,
-                    queueTotalDurationMs = snap.queue.totalDurationMs(),
-                    errorMessage = if (keep != null) it.errorMessage else null,
-                    recoveryHint = if (keep != null) it.recoveryHint else null,
-                )
-            }
+            _state.update { it.restoringQueue(snap, keep) }
             if (keep != null) {
                 val at = ctrl.currentMediaItemIndex
                 if (at + 1 < ctrl.mediaItemCount) ctrl.removeMediaItems(at + 1, ctrl.mediaItemCount)
@@ -2376,8 +2413,16 @@ internal fun contiguousRuns(indices: List<Int>): List<Pair<Int, Int>> {
 }
 
 /** Where the song playing now continues in the restored queue, null when the restored queue takes over. */
-internal fun undoKeepIndex(snapshot: QueueUndoSnapshot, playingKey: String?): Int? {
+internal fun undoKeepIndex(snapshot: QueueUndoSnapshot, playingKey: String?, playingIndex: Int? = null): Int? {
     if (snapshot.currentLost || playingKey == null) return null
+    if (playingIndex != null) {
+        var original: Int = playingIndex
+        for (removed in snapshot.removedIndices) {
+            if (removed > original) break
+            original++
+        }
+        return original.takeIf { snapshot.queue.getOrNull(it)?.identityKey == playingKey }
+    }
     if (snapshot.queue.getOrNull(snapshot.currentIndex)?.identityKey == playingKey) return snapshot.currentIndex
     return snapshot.queue.indexOfFirst { it.identityKey == playingKey }.takeIf { it >= 0 }
 }

@@ -497,11 +497,17 @@ object LocalAudioScanner {
             val cursor = resolver.query(childrenUri, projection, null, null, null)
                 ?: error("无法读取授权目录")
             cursor.use { c ->
+                // A DocumentsProvider may return a partial (even empty) cursor while fetching.
+                // Only a complete listing may advance the scan or remove previously known rows.
+                val extras = c.extras
+                check(!extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
+                    extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()
+                ) { "授权目录尚未完整加载" }
                 val modified = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                 val size = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                 while (c.moveToNext()) {
                     ensureActive()
-                    val docId = c.getString(0) ?: continue
+                    val docId = checkNotNull(c.getString(0)) { "无法识别授权目录中的文件" }
                     val name = c.getString(1).orEmpty()
                     val mime = c.getString(2).orEmpty()
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {

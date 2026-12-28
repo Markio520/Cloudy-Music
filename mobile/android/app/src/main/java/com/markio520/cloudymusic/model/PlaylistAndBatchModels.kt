@@ -118,6 +118,8 @@ data class PlaylistRemoveUndo(
     val previousIndex: Int,
     val prevNeighborKey: String?,
     val nextNeighborKey: String?,
+    // A second removal after re-adding the same track must still be emitted by StateFlow.
+    private val removal: Any = Any(),
 )
 
 fun createPlaylistRemoveUndo(
@@ -159,15 +161,25 @@ fun restoreRemovedTrackOrder(
 
 /** Undo of a batch removal: puts [removed] back behind the song that preceded each of them in [before]. */
 fun restoreRemovedOrder(currentKeys: List<String>, before: List<String>, removed: Collection<String>): List<String> {
-    val result = currentKeys.toMutableList()
-    val present = result.toHashSet()
-    val missing = removed.toHashSet()
+    if (removed.isEmpty()) return currentKeys
+    val present = currentKeys.toHashSet()
+    val missing = removed.filterNotTo(hashSetOf()) { it in present }
+    if (missing.isEmpty()) return currentKeys
+    // Bucket the removed runs by their last surviving neighbour. Repeated
+    // indexOf and middle insertions used to rescan the list for each song.
+    val following = mutableMapOf<String?, MutableList<String>>()
     var previous: String? = null
     for (key in before) {
-        if (key in missing && present.add(key)) result.add(previous?.let { result.indexOf(it) + 1 } ?: 0, key)
         if (key in present) previous = key
+        else if (missing.remove(key)) following.getOrPut(previous) { mutableListOf() }.add(key)
     }
-    return result
+    return buildList(currentKeys.size + removed.size) {
+        following[null]?.let { addAll(it) }
+        for (key in currentKeys) {
+            add(key)
+            following.remove(key)?.let { addAll(it) }
+        }
+    }
 }
 
 data class DeduplicateResult(

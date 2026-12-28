@@ -1162,12 +1162,17 @@ fun ArtistDetailScreen(
                             )
                         }
                     } else {
-                        TopMistWash()
+                        // The decorative 260dp wash must not size the header in landscape.
+                        TopMistWash(Modifier.matchParentSize())
                     }
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(top = statusTop + DetailTopBarHeight + if (hasPhoto) 200.dp else 40.dp)
+                            .padding(top = statusTop + DetailTopBarHeight + when {
+                                hasPhoto -> 200.dp
+                                androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480 -> 8.dp
+                                else -> 40.dp
+                            })
                             .padding(horizontal = 20.dp),
                     ) {
                         Text("歌手", fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp, color = c.inkSecondary)
@@ -1391,10 +1396,10 @@ fun AlbumDetailScreen(
             item(key = "album_hero") {
                 DetailHeader(
                     title = album.title,
-                    cover = {
+                    cover = { coverSize ->
                         CoverArt(
                             coverUri = album.coverUri,
-                            size = 132.dp,
+                            size = coverSize,
                             cornerRadius = 0.dp,
                             seed = album.title + album.albumArtist,
                         )

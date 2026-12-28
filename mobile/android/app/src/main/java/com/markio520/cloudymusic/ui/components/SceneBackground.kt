@@ -75,7 +75,7 @@ enum class SceneMode { HOME, PLAYER }
  *   look soft when stretched).
  *
  * The blurred copies are made once per source from a downscaled bitmap and cached; drawing a frame only
- * moves and scales finished pictures. Own pictures and covers that are too light for the white text get
+ * moves and scales finished pictures. Scenes and covers that are too light for the white text get
  * just enough extra shade behind it ([SceneShade]).
  * [dynamic] adds a slow ~30s Ken Burns pan/zoom, skipped when system animations are off.
  */
@@ -125,10 +125,8 @@ fun SceneBackground(
 
         val fade = MotionPolicy.duration(Motion.PLAYER, LocalReduceMotion.current)
         Crossfade(targetState = layers, animationSpec = Motion.tween(fade), label = "scene") { current ->
-            if (current == null) return@Crossfade
-            // The outgoing scene keeps its own treatment while the next image loads and fades in.
-            val fullBlur = mode == SceneMode.PLAYER && current.isCover
-            Box(Modifier.fillMaxSize()) {
+            if (current != null) Box(Modifier.fillMaxSize()) {
+                val fullBlur = mode == SceneMode.PLAYER && current.isCover
                 // An extremely wide or tall picture is not blown up to cover everything; its blur fills the rest.
                 if (fullBlur || current.capped) BlurLayer(current.far, blurFilter, null, motion)
                 if (!fullBlur) {
@@ -145,17 +143,18 @@ fun SceneBackground(
                     BlurLayer(current.far, blurFilter, SceneGradients.homeBlurMaskFar, motion)
                 }
             }
-        }
-
-        when (mode) {
-            SceneMode.HOME -> {
-                Box(Modifier.fillMaxSize().background(SceneGradients.homeShadeBand.toBrush()))
-                Box(Modifier.fillMaxSize().background(SceneGradients.homeTint(dark).toBrush()))
+            // Fade each picture with its own shade. Reading the new target here would
+            // briefly reveal the unshaded outgoing image on a dark or failed load.
+            when (mode) {
+                SceneMode.HOME -> {
+                    Box(Modifier.fillMaxSize().background(remember { SceneGradients.homeShadeBand.toBrush() }))
+                    Box(Modifier.fillMaxSize().background(remember(dark) { SceneGradients.homeTint(dark).toBrush() }))
+                }
+                SceneMode.PLAYER -> Box(Modifier.fillMaxSize().background(remember { SceneGradients.playerShade.toBrush() }))
             }
-            SceneMode.PLAYER -> Box(Modifier.fillMaxSize().background(SceneGradients.playerShade.toBrush()))
+            val extraShade = remember(current, mode, dark) { current?.lightness?.let { SceneShade.extra(it, mode, dark) }.orEmpty() }
+            if (extraShade.isNotEmpty()) Box(Modifier.fillMaxSize().background(remember(extraShade) { extraShade.toBrush() }))
         }
-        val extraShade = remember(layers, mode, dark) { layers?.lightness?.let { SceneShade.extra(it, mode, dark) }.orEmpty() }
-        if (extraShade.isNotEmpty()) Box(Modifier.fillMaxSize().background(extraShade.toBrush()))
     }
 }
 
@@ -200,8 +199,7 @@ private class SceneLayers(
     val far: ImageBitmap,
     /** The picture does not cover the view even at [MAX_SCENE_SCALE]. */
     val capped: Boolean,
-    /** Null for the built-in scenes, which are drawn for the white text. */
-    val lightness: SceneLightness?,
+    val lightness: SceneLightness,
 ) {
     override fun equals(other: Any?) = other is SceneLayers && other.key == key && other.sharp === sharp && other.far === far
     override fun hashCode() = key.hashCode()
@@ -263,21 +261,29 @@ suspend fun loadSceneBitmap(context: Context, source: SceneSource, widthPx: Int,
 
 /** Decodes and caches the bundled built-in scene photos and their picker thumbnails. */
 object BuiltinSceneAssets {
+    // Asset dimensions do not change within a process. Avoid reopening a
+    // bundled WebP for bounds on every warm visit to the same scene.
+    private val dimensions = LruCache<String, Pair<Int, Int>>(32)
     private val cache = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
 
-    fun clear() = cache.evictAll()
+    fun clear() {
+        cache.evictAll()
+        dimensions.evictAll()
+    }
 
     /** Full scene, subsampled by a power of two while still covering [widthPx]×[heightPx]. Null if the asset is missing. */
     fun scene(context: Context, id: String, widthPx: Int, heightPx: Int): ImageBitmap? {
         val path = BuiltinScenes.assetPath(BuiltinScenes.byId(id)?.id ?: BuiltinScenes.DEFAULT_ID)
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching { context.assets.open(path).use { BitmapFactory.decodeStream(it, null, bounds) } }.getOrNull()
-        var sample = 1
-        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-            while (bounds.outWidth / (sample * 2) >= widthPx && bounds.outHeight / (sample * 2) >= heightPx) sample *= 2
+        val (width, height) = dimensions.get(path) ?: run {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching { context.assets.open(path).use { BitmapFactory.decodeStream(it, null, bounds) } }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            (bounds.outWidth to bounds.outHeight).also { dimensions.put(path, it) }
         }
+        var sample = 1
+        while (width / (sample * 2) >= widthPx.coerceAtLeast(1) && height / (sample * 2) >= heightPx.coerceAtLeast(1)) sample *= 2
         return decode(context, path, sample)
     }
 
@@ -340,7 +346,7 @@ private object SceneBlurCache {
         val blurred = blurred(source, sharp, cropScale, viewW, viewH, density)
         return SceneLayers(
             source.key, source is SceneSource.Cover, sharp, blurred.near, blurred.far, cropScale > MAX_SCENE_SCALE,
-            blurred.lightness.takeUnless { source is SceneSource.Builtin },
+            blurred.lightness,
         )
     }
 

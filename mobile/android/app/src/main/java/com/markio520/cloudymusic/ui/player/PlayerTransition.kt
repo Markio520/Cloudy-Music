@@ -131,9 +131,10 @@ fun PlayerExpandHost(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val close by rememberUpdatedState(onClose)
-    LaunchedEffect(visible) {
+    LaunchedEffect(visible, reduce) {
         if (visible) {
-            drag.offset.snapTo(0f)
+            if (reduce) drag.offset.snapTo(0f)
+            else if (drag.offset.value != 0f) launch { drag.offset.animateTo(0f, tween(Motion.SHORT)) }
             if (reduce) progress.snapTo(1f) else progress.animateTo(1f, tween(Motion.PLAYER, easing = Motion.Emphasized))
         } else {
             if (reduce) progress.snapTo(0f) else progress.animateTo(0f, tween(Motion.LONG, easing = Motion.Standard))
@@ -144,7 +145,7 @@ fun PlayerExpandHost(
     if (!visible && !shown) return
 
     PredictiveBackHandler(enabled = visible) { events ->
-        val preview = with(density) { PlayerMotionMath.BACK_PREVIEW_DP.dp.toPx() }
+        val preview = if (reduce) 0f else with(density) { PlayerMotionMath.BACK_PREVIEW_DP.dp.toPx() }
         try {
             events.collect { e -> drag.offset.snapTo(e.progress * preview) }
             close()

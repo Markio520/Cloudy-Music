@@ -84,12 +84,12 @@ import java.util.Locale
 fun CloudSyncScopeAndAutoSection(
     scopePrefs: CloudSyncScopePrefs,
     autoSyncStatus: AutoSyncStatus,
+    modifier: Modifier = Modifier,
     syncing: Boolean = false,
     onUpdateScope: (CloudSyncScopePrefs) -> Unit,
     onSyncNow: () -> Unit,
     onRestartSync: () -> Unit,
     onOpenBackupRestore: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val c = CloudyTheme.colors
     var confirmRestart by rememberSaveable { mutableStateOf(false) }

@@ -46,7 +46,7 @@ object CoverPaletteExtractor {
     }
 
     fun extractFromBitmap(bitmap: Bitmap?): AmbientPalette? {
-        if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) return null
+        if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
         val stepX = (bitmap.width / 12).coerceAtLeast(1)
         val stepY = (bitmap.height / 12).coerceAtLeast(1)
         var rSum = 0L
@@ -63,19 +63,26 @@ object CoverPaletteExtractor {
             var x = 0
             while (x < bitmap.width) {
                 val px = bitmap.getPixel(x, y)
+                // Transparent padding is not part of the art: sampling its RGB
+                // as black would darken the entire player and bias the accent.
+                val alpha = px ushr 24
+                if (alpha == 0) {
+                    x += stepX
+                    continue
+                }
                 val r = (px shr 16) and 0xFF
                 val g = (px shr 8) and 0xFF
                 val b = px and 0xFF
-                rSum += r
-                gSum += g
-                bSum += b
-                count++
+                rSum += r * alpha
+                gSum += g * alpha
+                bSum += b * alpha
+                count += alpha
                 val maxC = maxOf(r, g, b)
                 val minC = minOf(r, g, b)
                 val sat = maxC - minC
                 val lum = (r * 299 + g * 587 + b * 114) / 1000
                 // Favor rich mid-tone colors for ambient glow & cover accent
-                val score = if (lum in 35..215) sat * 2 + (128 - abs(lum - 120)) else 0
+                val score = if (lum in 35..215) (sat * 2 + (128 - abs(lum - 120))) * alpha else 0
                 if (score > bestScore) {
                     bestScore = score
                     vibrantR = r

@@ -238,6 +238,11 @@ class CloudyRepository(private val context: Context) {
 
     fun setCustomAccent(argb: Long) = db.putState("accent_custom", argb.toString())
 
+    fun selectCustomAccent(argb: Long) = db.writableDatabase.transaction {
+        setCustomAccent(argb)
+        setAccentPreset(AccentPreset.CUSTOM)
+    }
+
     fun getAccentPreset(): AccentPreset =
         AccentPreset.fromStorage(db.getState("accent_preset", AccentPreset.CLASSIC_RED.name))
 
@@ -632,10 +637,12 @@ class CloudyRepository(private val context: Context) {
     private fun queueSong(kind: String, list: String, track: TrackItem) {
         val song = cloudSong(track)
         if (kind == "remove") {
-            // An online song and its download are one song in the cloud.
+            // A playlist may contain both the online row and its download.
+            // Moving one row must not remove the other. The cloud has one
+            // membership, which ends only after the last local row leaves.
             for (key in db.downloadsOf(song.source, song.key) + fallbackKey(song)) {
                 if (key == track.identityKey) continue
-                if (list == "likes") db.setFavorite(key, false) else db.removeTrackFromPlaylist(list, key)
+                if (list == "likes") db.setFavorite(key, false) else if (db.isLinked(list, key)) return
             }
             // It never got there.
             if (db.unblockSync("add", list, song.source, song.key)) return
@@ -655,6 +662,18 @@ class CloudyRepository(private val context: Context) {
         db.enqueueSyncOp(CloudChange(id = newSyncId(), kind = "create", list = id, name = clean))
         return PlaylistItem(id = id, name = clean)
     }
+
+    /** A conflict copy can only be consumed by the connection that displayed it. */
+    internal suspend fun restoreConflictPlaylist(name: String, tracks: List<TrackItem>, finish: () -> Unit) =
+        withContext(Dispatchers.IO) {
+            libraryLock.withLock {
+                db.writableDatabase.transaction {
+                    val playlist = newPlaylist(name)
+                    check(insertSongs(playlist.id, tracks) == tracks.size)
+                    finish()
+                }
+            }
+        }
 
     suspend fun renamePlaylist(id: String, newName: String) = withContext(Dispatchers.IO) {
         val clean = playlistName(newName)
@@ -684,6 +703,7 @@ class CloudyRepository(private val context: Context) {
 
     /** Call inside a transaction. Returns how many songs became visible in the playlist. */
     private fun insertSongs(playlistId: String, tracks: List<TrackItem>): Int {
+        if (!db.playlistExists(playlistId)) return 0
         val linked = db.playlistKeys(playlistId)
         val (known, fresh) = tracks.distinctBy { it.identityKey }.partition { it.identityKey in linked }
         // Linked but removed from the library: bring the recording back at its old position.
@@ -697,17 +717,43 @@ class CloudyRepository(private val context: Context) {
     suspend fun removeTrackFromPlaylist(playlistId: String, track: TrackItem) =
         removeTracksFromPlaylist(playlistId, listOf(track))
 
-    /** All or nothing: a failure leaves the whole playlist as it was. */
+    data class PlaylistRemoval(val before: List<String>, val removed: List<TrackItem>)
+
+    /** Take the undo snapshot in the same transaction as the actual changes. */
     suspend fun removeTracksFromPlaylist(playlistId: String, tracks: List<TrackItem>) = withContext(Dispatchers.IO) {
         libraryLock.withLock {
-            db.writableDatabase.transaction { removeSongs(playlistId, tracks) }
+            db.writableDatabase.transaction {
+                PlaylistRemoval(db.playlistOrder(playlistId), removeSongs(playlistId, tracks))
+            }
         }
     }
 
-    private fun removeSongs(playlistId: String, tracks: List<TrackItem>) {
+    private fun removeSongs(playlistId: String, tracks: List<TrackItem>): List<TrackItem> = buildList {
         for (track in tracks) {
-            db.removeTrackFromPlaylist(playlistId, track.identityKey)
+            if (!db.removeTrackFromPlaylist(playlistId, track.identityKey)) continue
             queueSong("remove", playlistId, track)
+            add(track)
+        }
+    }
+
+    /** Restore membership and order together. A later manual re-add keeps its position. */
+    internal suspend fun undoPlaylistRemoval(
+        playlistId: String,
+        removed: List<TrackItem>,
+        restoreOrder: (List<String>) -> List<String>,
+    ) = withContext(Dispatchers.IO) {
+        libraryLock.withLock {
+            db.writableDatabase.transaction {
+                check(db.playlistExists(playlistId))
+                val current = db.playlistOrder(playlistId)
+                val linked = current.toHashSet()
+                val missing = removed.filterNot { it.identityKey in linked }
+                if (missing.isEmpty()) return@transaction
+                val restored = restoreOrder(current)
+                check(restored.size == current.size + missing.size)
+                check(insertSongs(playlistId, missing) == missing.size)
+                db.reorderPlaylistTracks(playlistId, restored, newSyncId())
+            }
         }
     }
 
@@ -725,8 +771,10 @@ class CloudyRepository(private val context: Context) {
     }
 
     fun savePlaylistArrangement(sort: com.markio520.cloudymusic.model.PlaylistSort, order: List<String>) {
-        db.putState("playlist_sort", sort.name)
-        db.putState("playlist_order", JSONArray(order).toString())
+        db.writableDatabase.transaction {
+            db.putState("playlist_sort", sort.name)
+            db.putState("playlist_order", JSONArray(order).toString())
+        }
     }
 
     fun loadPlaylistArrangement(): Pair<com.markio520.cloudymusic.model.PlaylistSort, List<String>> {
@@ -905,26 +953,55 @@ class CloudyRepository(private val context: Context) {
 
     fun takeCredentialError(): String? = credentialError.getAndSet(null)
 
-    fun clearCloudDeviceLocal(): CoreResult<Boolean> {
-        if (creds.clearDevice().isFailure) {
-            return CoreResult(false, error = "无法清除本机登录信息，请重试", code = "credential_error")
-        }
-        resetSyncCursors()
-        return CoreResult(true, true)
+    // Always bind outgoing account actions to the device that owned the form,
+    // even when an IO dispatcher or a queued sync starts work much later.
+    internal class Binding(val device: CloudDevice?, val version: Long) {
+        fun matches(current: CloudDevice?, revision: Long) = version == revision && device == current
     }
 
-    private fun resetSyncCursors() {
+    private fun <T> superseded() = CoreResult<T>(false, error = "私人云连接已改变，请重新操作", code = "superseded")
+
+    private fun resetConnectionSafely(): Boolean = try {
         cloud.resetConnection()
-        db.setSyncCursor(0L)
-        db.putState("order_cursor", "0")
-        db.putState("last_sync_at", "0")
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // An interrupted state transaction must leave the previous ownership
+        // and scope intact. Never continue into the credential write.
+        false
     }
 
-    private suspend fun <T> saveLogin(device: CloudDevice, response: CoreResult<T>): CoreResult<T> {
-        // Invalidate the previous consent before storing a new credential.
-        resetSyncCursors()
-        if (creds.saveDevice(device).isFailure) {
-            // Give back the place this login took among the member's devices.
+    internal suspend fun clearCloudDeviceLocal(owner: Binding): CoreResult<Boolean> = withContext(Dispatchers.IO) {
+        syncLock.withLock {
+            if (owner.device == null || owner.version != cloud.connectionVersion) return@withLock superseded()
+            val saved = creds.loadDevice().getOrElse {
+                if (CredentialFailure.classify(it) == CredentialFailure.TEMPORARY) {
+                    return@withLock CoreResult(false, error = "暂时无法读取登录信息，请重试", code = "credential_error")
+                }
+                // The store clears permanently unreadable credentials itself.
+                null
+            }
+            if (saved != null && saved != owner.device) return@withLock superseded()
+            // Clear sync consent first. If clearing storage fails, no other
+            // member can inherit the previous set of cursors or grants.
+            if (!resetConnectionSafely()) {
+                return@withLock CoreResult(false, error = "无法保存退出状态，请检查存储空间后重试", code = "credential_error")
+            }
+            if (creds.clearDevice().isFailure) {
+                CoreResult(false, error = "无法清除本机登录信息，请重试", code = "credential_error")
+            } else CoreResult(true, true)
+        }
+    }
+
+    private suspend fun <T> saveLogin(device: CloudDevice, response: CoreResult<T>, expected: Long): CoreResult<T> {
+        val stored = syncLock.withLock {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (expected != cloud.connectionVersion) return superseded()
+            // Invalidate previous consent before saving a different member.
+            resetConnectionSafely() && creds.saveDevice(device).isSuccess
+        }
+        if (!stored) {
             CloudyCore.logout(device)
             return CoreResult(false, error = "本机无法安全保存登录信息，请重新连接", code = "credential_error")
         }
@@ -932,6 +1009,7 @@ class CloudyRepository(private val context: Context) {
     }
 
     private suspend fun <T> withCloudDevice(
+        owner: Binding,
         action: suspend (CloudDevice) -> CoreResult<T>,
     ): CoreResult<T> = withContext(Dispatchers.IO) {
         val device = creds.loadDevice().getOrElse {
@@ -940,14 +1018,15 @@ class CloudyRepository(private val context: Context) {
             }
             return@withContext CoreResult(false, error = CREDENTIAL_READ_ERROR, code = "credential_error")
         } ?: return@withContext CoreResult(false, error = "尚未连接私人云")
+        if (!owner.matches(device, cloud.connectionVersion)) return@withContext superseded()
         action(device)
     }
 
-    suspend fun pairWithCloud(invite: String, deviceName: String = defaultDeviceName()): CoreResult<PairOutcome> =
+    suspend fun pairWithCloud(invite: String, deviceName: String = defaultDeviceName(), expected: Long = cloud.connectionVersion): CoreResult<PairOutcome> =
         withContext(Dispatchers.IO) {
             val res = CloudyCore.pair(invite, deviceName)
             val outcome = res.data
-            if (res.ok && outcome != null) saveLogin(outcome.device, res) else res
+            if (res.ok && outcome != null) saveLogin(outcome.device, res, expected) else res
         }
 
     suspend fun loginWithPassword(
@@ -955,47 +1034,52 @@ class CloudyRepository(private val context: Context) {
         username: String,
         password: String,
         deviceName: String = defaultDeviceName(),
+        expected: Long = cloud.connectionVersion,
     ): CoreResult<CloudDevice> = withContext(Dispatchers.IO) {
         val res = CloudyCore.login(base, username, password, deviceName)
         val device = res.data
-        if (res.ok && device != null) saveLogin(device, res) else res
+        if (res.ok && device != null) saveLogin(device, res, expected) else res
     }
 
     suspend fun pollPendingApproval(base: String, pollToken: String): CoreResult<ApprovalPollOutcome> =
+        CloudyCore.pollApproval(base, pollToken)
+
+    /** The UI checks that the approval is still pending before accepting this reply. */
+    internal suspend fun acceptApproval(base: String, data: ApprovalPollOutcome, expected: Long): CoreResult<CloudDevice> =
         withContext(Dispatchers.IO) {
-            val res = CloudyCore.pollApproval(base, pollToken)
-            val data = res.data
-            if (res.ok && data != null && data.status == "approved" && data.token.isNotBlank() && data.library.isNotBlank()) {
-                saveLogin(CloudDevice(base = base.trimEnd('/'), token = data.token, library = data.library), res)
-            } else res
+            if (data.status != "approved" || data.token.isBlank() || data.library.isBlank()) {
+                return@withContext CoreResult(false, error = "未能确认授权结果，请重新登录")
+            }
+            val device = CloudDevice(base = base.trimEnd('/'), token = data.token, library = data.library)
+            saveLogin(device, CoreResult(true, device), expected)
         }
 
-    suspend fun fetchAccountProfile() = withCloudDevice { CloudyCore.accountInfo(it) }
+    internal suspend fun fetchAccountProfile(owner: Binding) = withCloudDevice(owner) { CloudyCore.accountInfo(it) }
 
-    suspend fun fetchMyDevices() = withCloudDevice { CloudyCore.myDevices(it) }
+    internal suspend fun fetchMyDevices(owner: Binding) = withCloudDevice(owner) { CloudyCore.myDevices(it) }
 
-    suspend fun updateNickname(nickname: String) = withCloudDevice { CloudyCore.updateNickname(it, nickname) }
+    internal suspend fun updateNickname(owner: Binding, nickname: String) = withCloudDevice(owner) { CloudyCore.updateNickname(it, nickname) }
 
-    suspend fun setInitialPassword(username: String, password: String, nickname: String = "") =
-        withCloudDevice { CloudyCore.setInitialPassword(it, username, password, nickname) }
+    internal suspend fun setInitialPassword(owner: Binding, username: String, password: String, nickname: String = "") =
+        withCloudDevice(owner) { CloudyCore.setInitialPassword(it, username, password, nickname) }
 
-    suspend fun changePassword(currentPassword: String, newPassword: String) =
-        withCloudDevice { CloudyCore.changePassword(it, currentPassword, newPassword) }
+    internal suspend fun changePassword(owner: Binding, currentPassword: String, newPassword: String) =
+        withCloudDevice(owner) { CloudyCore.changePassword(it, currentPassword, newPassword) }
 
     suspend fun resetPasswordWithCode(base: String, username: String, code: String, newPassword: String): CoreResult<Boolean> =
         CloudyCore.resetPasswordWithCode(base, username, code, newPassword)
 
-    suspend fun renameDevice(hash: String, name: String) = withCloudDevice { CloudyCore.renameDevice(it, hash, name) }
+    internal suspend fun renameDevice(owner: Binding, hash: String, name: String) = withCloudDevice(owner) { CloudyCore.renameDevice(it, hash, name) }
 
-    suspend fun removeDevice(hash: String) = withCloudDevice { CloudyCore.removeDevice(it, hash) }
+    internal suspend fun removeDevice(owner: Binding, hash: String) = withCloudDevice(owner) { CloudyCore.removeDevice(it, hash) }
 
-    suspend fun createDeviceInvite() = withCloudDevice { CloudyCore.inviteDevice(it) }
+    internal suspend fun createDeviceInvite(owner: Binding) = withCloudDevice(owner) { CloudyCore.inviteDevice(it) }
 
-    suspend fun resolveDeviceApproval(approvalId: String, approve: Boolean) =
-        withCloudDevice { CloudyCore.resolveApproval(it, approvalId, approve) }
+    internal suspend fun resolveDeviceApproval(owner: Binding, approvalId: String, approve: Boolean) =
+        withCloudDevice(owner) { CloudyCore.resolveApproval(it, approvalId, approve) }
 
-    suspend fun requestQuotaIncrease(requestedLimit: Int, reason: String) =
-        withCloudDevice { CloudyCore.requestQuotaIncrease(it, requestedLimit, reason) }
+    internal suspend fun requestQuotaIncrease(owner: Binding, requestedLimit: Int, reason: String) =
+        withCloudDevice(owner) { CloudyCore.requestQuotaIncrease(it, requestedLimit, reason) }
 
     suspend fun requestQuotaWithLogin(
         base: String,
@@ -1006,27 +1090,25 @@ class CloudyRepository(private val context: Context) {
     ): CoreResult<ApprovalRequestInfo> =
         CloudyCore.requestQuotaWithLogin(base, username, password, requestedLimit, reason)
 
-    suspend fun logoutCloud(): CoreResult<Boolean> = withContext(Dispatchers.IO) {
-        val dev = creds.loadDevice().getOrNull()
-        val result = dev?.let { CloudyCore.logout(it) }
-        val cleared = clearCloudDeviceLocal()
+    internal suspend fun logoutCloud(owner: Binding): CoreResult<Boolean> = withContext(Dispatchers.IO) {
+        val result = withCloudDevice(owner) { CloudyCore.logout(it) }
+        val cleared = clearCloudDeviceLocal(owner)
         if (!cleared.ok) return@withContext cleared
-        if (result != null && (result.ok && result.data == true || result.code == "unauthorized")) {
+        if (result.ok && result.data == true || result.code == "unauthorized") {
             CoreResult(true, true)
         } else {
-            CoreResult(false, error = "仅本机已断开，远端设备名额尚未释放", code = result?.code.orEmpty())
+            CoreResult(false, error = "仅本机已断开，远端设备名额尚未释放", code = "local_only")
         }
     }
 
     /** Merges the whole library with the cloud again, then syncs as usual. Nothing is removed on either side. */
-    suspend fun restartSync(): CoreResult<SyncSummary> = syncWithCloud(restart = true)
-
-    suspend fun syncWithCloud(
+    internal suspend fun syncWithCloud(
         restart: Boolean = false,
         automaticFor: CloudDevice? = null,
         requestedScope: CloudSyncScopePrefs? = null,
+        owner: Binding,
     ): CoreResult<SyncSummary> = syncLock.withLock {
-        withCloudDevice { dev ->
+        withCloudDevice(owner) { dev ->
             val prefs = CloudSyncCoordinator.loadScopePrefs(db)
             if (automaticFor != null) {
                 // The job may have waited for a manual request which revoked the device.
@@ -1588,8 +1670,14 @@ class CloudyRepository(private val context: Context) {
         }
     }
 
-    suspend fun getConflictNotices(): List<SyncConflictNotice> = withContext(Dispatchers.IO) { db.getConflictNotices() }
-    suspend fun dismissConflictNotice(id: Long) = withContext(Dispatchers.IO) { db.dismissConflictNotice(id) }
+    suspend fun getConflictNotices(): List<SyncConflictNotice> = withContext(Dispatchers.IO) { cloud.currentConflictNotices() }
+    internal suspend fun dismissConflictNotice(id: Long, owner: Binding) = withContext(Dispatchers.IO) {
+        db.writableDatabase.transaction {
+            if (owner.version == cloud.connectionVersion && cloud.currentConflictNotices().any { it.id == id }) {
+                db.dismissConflictNotice(id)
+            }
+        }
+    }
     fun getLastSyncTimestamp(): Long = db.getState("last_sync_at", "0").toLongOrNull() ?: 0L
 
     // --- Declarative Sources (Excludes Windows LX Script Engine) ---

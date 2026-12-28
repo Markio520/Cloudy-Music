@@ -12,6 +12,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -63,6 +64,8 @@ data class CloudyColors(
     val inkSecondary: Color,
     val inkMuted: Color,
     val accent: Color,
+    val accentInk: Color,
+    val dangerInk: Color,
     val accentBright: Color,
     val accentSoft: Color,
     val accentGlow: Color,
@@ -101,6 +104,17 @@ fun inkOnAccent(accent: Color): Color {
     val darkInk = Color(0xFF1F1E1D)
     val l = lum(accent) + 0.05
     return if (l / (lum(darkInk) + 0.05) > 1.05 / l) darkInk else Color.White
+}
+
+/** Coloured small text on the corresponding tinted action chip and plain page. */
+private fun actionInk(color: Color, surface: Color, dark: Boolean): Color {
+    val behind = color.copy(alpha = 0.14f).compositeOver(surface)
+    val target = if (dark) Color.White else Color.Black
+    for (step in 0..25) {
+        val candidate = lerp(color, target, step / 25f)
+        if (contrastRatio(candidate, behind) >= 4.5) return candidate
+    }
+    return target
 }
 
 private fun pageBackground(isDark: Boolean, accent: Color): Color =
@@ -191,10 +205,11 @@ fun buildCloudyColors(
         segTrack = if (isDark) Color(0x12FFFFFF) else Color(0x0E000000),
         segActive = if (isDark) Color(0x2BFFFFFF) else Color(0xFFFFFFFF),
         inkPrimary = if (isDark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F),
-        // Mock `--muted` / `--faint`.
-        inkSecondary = if (isDark) Color(0x99EBEBF5) else Color(0xA33C3C43),
-        inkMuted = if (isDark) Color(0x61EBEBF5) else Color(0x663C3C43),
+        inkSecondary = if (isDark) Color(0xADEBEBF5) else Color(0xBD3C3C43),
+        inkMuted = if (isDark) Color(0x80EBEBF5) else Color(0x943C3C43),
         accent = accent,
+        accentInk = actionInk(accent, cardBg.compositeOver(bgBreath), isDark),
+        dangerInk = actionInk(Color(0xFFE5484D), cardBg.compositeOver(bgBreath), isDark),
         accentBright = accentBright,
         accentSoft = accent.copy(alpha = if (isDark) 0.18f else 0.10f),
         accentGlow = accent.copy(alpha = if (isDark) 0.34f else 0.24f),
@@ -317,14 +332,9 @@ fun CloudyMusicTheme(
         ThemePreference.LIGHT -> false
         ThemePreference.SYSTEM -> isSystemInDarkTheme()
     }
-    val colors = buildCloudyColors(
-        isDark = useDark,
-        accentPreset = accentPreset,
-        material = material,
-        coverAccentLight = coverAccentLight,
-        coverAccentDark = coverAccentDark,
-        customAccent = customAccent,
-    )
+    val colors = remember(useDark, accentPreset, material, coverAccentLight, coverAccentDark, customAccent) {
+        buildCloudyColors(useDark, accentPreset, material, coverAccentLight, coverAccentDark, customAccent)
+    }
     val m3Scheme = if (useDark) {
         darkColorScheme(
             primary = colors.accent,

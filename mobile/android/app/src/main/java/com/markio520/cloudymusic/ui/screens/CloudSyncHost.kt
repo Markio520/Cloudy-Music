@@ -29,6 +29,7 @@ class CloudActions internal constructor(
     private val device: CloudDevice?,
 ) {
     private val session = repo.cloud
+    private val connection = session.connectionVersion
     private val writes = Dispatchers.IO.limitedParallelism(1)
     var prefs by mutableStateOf(CloudSyncScopePrefs())
         private set
@@ -67,7 +68,7 @@ class CloudActions internal constructor(
     }
 
     private fun runTask(block: suspend () -> Unit) {
-        if (busy) return
+        if (busy || connection != session.connectionVersion) return
         busy = true
         message = null
         scope.launch {
@@ -88,7 +89,7 @@ class CloudActions internal constructor(
         prefs = next
         scope.launch {
             try {
-                withContext(writes) { session.updateScope(next) }
+                withContext(writes) { session.updateScope(next, connection) }
                 status = withContext(writes) { session.status(next) }
             } catch (e: CancellationException) {
                 throw e
@@ -120,8 +121,10 @@ class CloudActions internal constructor(
         if (automatic?.isActive == true || device == null || vm.ui.value.isSyncing) return
         val requested = prefs
         automatic = scope.launch {
-            val result = repo.syncWithCloud(automaticFor = device, requestedScope = requested)
-            if (device != vm.ui.value.cloudDevice) return@launch
+            val result = repo.syncWithCloud(
+                automaticFor = device, requestedScope = requested, owner = CloudyRepository.Binding(device, connection),
+            )
+            if (connection != session.connectionVersion || device != vm.ui.value.cloudDevice) return@launch
             refresh()
             if (result.code == "unauthorized" || result.code == "credential_error") vm.refreshCloudProfile()
             // With full storage the sync reports a failure but still received changes.
@@ -135,10 +138,13 @@ class CloudActions internal constructor(
     fun confirm(next: CloudSyncScopePrefs) {
         if (device == null) return
         runTask {
-            withContext(writes) { session.confirm(device, next) }
+            withContext(writes) { session.confirm(device, next, connection) }
             preview = null
             refresh()
-            vm.syncNow()
+            if (connection == session.connectionVersion && device == vm.ui.value.cloudDevice) {
+                vm.refreshLibrary()
+                vm.syncNow()
+            }
         }
     }
 
@@ -149,7 +155,7 @@ class CloudActions internal constructor(
     }
 
     fun dismissContinuation(info: RemoteContinuationInfo) {
-        session.continuation.compareAndSet(info, null)
+        if (connection == session.connectionVersion) session.continuation.compareAndSet(info, null)
     }
 
     fun continuePlayback(info: RemoteContinuationInfo) = runTask {
@@ -171,7 +177,8 @@ class CloudActions internal constructor(
             }
         }
         val now = vm.playbackState.value
-        if (plan == null || !controller.isConnected || currentDevice != vm.ui.value.cloudDevice || scopeAtClick != prefs ||
+        if (connection != session.connectionVersion || plan == null || !controller.isConnected ||
+            currentDevice != vm.ui.value.cloudDevice || scopeAtClick != prefs ||
             packs != vm.ui.value.sourcePacks || revision != vm.playback.controlRevision || !canApplyContinuation(state, now) ||
             !session.continuation.compareAndSet(info, null)) {
             vm.showMessage("曲目或同步状态已变化，已保留本机队列，请重新同步")
@@ -181,14 +188,14 @@ class CloudActions internal constructor(
     }
 
     fun restoreCopy(record: ConflictCopyRecord) = runTask {
-        withContext(writes) { session.restoreConflict(record) }
+        withContext(writes) { session.restoreConflict(record, connection) }
         vm.refreshLibrary()
         refresh()
         if (backupOpen) message = "已恢复为新歌单" else vm.showMessage("已恢复为新歌单")
     }
 
     fun discardCopy(record: ConflictCopyRecord) = runTask {
-        if (!withContext(writes) { session.discardConflict(record) }) throw CloudSyncFailure("无法删除这份副本，请重试")
+        if (!withContext(writes) { session.discardConflict(record, connection) }) throw CloudSyncFailure("无法删除这份副本，请重试")
         refresh()
     }
 
@@ -210,30 +217,46 @@ class CloudActions internal constructor(
 
     fun upload() = runTask {
         if (!confirmed) throw CloudSyncFailure("请先在私人云确认首次合并范围")
-        withContext(writes) { session.publishProfile(requireNotNull(device)) }
+        withContext(writes) { session.publishProfile(requireNotNull(device), expected = connection) }
         message = "已更新云端个人配置"
     }
 
     fun previewCloud() = runTask {
-        remote = CloudyCore.previewRestore(requireNotNull(device)).checked()
+        remote = null
+        val current = requireNotNull(device)
+        val result = CloudyCore.previewRestore(current).checked()
+        if (connection != session.connectionVersion || current != vm.ui.value.cloudDevice || result.library != current.library) {
+            throw CloudSyncFailure("私人云连接已改变，请重新预览")
+        }
+        remote = result
         if (remote?.profileFailed == true) message = "读取云端配置失败，请重试"
     }
 
     fun selectFile(entry: LocalBackupEntry) = runTask {
+        selected = null
+        snapshot = null
         snapshot = withContext(writes) { Coordinator.parseBackupSnapshot(File(entry.filePath).readText()) }
         selected = entry
     }
 
     fun restore(entry: LocalBackupEntry?, selection: BackupRestoreScope) = runTask {
+        val previewed = snapshot
+        val previewEntry = selected
         withContext(writes) {
             if (entry != null) {
-                session.restore(File(entry.filePath).readText(), selection)
+                val json = File(entry.filePath).readText()
+                if (entry != previewEntry || Coordinator.parseBackupSnapshot(json) != previewed) {
+                    throw CloudSyncFailure("本地备份已改变，请重新预览")
+                }
+                session.restore(json, selection, connection)
             } else {
                 val profile = remote?.profile ?: throw CloudSyncFailure("云端暂无可恢复配置")
-                if (CloudyCore.loadProfile(requireNotNull(device)).checked().profile != profile) {
+                val current = requireNotNull(device)
+                if (CloudyCore.loadProfile(current).checked().profile != profile ||
+                    current != vm.ui.value.cloudDevice || current != repo.loadSavedCloudDevice()) {
                     throw CloudSyncFailure("云端配置已改变，请重新预览")
                 }
-                session.restoreProfile(profile, selection)
+                session.restoreProfile(profile, selection, connection)
             }
         }
         selected = null
@@ -265,7 +288,7 @@ internal fun canApplyContinuation(before: PlaybackUiState, now: PlaybackUiState)
 private const val PULL_EVERY_MS = 5 * 60_000L
 
 @Composable
-fun rememberCloudActions(viewModel: MainViewModel, ui: MainUiState): CloudActions = key(ui.cloudDevice) {
+fun rememberCloudActions(viewModel: MainViewModel, ui: MainUiState): CloudActions = key(ui.cloudDevice, ui.cloudVersion) {
     val app = LocalContext.current.applicationContext as CloudyApp
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()

@@ -93,6 +93,15 @@ internal class QueueStreams(
         Unit
     }
 
+    /** A newly written file can have the same URI as a previous broken copy. */
+    fun fileDownloaded(key: String) = synchronized(requests) {
+        requests.remove(key)
+        localFiles.remove(key)
+        brokenFiles.remove(key)
+        usedSources.remove(key)
+        Unit
+    }
+
     /** The file a song that was already requested plays from, null when it streams. */
     fun localFileOf(key: String): String? = synchronized(requests) { localFiles[key] }
 

@@ -11,6 +11,7 @@ import com.markio520.cloudymusic.model.*
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator as Coordinator
 
@@ -79,6 +80,7 @@ internal class PreviewCounts {
 }
 
 private const val REJOIN = "cloud_rejoin"
+private const val NOTICE_RANGES = "cloud_notice_ranges"
 
 class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
     private val db = repo.db
@@ -86,6 +88,13 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
     val history = MutableStateFlow<List<CloudSong>>(emptyList())
     val continuation = MutableStateFlow<RemoteContinuationInfo?>(null)
     val confirmed get() = Coordinator.isFirstConnectConfirmed(store)
+    @Volatile internal var connectionVersion = 0L
+        private set
+    @Volatile private var resetting = false
+
+    private fun requireConnection(expected: Long) {
+        if (resetting || expected != connectionVersion) throw CloudSyncFailure("私人云连接已改变，请重新确认")
+    }
 
     internal fun cursors(): LibraryCursors {
         val prior = db.getSyncCursor()
@@ -125,11 +134,64 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         return { id -> assigned.optString(id, library) == library }
     }
 
+    private fun noticeRanges(): JSONArray? = try {
+        val ranges = JSONArray(db.getState(NOTICE_RANGES, "[]"))
+        var end = 0L
+        for (i in 0 until ranges.length()) {
+            val row = ranges.getJSONObject(i)
+            row.getString("member")
+            val next = row.getLong("end")
+            if (next <= end) throw JSONException("Invalid notice range")
+            end = next
+        }
+        ranges
+    } catch (_: JSONException) {
+        null
+    }
+
+    // IDs are AUTOINCREMENT. Close one range on disconnect, without deleting another
+    // member's notices or relying on the wall clock to distinguish adjacent logins.
+    private fun closeNoticeRange(member: String) {
+        val end = db.readableDatabase.rawQuery("SELECT COALESCE(MAX(id),0) AS last_id FROM sync_conflicts", null)
+            .use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        if (end == 0L) return
+        val ranges = noticeRanges() ?: return
+        if (ranges.length() > 0 && end <= ranges.getJSONObject(ranges.length() - 1).getLong("end")) return
+        ranges.put(JSONObject().put("end", end).put("member", member))
+        db.putState(NOTICE_RANGES, ranges.toString())
+    }
+
+    internal fun currentConflictNotices(): List<SyncConflictNotice> = db.writableDatabase.transaction(exclusive = false) {
+        val member = db.getState("cloud_member")
+        if (member.isBlank()) return@transaction emptyList()
+        val ranges = noticeRanges() ?: return@transaction emptyList()
+        val owners = List(ranges.length()) { ranges.getJSONObject(it) }
+        db.getConflictNotices().filter { notice ->
+            val prior = owners.firstOrNull { notice.id <= it.getLong("end") }
+            prior == null || prior.getString("member") == member
+        }
+    }
+
+    // Playback replies publish under this same monitor. Other writes check resetting
+    // inside their SQLite transaction, including the gap between COMMIT and publication.
+    @Synchronized
     internal fun resetConnection() {
-        continuation.value = null
-        history.value = emptyList()
+        check(!db.writableDatabase.inTransaction())
+        resetting = true
+        try {
+            clearStoredConnection()
+            connectionVersion++
+            continuation.value = null
+            history.value = emptyList()
+        } finally {
+            resetting = false
+        }
+    }
+
+    private fun clearStoredConnection() {
         db.writableDatabase.transaction {
             val member = db.getState("cloud_member")
+            closeNoticeRange(member)
             if (member.isNotBlank()) {
                 val assigned = JSONObject(db.getState("cloud_pending_owners", "{}"))
                 val owners = JSONObject()
@@ -143,6 +205,10 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
             Coordinator.saveScopePrefs(store, CloudSyncScopePrefs())
             db.putState(Coordinator.KEY_CONFLICT_COPIES, "")
             db.putState("likes_cursor", "0")
+            db.setSyncCursor(0L)
+            db.putState("order_cursor", "0")
+            db.putState("last_sync_at", "0")
+            db.putState(IMPORTS_NOTICE, "")
             db.putState(REJOIN, "")
             db.putState("cloud_optional", "{}")
             db.putState(IMPORTS_CURSOR, "")
@@ -152,10 +218,27 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         }
     }
 
-    fun updateScope(next: CloudSyncScopePrefs) {
-        val old = Coordinator.loadScopePrefs(store)
+    internal fun updateScope(next: CloudSyncScopePrefs, expected: Long) {
+        commitScopeChange(expected, next) {}
+    }
+
+    // A scope change can be part of a larger first-merge or restore transaction.
+    // Keep the current offer until every write in that transaction has committed.
+    @Synchronized
+    private fun commitScopeChange(expected: Long, next: CloudSyncScopePrefs?, write: () -> Unit) {
+        val old = db.writableDatabase.transaction {
+            requireConnection(expected)
+            val previous = if (next == null) null else Coordinator.loadScopePrefs(store)
+            write()
+            if (previous != null && next != null) saveScope(previous, next)
+            previous
+        }
+        if (old == null || next == null) return
         if (!next.syncHistory) history.value = emptyList()
         if (next.syncProgress != old.syncProgress || next.syncQueue != old.syncQueue) continuation.value = null
+    }
+
+    private fun saveScope(old: CloudSyncScopePrefs, next: CloudSyncScopePrefs) {
         if ((next.syncHistory && !old.syncHistory) || (next.syncProgress && !old.syncProgress) ||
             (next.syncQueue && !old.syncQueue) || (next.syncLyricOffsets && !old.syncLyricOffsets)) {
             db.putState("cloud_optional", "{}")
@@ -182,7 +265,10 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         }.distinct() + db.getState(IMPORTS_NOTICE).let { if (it.isBlank()) emptyList() else listOf("歌单导入明细" to it) }
     }
 
-    fun discardConflict(record: ConflictCopyRecord) = Coordinator.dismissConflictCopy(filesDir, store, record.id)
+    fun discardConflict(record: ConflictCopyRecord, expected: Long = connectionVersion) = db.writableDatabase.transaction {
+        requireConnection(expected)
+        record in Coordinator.listConflictCopies(store) && Coordinator.dismissConflictCopy(filesDir, store, record.id)
+    }
 
     /** The user did something with the player here. */
     fun playbackTouched() = db.putState("cloud_local_playback_at", System.currentTimeMillis().toString())
@@ -219,12 +305,12 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         )
     }
 
-    fun confirm(device: CloudDevice, prefs: CloudSyncScopePrefs) {
+    fun confirm(device: CloudDevice, prefs: CloudSyncScopePrefs, expected: Long = connectionVersion) {
         check(repo.loadSavedCloudDevice() == device)
         val current = snapshot(library = true)
         Coordinator.saveLocalBackup(filesDir, current, "pre_merge")
         // Store IDs only inside this device's database, never in a portable profile.
-        db.writableDatabase.transaction {
+        commitScopeChange(expected, prefs) {
             val lists = JSONArray()
             if (prefs.syncFavorites && current.favoritesCount > 0) lists.put(listSnapshot("我喜欢", db.getFavoriteTracks()))
             if (prefs.syncPlaylists) db.getPlaylists().forEach {
@@ -232,7 +318,6 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
             }
             db.putState("cloud_pre_merge", lists.toString())
             db.putState("cloud_member", device.library)
-            updateScope(prefs)
             Coordinator.markFirstConnectConfirmed(store)
         }
     }
@@ -257,13 +342,20 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         Coordinator.saveConflictCopy(filesDir, store, record)
     }
 
-    suspend fun restoreConflict(record: ConflictCopyRecord) {
+    suspend fun restoreConflict(record: ConflictCopyRecord, expected: Long = connectionVersion) {
+        requireConnection(expected)
+        val available = if (record.detail == "pre_merge") preMergeCopies() else Coordinator.listConflictCopies(store)
+        if (record !in available) throw CloudSyncFailure("副本已变化，请刷新后重试")
         val keys = JSONObject(record.localSnapshotJson).getJSONArray("keys")
         val tracks = db.getTracks(List(keys.length()) { keys.getString(it) })
+        if (tracks.size != keys.length()) throw CloudSyncFailure("部分歌曲已不在曲库，已保留副本，请重新导入歌曲后重试")
         val name = record.title.take(100) + " · 恢复副本"
-        if (tracks.isEmpty()) repo.createPlaylist(name)
-        else repo.commitPlaylistImport(name, ImportPlan(tracks, 0, 0))
-        if (record.detail != "pre_merge") Coordinator.restoreConflictCopy(filesDir, store, record.id)
+        repo.restoreConflictPlaylist(name, tracks) {
+            requireConnection(expected)
+            val latest = if (record.detail == "pre_merge") preMergeCopies() else Coordinator.listConflictCopies(store)
+            if (record !in latest) throw CloudSyncFailure("副本已变化，请刷新后重试")
+            if (record.detail != "pre_merge") Coordinator.restoreConflictCopy(filesDir, store, record.id)
+        }
     }
 
     fun snapshot(library: Boolean = false): PersonalBackupSnapshot = Coordinator.createBackupSnapshot(
@@ -283,9 +375,10 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         if (library) repo.backupLibrary() else null,
     )
 
-    fun restore(json: String, scope: BackupRestoreScope) {
+    fun restore(json: String, scope: BackupRestoreScope, expected: Long = connectionVersion) {
+        requireConnection(expected)
         val result = Coordinator.restoreWithRollback(filesDir, snapshot(library = true), json, scope) { target, selected ->
-            db.writableDatabase.transaction {
+            commitScopeChange(expected, target.syncScope.takeIf { selected.restoreSyncScope }) {
                 if (selected.restoreLibrary) target.library?.let { repo.mergeBackup(it, sameIds = !confirmed) }
                 if (selected.restorePreferences) with(target.preferences) {
                     repo.setThemePreference(ThemePreference.valueOf(appearance.uppercase()))
@@ -301,7 +394,6 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
                         else if (lyricTrans) LyricDisplayMode.BILINGUAL else LyricDisplayMode.ORIGINAL
                     repo.saveLyricsPrefs(lyrics.copy(displayMode = mode))
                 }
-                if (selected.restoreSyncScope) updateScope(target.syncScope)
                 if (selected.restoreSources) {
                     val installed = db.getSourcePacks().associateBy { it.id }
                     for (source in target.portableSources) {
@@ -315,7 +407,8 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         if (!result.ok) throw CloudSyncFailure(result.error)
     }
 
-    fun restoreProfile(profile: CloudProfile, scope: BackupRestoreScope) {
+    fun restoreProfile(profile: CloudProfile, scope: BackupRestoreScope, expected: Long = connectionVersion) {
+        requireConnection(expected)
         val current = snapshot()
         val preferences = profile.preferences
         val target = current.copy(
@@ -327,16 +420,18 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
             restoreLibrary = false,
             restorePreferences = scope.restorePreferences && preferences != null,
             restoreSources = scope.restoreSources && profile.sources != null,
-        ))
+        ), expected)
     }
 
-    suspend fun publishProfile(device: CloudDevice, manual: Boolean = true) {
+    suspend fun publishProfile(device: CloudDevice, manual: Boolean = true, expected: Long = connectionVersion) {
+        requireConnection(expected)
         val current = snapshot()
         if (!current.syncScope.hasAnyProfileEnabled()) throw CloudSyncFailure("请先在同步范围中开启偏好或音源配置")
         val incoming = Coordinator.toCloudProfile(current)
         val signature = incoming.toString()
         if (!manual && db.getState("cloud_profile_sent") == signature) return
         val remote = CloudyCore.loadProfile(device).checked()
+        requireConnection(expected)
         if (!remote.supported) throw CloudSyncFailure("当前服务器不支持个人配置")
         val prior = remote.profile ?: CloudProfile()
         if (!repo.stillConnected(device, current.syncScope)) throw CloudSyncFailure("连接或范围已改变")
@@ -345,7 +440,11 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         if (manual || prior.version == 0L || db.getState("cloud_profile_sent").isNotEmpty()) {
             if (merged != prior) CloudyCore.saveProfile(device, merged).checked()
         }
-        if (repo.stillConnected(device, current.syncScope)) db.putState("cloud_profile_sent", signature)
+        db.writableDatabase.transaction {
+            requireConnection(expected)
+            if (!repo.stillConnected(device, current.syncScope)) throw CloudSyncFailure("连接或范围已改变")
+            db.putState("cloud_profile_sent", signature)
+        }
     }
 
     internal suspend fun syncOptional(device: CloudDevice, prefs: CloudSyncScopePrefs, upload: Boolean = true) {

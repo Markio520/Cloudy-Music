@@ -15,6 +15,8 @@ import com.markio520.cloudymusic.model.InstalledSourcePack
 import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.TrackItem
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import kotlin.math.abs
 import org.json.JSONArray
@@ -420,12 +422,24 @@ object CloudSyncCoordinator {
     fun loadScopePrefs(db: CloudyDatabase): CloudSyncScopePrefs =
         loadScopePrefs(db.asKeyValueStore())
 
-    fun loadScopePrefs(store: KeyValueStore): CloudSyncScopePrefs {
+    private fun storedScope(store: KeyValueStore): CloudSyncScopePrefs? {
         val raw = store.get(KEY_SYNC_SCOPE_PREFS, "").trim()
-        if (raw.isEmpty()) return CloudSyncScopePrefs()
-        return runCatching { CloudSyncScopePrefs.fromJson(JSONObject(raw)) }
-            .getOrDefault(CloudSyncScopePrefs())
+        if (raw.isEmpty()) return null
+        return runCatching { checkedScope(JSONObject(raw)) }.getOrNull()
     }
+
+    // Never treat an unreadable consent record as permission to enable automatic uploads.
+    private fun checkedScope(obj: JSONObject): CloudSyncScopePrefs {
+        require(CloudSyncScopePrefs().toJson().keys().asSequence().all { obj.opt(it) is Boolean }) {
+            "同步范围不完整，请重新确认"
+        }
+        return CloudSyncScopePrefs.fromJson(obj)
+    }
+
+    fun loadScopePrefs(store: KeyValueStore): CloudSyncScopePrefs =
+        storedScope(store) ?: if (hasConsent(store)) CloudSyncScopePrefs(
+            syncFavorites = false, syncPlaylists = false, syncPlaylistOrder = false, autoSyncEnabled = false,
+        ) else CloudSyncScopePrefs()
 
     fun saveScopePrefs(db: CloudyDatabase, prefs: CloudSyncScopePrefs) =
         saveScopePrefs(db.asKeyValueStore(), prefs)
@@ -434,8 +448,10 @@ object CloudSyncCoordinator {
         store.put(KEY_SYNC_SCOPE_PREFS, prefs.toJson().toString())
     }
 
-    fun isFirstConnectConfirmed(store: KeyValueStore): Boolean =
+    private fun hasConsent(store: KeyValueStore): Boolean =
         store.get(KEY_FIRST_CONNECT_CONFIRMED, "false").equals("true", ignoreCase = true)
+
+    fun isFirstConnectConfirmed(store: KeyValueStore): Boolean = hasConsent(store) && storedScope(store) != null
 
     fun markFirstConnectConfirmed(store: KeyValueStore, confirmed: Boolean = true) {
         store.put(KEY_FIRST_CONNECT_CONFIRMED, confirmed.toString())
@@ -476,9 +492,7 @@ object CloudSyncCoordinator {
     ): File {
         val backupsDir = ensureBackupsDir(filesDir)
         val safeLabel = sanitizeFileLabel(label).ifBlank { "restore_point" }
-        val file = File(backupsDir, "restore_${safeLabel}_$nowMs.json")
-        file.writeText(snapshotJson, Charsets.UTF_8)
-        return file
+        return writeSnapshot(backupsDir, "restore_${safeLabel}_$nowMs", snapshotJson)
     }
 
     // -------------------------------------------------------------------------
@@ -679,14 +693,18 @@ object CloudSyncCoordinator {
         if (!song.key.startsWith("meta:") && !containsPathOrUrlOrCredential(song.key)) {
             localTracks.firstOrNull { track ->
                 val trackSource = track.sourceId.ifBlank { "local" }
-                val sameSource = trackSource.equals(song.source, ignoreCase = true)
-                val sameKey = track.sourceKey == song.key || track.identityKey == song.key
+                val sameSource = trackSource == song.source
+                val sameKey = track.sourceKey == song.key || trackSource == "local" && track.identityKey == song.key
                 sameSource && sameKey && track.playable &&
-                    (trackSource != "local" || normalizeMeta(song.title) == normalizeMeta(track.title))
+                    (trackSource != "local" || normalizeMeta(song.title) == normalizeMeta(track.title) &&
+                        (song.artist.isBlank() || normalizeMeta(song.artist) == normalizeMeta(track.artist)) &&
+                        (song.duration <= 0 || track.durationMs <= 0 || abs(track.durationMs - song.duration) <= DURATION_MATCH_TOLERANCE_MS))
             }?.let { return it }
         }
 
-        // 2. Metadata match (normalized title + artist + optional duration tolerance).
+        // 2. Only local files can have device-specific keys. An unavailable online
+        // recording must not transfer its seek position to a namesake.
+        if (song.source != "local") return null
         val targetTitle = normalizeMeta(song.title)
         if (targetTitle.isEmpty()) return null
         val targetArtist = normalizeMeta(song.artist)
@@ -770,8 +788,7 @@ object CloudSyncCoordinator {
     ): File {
         val conflictsDir = File(ensureBackupsDir(filesDir), CONFLICTS_DIR_NAME).apply { mkdirs() }
         val safeId = sanitizeFileLabel(record.id).ifBlank { "conflict_${record.createdAtMs}" }
-        val file = File(conflictsDir, "conflict_$safeId.json")
-        file.writeText(record.toJson().toString(2), Charsets.UTF_8)
+        val file = writeSnapshot(conflictsDir, "conflict_$safeId", record.toJson().toString(2), replace = true)
 
         val current = listConflictCopies(store).filterNot { it.id == record.id }
         val updated = listOf(record) + current
@@ -960,8 +977,8 @@ object CloudSyncCoordinator {
             schemaVersion = obj.optInt("schemaVersion", BACKUP_SCHEMA_VERSION),
             createdAtMs = obj.optLong("createdAtMs", 0L),
             deviceName = obj.optString("deviceName", ""),
-            preferences = PersonalBackupPreferences.fromJson(obj.optJSONObject("preferences")),
-            syncScope = CloudSyncScopePrefs.fromJson(obj.optJSONObject("syncScope")),
+            preferences = PersonalBackupPreferences.fromJson(obj.getJSONObject("preferences")),
+            syncScope = checkedScope(obj.getJSONObject("syncScope")),
             portableSources = sources,
             library = obj.optJSONArray("library")?.let { lists -> List(lists.length()) { BackupList.fromJson(lists.getJSONObject(it)) } },
         )
@@ -1027,9 +1044,7 @@ object CloudSyncCoordinator {
         }
         val backupsDir = ensureBackupsDir(filesDir)
         val safeLabel = sanitizeFileLabel(label).ifBlank { "manual" }
-        val file = File(backupsDir, "backup_${safeLabel}_${snapshot.createdAtMs}.json")
-        file.writeText(json, Charsets.UTF_8)
-        return file
+        return writeSnapshot(backupsDir, "backup_${safeLabel}_${snapshot.createdAtMs}", json)
     }
 
     fun listLocalBackups(filesDir: File): List<LocalBackupEntry> {
@@ -1105,12 +1120,12 @@ object CloudSyncCoordinator {
                 restoredSnapshot = parsedTarget,
             )
         } catch (t: Throwable) {
-            // Automatic rollback to pre-restore state.
-            runCatching { apply(currentSnapshot, scope) }
+            val rollback = runCatching { apply(currentSnapshot, scope) }
             RestoreResult(
                 ok = false,
                 rollbackFile = rollbackFile,
-                error = "恢复过程中发生错误并已自动回滚: ${t.message ?: "未知错误"}",
+                error = if (rollback.isSuccess) "恢复过程中发生错误并已自动回滚: ${t.message ?: "未知错误"}"
+                    else "恢复失败，自动回滚失败。已保留恢复点，请检查存储空间后在本地备份中重试。",
             )
         }
     }
@@ -1118,6 +1133,25 @@ object CloudSyncCoordinator {
     // -------------------------------------------------------------------------
     // Internal Helpers
     // -------------------------------------------------------------------------
+
+    // A failed write must leave neither a selectable partial backup nor a truncated previous copy.
+    @Synchronized
+    private fun writeSnapshot(dir: File, name: String, json: String, replace: Boolean = false): File {
+        val tmp = File.createTempFile(".snapshot-", ".tmp", dir)
+        try {
+            tmp.outputStream().use {
+                it.write(json.toByteArray(Charsets.UTF_8))
+                it.fd.sync()
+            }
+            var file = File(dir, "$name.json")
+            var suffix = 0
+            while (!replace && file.exists()) file = File(dir, "${name}_${++suffix}.json")
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return file
+        } finally {
+            tmp.delete()
+        }
+    }
 
     private fun ensureBackupsDir(filesDir: File): File =
         File(filesDir, BACKUPS_DIR_NAME).apply { mkdirs() }

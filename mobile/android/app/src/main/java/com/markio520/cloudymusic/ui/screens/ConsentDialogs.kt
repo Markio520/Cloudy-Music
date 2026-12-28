@@ -1,5 +1,8 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -7,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -15,10 +19,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.LinkAnnotation
@@ -58,6 +71,8 @@ fun ConsentDialog(
     onReview: () -> Unit,
     onOpenTerms: () -> Unit,
     onOpenPrivacy: () -> Unit,
+    saving: Boolean = false,
+    saveFailed: Boolean = false,
 ) {
     val c = CloudyTheme.colors
     val shape = RoundedCornerShape(26.dp)
@@ -98,8 +113,11 @@ fun ConsentDialog(
                 fontWeight = FontWeight.SemiBold,
                 color = title,
             )
-            val links = TextLinkStyles(SpanStyle(color = c.accent))
+            val links = TextLinkStyles(SpanStyle(color = c.accentInk))
             val text = buildAnnotatedString {
+                if (saveFailed && step == ConsentStep.WELCOME) {
+                    append("未能保存同意状态，请检查存储空间后重试。\n")
+                }
                 append(
                     if (step == ConsentStep.WELCOME) {
                         "Cloudy Music 是本地音乐播放器，不提供任何音乐内容，不收集你的个人信息。请阅读并同意"
@@ -122,8 +140,13 @@ fun ConsentDialog(
             )
             Spacer(Modifier.height(24.dp))
             val welcome = step == ConsentStep.WELCOME
-            val secondary: @Composable (Modifier) -> Unit = { CloudySecondaryButton(if (welcome) "不同意" else "退出", if (welcome) onDisagree else onExit, it) }
-            val primary: @Composable (Modifier) -> Unit = { CloudyPrimaryButton(if (welcome) "同意并继续" else "返回查看", if (welcome) onAgree else onReview, it) }
+            val secondary: @Composable (Modifier) -> Unit = {
+                CloudySecondaryButton(if (welcome) "不同意" else "退出", if (welcome) onDisagree else onExit, it.heightIn(min = 48.dp).guardConsentTap(step), enabled = !saving)
+            }
+            val primary: @Composable (Modifier) -> Unit = {
+                val label = if (saving) "正在保存…" else if (welcome) "同意并继续" else "返回查看"
+                CloudyPrimaryButton(label, if (welcome) onAgree else onReview, it.heightIn(min = 48.dp).guardConsentTap(step), enabled = !saving)
+            }
             if (stacked) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     primary(Modifier.fillMaxWidth())
@@ -136,6 +159,38 @@ fun ConsentDialog(
                 }
             }
         }
+        }
+    }
+}
+
+/**
+ * Review and Agree (likewise Decline and Exit) reuse a button slot. Its screen position may
+ * shift when the explanation changes height. Suppress only a repeated tap in the same place
+ * across steps. Keyboard and accessibility actions never pass through this pointer handler.
+ */
+@Composable
+private fun Modifier.guardConsentTap(step: ConsentStep): Modifier {
+    val currentStep by rememberUpdatedState(step)
+    val origin = remember { mutableStateOf(Offset.Zero) }
+    return onGloballyPositioned { origin.value = it.positionOnScreen() }.pointerInput(Unit) {
+        var previousStep: ConsentStep? = null
+        var previousUp = 0L
+        var previousPoint = Offset.Zero
+        awaitEachGesture {
+            val down = awaitFirstDown(pass = PointerEventPass.Initial)
+            val tappedStep = currentStep
+            val point = origin.value + down.position
+            if (previousStep != null && previousStep != tappedStep &&
+                down.uptimeMillis - previousUp in 0L..viewConfiguration.doubleTapTimeoutMillis &&
+                (point - previousPoint).getDistance() <= viewConfiguration.touchSlop
+            ) {
+                down.consume()
+                return@awaitEachGesture
+            }
+            val up = waitForUpOrCancellation(pass = PointerEventPass.Initial) ?: return@awaitEachGesture
+            previousStep = tappedStep
+            previousUp = up.uptimeMillis
+            previousPoint = point
         }
     }
 }

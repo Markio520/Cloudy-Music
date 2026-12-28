@@ -101,6 +101,7 @@ class ReorderState<T : Any> internal constructor(
     private var top by mutableFloatStateOf(0f)
     private var job: Job? = null
     internal var onMove: (Int, Int) -> Unit = { _, _ -> }
+    internal var reduceMotion by mutableStateOf(false)
 
     internal fun sync(next: List<T>) {
         if (next == source) return
@@ -188,7 +189,7 @@ class ReorderState<T : Any> internal constructor(
         releasedKey = key
         releasedOffset = offset
         job = scope.launch {
-            if (offset != 0f) animate(offset, 0f, animationSpec = Motion.tween(Motion.QUICK)) { value, _ -> releasedOffset = value }
+            if (!reduceMotion && offset != 0f) animate(offset, 0f, animationSpec = Motion.tween(Motion.QUICK)) { value, _ -> releasedOffset = value }
             releasedKey = null
             delay(SETTLE_MS)
             if (items !== source) show(source)
@@ -199,7 +200,14 @@ class ReorderState<T : Any> internal constructor(
         if (draggedKey != null || items !== source) return false
         val from = source.indexOfFirst { keyOf(it) == key }
         if (from < 0 || from + delta !in source.indices) return false
+        job?.cancel()
+        releasedKey = null
+        show(source.moved(from, from + delta))
         onMove(from, from + delta)
+        job = scope.launch {
+            delay(SETTLE_MS)
+            if (items !== source) show(source)
+        }
         return true
     }
 }
@@ -222,7 +230,11 @@ fun <T : Any> rememberReorderState(
             created.sync(items)
         }
     }
-    SideEffect { state.sync(items) }
+    val reduce = LocalReduceMotion.current
+    SideEffect {
+        state.reduceMotion = reduce
+        state.sync(items)
+    }
     return state
 }
 
@@ -231,7 +243,7 @@ fun LazyItemScope.reorderRow(state: ReorderState<*>, key: Any, enabled: Boolean 
     if (!enabled) return Modifier
     val dragged = state.draggedKey == key
     return Modifier
-        .then(if (state.draggedKey != null && !dragged) Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null) else Modifier)
+        .then(if (!state.reduceMotion && state.draggedKey != null && !dragged) Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null) else Modifier)
         .zIndex(if (dragged) 1f else 0f)
         .graphicsLayer {
             translationY = state.translation(key)
@@ -252,7 +264,7 @@ fun ReorderHandle(state: ReorderState<*>, key: Any, modifier: Modifier = Modifie
     val haptics = LocalHapticFeedback.current
     Box(
         modifier = modifier
-            .size(44.dp)
+            .size(48.dp)
             .semantics { contentDescription = "拖动调整顺序" }
             .pointerInput(state, key) {
                 awaitEachGesture {

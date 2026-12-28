@@ -838,13 +838,12 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         "SELECT identity_key FROM playlist_tracks WHERE playlist_id = ?", arrayOf(playlistId),
     ).use { rows -> buildSet { while (rows.moveToNext()) add(rows.getString(0)) } }
 
-    fun removeTrackFromPlaylist(playlistId: String, identityKey: String) {
+    fun removeTrackFromPlaylist(playlistId: String, identityKey: String): Boolean =
         writableDatabase.delete(
             "playlist_tracks",
             "playlist_id = ? AND identity_key = ?",
             arrayOf(playlistId, identityKey),
-        )
-    }
+        ) > 0
 
     fun reorderPlaylistTracks(playlistId: String, orderedKeys: List<String>, pendingId: String? = null) {
         if (orderedKeys.isEmpty()) return

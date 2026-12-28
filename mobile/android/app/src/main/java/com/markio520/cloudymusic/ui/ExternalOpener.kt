@@ -20,6 +20,7 @@ import com.markio520.cloudymusic.model.SearchScope
 import com.markio520.cloudymusic.playback.CloudyAutoBrowseTree
 import com.markio520.cloudymusic.system.SystemShareAndShortcuts as Sharing
 import com.markio520.cloudymusic.widget.EXTRA_OPEN_NOW_PLAYING
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -31,6 +32,12 @@ internal fun mediaSearchQuery(intent: Intent): String? {
     return intent.getStringExtra(SearchManager.QUERY)?.trim()?.takeIf {
         it.length in 1..256 && it.none(Char::isISOControl)
     }
+}
+
+internal fun externalImportMessage(requested: Int, added: Int): String = when {
+    added == 0 -> "未加入曲库，请检查文件权限和可用空间后重新打开"
+    added < requested -> "已加入曲库 $added 首，另有 ${requested - added} 首无法保存，请检查文件权限和可用空间"
+    else -> "已加入曲库 $added 首"
 }
 
 /** Files, shortcuts and widget taps that arrive as intents. Lives with the ViewModel, so a page restart loses none. */
@@ -172,9 +179,25 @@ class ExternalOpener(
 
     private fun keep(tracks: List<TrackItem>) {
         scope.launch {
-            withContext(Dispatchers.IO) { app.repository.importSafAudio(tracks.map { Uri.parse(it.uri) }) }
-            vm.refreshLibrary()
-            vm.showMessage("已加入曲库")
+            val added = try {
+                withContext(Dispatchers.IO) {
+                    // A temporary grant that is readable now can expire when this process exits.
+                    val durable = tracks.mapNotNull {
+                        val uri = Uri.parse(it.uri)
+                        if (uri.scheme == "file") uri else {
+                            val name = app.contentResolver.displayName(uri)
+                            copies.copy(it.uri, name) { app.contentResolver.openInputStream(uri) }?.let(Uri::fromFile)
+                        }
+                    }
+                    app.repository.importSafAudio(durable).size
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch vm.showMessage("未能保存到曲库，请检查文件权限和可用空间后重试")
+            }
+            if (added > 0) vm.refreshLibrary()
+            vm.showMessage(externalImportMessage(tracks.size, added))
         }
     }
 

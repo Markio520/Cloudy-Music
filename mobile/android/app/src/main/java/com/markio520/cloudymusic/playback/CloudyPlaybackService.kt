@@ -181,7 +181,15 @@ class CloudyPlaybackService : MediaLibraryService() {
                 controller: MediaSession.ControllerInfo,
                 playerCommands: Player.Commands,
             ) {
-                if (controller.uid == applicationInfo.uid || !playerCommands.contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return
+                // Our own controller pauses and stops to begin a network wait. Only a separate
+                // controller's pause/stop command should revoke that intent.
+                if (!gate.ready || controller.uid == applicationInfo.uid) return
+                if (externalPause(playerCommands, player.playWhenReady)) {
+                    playback.notePlaybackControl()
+                    headsetClicks.cancel()
+                    playback.cancelNetworkWait()
+                }
+                if (!playerCommands.contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return
                 val tracks = additions.remove(controller).orEmpty()
                 val ids = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
                 playback.applyExternalEdit(ids, tracks, player.currentMediaItemIndex)
@@ -326,6 +334,7 @@ class CloudyPlaybackService : MediaLibraryService() {
                     return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
                 }
                 playback.notePlaybackControl()
+                val revision = playback.controlRevision
                 return serviceScope.future(Dispatchers.IO) {
                     val item = mediaItems.singleOrNull()
                     val selection = if (item == null) {
@@ -339,7 +348,7 @@ class CloudyPlaybackService : MediaLibraryService() {
                     // A failed request leaves the queue on the phone as it is.
                     if (selection.tracks.isEmpty()) throw UnsupportedOperationException("没有找到匹配的歌曲")
                     MediaSession.MediaItemsWithStartPosition(
-                        externalQueue(selection.tracks),
+                        externalQueue(selection.tracks, revision = revision),
                         selection.index,
                         startPositionMs,
                     )
@@ -352,6 +361,7 @@ class CloudyPlaybackService : MediaLibraryService() {
                 controllerInfo: MediaSession.ControllerInfo,
                 intent: Intent,
             ): Boolean {
+                if (!gate.ready) return true
                 val key = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
                 if (key?.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) playback.notePlaybackControl()
                 if (key?.action == KeyEvent.ACTION_DOWN &&
@@ -394,22 +404,26 @@ class CloudyPlaybackService : MediaLibraryService() {
             private suspend fun externalQueue(
                 requested: List<TrackItem>,
                 addingFor: MediaSession.ControllerInfo? = null,
+                revision: Long? = null,
             ): List<MediaItem> {
                 val tracks = app.proAudio.applyTagOverrides(requested)
+                val items = tracks.map { track ->
+                    CloudyAutoBrowseTree.playableItem(track).buildUpon()
+                        .setMediaId(track.identityKey).setUri(track.playbackUri()).build()
+                }
                 if (tracks.isNotEmpty()) {
                     withContext(Dispatchers.Main.immediate) {
                         if (addingFor == null) {
-                            playback.prepareExternalQueue(tracks)
+                            if (!gate.ready || !playback.replaceExternalQueue(tracks, checkNotNull(revision))) {
+                                throw CancellationException("播放请求已变更")
+                            }
                         } else if (addingFor.uid != applicationInfo.uid) {
                             additions.getOrPut(addingFor) { mutableListOf() }.addAll(tracks)
                         }
                         Unit
                     }
                 }
-                return tracks.map { track ->
-                    CloudyAutoBrowseTree.playableItem(track).buildUpon()
-                        .setMediaId(track.identityKey).setUri(track.playbackUri()).build()
-                }
+                return items
             }
         }
 

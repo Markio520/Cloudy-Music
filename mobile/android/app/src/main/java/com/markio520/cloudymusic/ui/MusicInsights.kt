@@ -2,6 +2,7 @@ package com.markio520.cloudymusic.ui
 
 import android.net.Uri
 import com.markio520.cloudymusic.CloudyApp
+import com.markio520.cloudymusic.data.recommend.FmFeedbackUndo
 import com.markio520.cloudymusic.data.recommend.PrivateFmEngine
 import com.markio520.cloudymusic.data.recommend.RecommendationEngine
 import com.markio520.cloudymusic.data.recommend.RecommendationPreferences
@@ -13,6 +14,7 @@ import com.markio520.cloudymusic.data.stats.ListeningPlaySources
 import com.markio520.cloudymusic.data.stats.StatsExportFormat
 import com.markio520.cloudymusic.data.stats.TrackPlayStats
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.ui.screens.ListeningReportState
 import java.time.Instant
 import java.time.ZoneId
@@ -31,6 +33,69 @@ import kotlinx.coroutines.withContext
 
 private fun MainUiState.pool() = sequenceOf(localTracks, favoriteTracks, recentTracks).flatten()
     .filter { it.playable }.distinctBy { it.identityKey }.toList()
+
+// A restored queue can reach the controller before the screen collects its
+// source, and before Media3 confirms the new current row.
+internal fun PlaybackUiState.fmRefill(): Pair<List<TrackItem>, Int>? {
+    if (playSource != ListeningPlaySources.FM || currentIndex !in queue.indices ||
+        queue.lastIndex - currentIndex > 2 || currentTrack?.identityKey != queue[currentIndex].identityKey
+    ) return null
+    return queue to currentIndex
+}
+
+// The same title, or even the same track, can produce consecutive notices.
+// A rendered action belongs to one feedback event, never to its label.
+internal class FmFeedbackActions(private val engine: PrivateFmEngine) {
+    private var undo: (() -> Unit)? = null
+    private var secondary: Pair<String, () -> Unit>? = null
+
+    fun clear() {
+        undo = null
+        secondary = null
+    }
+
+    fun bind(
+        token: FmFeedbackUndo,
+        artist: String,
+        onUndo: (RecommendationPreferences) -> Unit,
+        onReduce: (String) -> Unit,
+    ): () -> Unit {
+        lateinit var action: () -> Unit
+        fun claim(): Boolean {
+            if (undo !== action || engine.peekLastUndo() !== token) return false
+            clear()
+            return true
+        }
+        action = { if (claim()) engine.undoLastFeedback()?.let(onUndo) }
+        undo = action
+        secondary = if (artist.isBlank()) null else "少推这位歌手" to { if (claim()) onReduce(artist) }
+        return action
+    }
+
+    fun artistAction(undoAction: (() -> Unit)?): Pair<String, () -> Unit>? =
+        secondary.takeIf { undoAction != null && undoAction === undo }
+}
+
+// Null means superseded, not an empty library. Only the small scored batch
+// crosses back to the UI thread. Progress ticks keep the same queue instance.
+internal suspend fun awaitFmBatch(
+    initial: PlaybackUiState,
+    revision: Long,
+    playback: () -> PlaybackUiState,
+    currentRevision: () -> Long,
+    preferences: () -> RecommendationPreferences,
+    score: suspend () -> List<TrackItem>,
+): List<TrackItem>? {
+    val candidates = score()
+    val now = playback()
+    if (currentRevision() != revision || now.playSource != initial.playSource) return null
+    // On a cold launcher shortcut, the saved queue may arrive paused while
+    // scoring. Restoring it did not issue a newer playback command.
+    val restored = initial.queue.isEmpty() && now.queue.isNotEmpty() && !now.isPlaying && !now.isActive
+    if (!restored && (now.queue !== initial.queue || now.currentIndex != initial.currentIndex)) return null
+    val latest = preferences()
+    return candidates.filterNot { RecommendationEngine.isTrackExcluded(it, latest) }
+}
 
 internal fun fmExclusions(pool: List<TrackItem>, queue: List<TrackItem>, index: Int): Set<String> {
     val position = index.coerceIn(0, queue.size)
@@ -92,12 +157,9 @@ class MusicInsights(
     private val db = app.repository.db
     private val writes = Dispatchers.IO.limitedParallelism(1)
     private val feedback = PrivateFmEngine()
-    private val _canUndo = MutableStateFlow(false)
-    val canUndo = _canUndo.asStateFlow()
-    /** Whose song was just disliked, as long as that can be undone: offered as 少推这位歌手. */
-    var dislikedArtist: String = ""
-        private set
-    val feedbackMessage: String? get() = feedback.peekLastUndo()?.label?.takeIf { canUndo.value }
+    private val feedbackActions = FmFeedbackActions(feedback)
+
+    fun feedbackArtistAction(undoAction: (() -> Unit)?) = feedbackActions.artistAction(undoAction)
     private val _daily = MutableStateFlow<List<RecommendedTrack>>(emptyList())
     val daily = _daily.asStateFlow()
     private val _stats = MutableStateFlow<Map<String, TrackPlayStats>>(emptyMap())
@@ -144,11 +206,12 @@ class MusicInsights(
                     .distinctUntilChanged().collect { updateDaily() }
             }
             // Do not collect every 60 ms position update as a request to score the entire library.
-            vm.playbackState.map { Triple(it.playSource, it.currentIndex, it.queue) }
-                .distinctUntilChanged().collectLatest { (source, index, queue) ->
-                    if (source != ListeningPlaySources.FM || !vm.ui.value.isPrivateFm ||
-                        index !in queue.indices || queue.lastIndex - index > 2) return@collectLatest
-                    val next = pickFm(queue, index)
+            vm.playbackState.map { it.fmRefill() }
+                .distinctUntilChanged().collectLatest { request ->
+                    val (queue, index) = request ?: return@collectLatest
+                    val initial = vm.playbackState.value
+                    if (initial.queue !== queue || initial.fmRefill() != request) return@collectLatest
+                    val next = pickFm(queue, index, initial, app.playback.controlRevision) ?: return@collectLatest
                     if (next.isEmpty()) return@collectLatest
                     if (index >= 20 || next.any { track -> queue.any { it.identityKey == track.identityKey } }) {
                         app.playback.clearPlayedTracks(undoable = false) {}
@@ -193,10 +256,14 @@ class MusicInsights(
 
     fun refreshDaily() = updateDaily(nextBatch = true)
 
-    private suspend fun pickFm(queue: List<TrackItem>, index: Int): List<TrackItem> {
+    private suspend fun pickFm(queue: List<TrackItem>, index: Int, initial: PlaybackUiState, revision: Long) = awaitFmBatch(
+        initial, revision, { vm.playbackState.value }, { app.playback.controlRevision }, { prefs.value },
+    ) {
+        // A launcher shortcut can run before the saved preferences are read.
+        loaded.await()
         val ui = vm.ui.value
         val config = prefs.value
-        return withContext(Dispatchers.Default) {
+        withContext(Dispatchers.Default) {
             val pool = ui.pool().filterNot { RecommendationEngine.isTrackExcluded(it, config) }
             // Score against the full library so a heart on the current track can influence the next batch.
             PrivateFmEngine(config).ensureQueue(
@@ -208,22 +275,21 @@ class MusicInsights(
 
     fun playFm(onStarted: () -> Unit) {
         val state = vm.playbackState.value
-        if (vm.ui.value.isPrivateFm && state.playSource == ListeningPlaySources.FM && state.currentTrack != null) {
+        if (state.playSource == ListeningPlaySources.FM && state.currentTrack != null) {
             app.playback.resumePlayback()
             onStarted()
             return
         }
         fmJob?.cancel()
+        app.playback.notePlaybackControl()
+        val revision = app.playback.controlRevision
         fmJob = scope.launch {
-            // From the launcher shortcut this runs before the saved preferences are read.
-            loaded.await()
-            val tracks = pickFm(emptyList(), 0)
+            val tracks = pickFm(emptyList(), 0, state, revision) ?: return@launch
             if (tracks.isEmpty()) {
                 vm.showMessage("没有可推荐的歌曲，请添加音乐或调整推荐偏好")
                 return@launch
             }
-            app.playback.setPlaySource(ListeningPlaySources.FM)
-            app.playback.playQueue(tracks, 0)
+            app.playback.playQueue(tracks, 0, source = ListeningPlaySources.FM)
             onStarted()
         }
     }
@@ -231,34 +297,29 @@ class MusicInsights(
     fun dislike(track: TrackItem) {
         if (!ready || track.identityKey in prefs.value.dislikedTrackKeys) return
         val (updated, undo) = feedback.dislikeTrack(track)
-        dislikedArtist = track.artist.takeUnless { RecommendationEngine.isArtistReduced(it, updated.reducedArtists) }.orEmpty()
-        applyFeedback(updated, undo.label)
+        val artist = track.artist.takeUnless { RecommendationEngine.isArtistReduced(it, updated.reducedArtists) }.orEmpty()
+        applyFeedback(updated, undo, artist)
     }
 
     fun reduceArtist(artist: String) {
         if (!ready || artist.isBlank() || RecommendationEngine.isArtistReduced(artist, prefs.value.reducedArtists)) return
         val (updated, undo) = feedback.reduceArtist(artist)
-        dislikedArtist = ""
-        applyFeedback(updated, undo.label)
+        applyFeedback(updated, undo)
     }
 
-    private fun applyFeedback(updated: RecommendationPreferences, label: String) {
+    private fun applyFeedback(updated: RecommendationPreferences, token: FmFeedbackUndo, artist: String = "") {
         save(updated)
-        _canUndo.value = true
         updateDaily()
         val state = vm.playbackState.value
-        if (vm.ui.value.isPrivateFm && state.playSource == ListeningPlaySources.FM) {
+        if (state.playSource == ListeningPlaySources.FM) {
             val blocked = state.queue.filter { RecommendationEngine.isTrackExcluded(it, updated) }
                 .mapTo(hashSetOf()) { it.identityKey }
             if (blocked.isNotEmpty()) app.playback.removeQueueItems(blocked)
         }
-        vm.showMessage(label)
+        vm.showAction(token.label, "撤销", feedbackActions.bind(token, artist, ::undoFeedback, ::reduceArtist))
     }
 
-    fun undoFeedback() {
-        if (!canUndo.value) return
-        val restored = feedback.undoLastFeedback() ?: return
-        _canUndo.value = false
+    private fun undoFeedback(restored: RecommendationPreferences) {
         save(restored)
         updateDaily()
         vm.showMessage("已撤销本次推荐反馈")
@@ -266,7 +327,7 @@ class MusicInsights(
 
     fun changePrefs(updated: RecommendationPreferences) {
         if (!ready) return
-        _canUndo.value = false
+        feedbackActions.clear()
         val rerank = prefs.value.personalizedEnabled != updated.personalizedEnabled
         save(updated)
         if (rerank) refreshDaily() else updateDaily()

@@ -829,10 +829,11 @@ object LibraryManager {
     fun isLosslessTrack(track: TrackItem): Boolean = track.isLossless
 
     fun matchesFormatFilter(track: TrackItem, formatFilter: String): Boolean {
-        val target = formatFilter.trim().uppercase(Locale.ROOT)
-        if (target.isEmpty()) return true
-        return track.format.trim().uppercase(Locale.ROOT) == target
+        return matchesNormalizedFormat(track, formatFilter.trim().uppercase(Locale.ROOT))
     }
+
+    private fun matchesNormalizedFormat(track: TrackItem, target: String) =
+        target.isEmpty() || track.format.trim().uppercase(Locale.ROOT) == target
 
     /**
      * Pure sorting & filtering function supporting 8 sort fields, ascending/descending,
@@ -847,13 +848,17 @@ object LibraryManager {
         playCounts: Map<String, Int> = emptyMap(),
         trackYears: Map<String, Int> = emptyMap(),
     ): List<TrackItem> {
-        val filtered = tracks.filter { track ->
+        // Sort only our own buffer. The source may be a shared immutable library snapshot.
+        val format = prefs.formatFilter.trim().uppercase(Locale.ROOT)
+        val filtered = if (format.isEmpty() && prefs.qualityFilter == LibraryQualityFilter.ALL) {
+            ArrayList(tracks)
+        } else tracks.filterTo(ArrayList()) { track ->
             val qualityOk = when (prefs.qualityFilter) {
                 LibraryQualityFilter.ALL -> true
                 LibraryQualityFilter.LOSSLESS -> isLosslessTrack(track)
                 LibraryQualityFilter.HI_RES -> isHiResTrack(track)
             }
-            qualityOk && matchesFormatFilter(track, prefs.formatFilter)
+            qualityOk && matchesNormalizedFormat(track, format)
         }
 
         val names = nameOrder()
@@ -913,7 +918,8 @@ object LibraryManager {
             }
         }
 
-        return filtered.sortedWith(comparator)
+        filtered.sortWith(comparator)
+        return filtered
     }
 
     // -------------------------------------------------------------------------

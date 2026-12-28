@@ -558,7 +558,7 @@ private fun RecommendedTrackRow(
     onReduceArtist: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    // Design 11: each row keeps only ♥ and ⋯; the reason sits in the second line. Feedback and
+    // Design 11: each row keeps only ♥ and ⋯; TrackRow places the short reason by the title. Feedback and
     // 加入歌单 moved into the ⋯ menu, which also leads to the full song action sheet.
     var showMenu by remember { mutableStateOf(false) }
     Box(modifier.fillMaxWidth()) {

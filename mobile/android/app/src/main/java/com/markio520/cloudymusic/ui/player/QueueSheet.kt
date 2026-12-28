@@ -9,9 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +59,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
@@ -85,6 +85,8 @@ import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.ReorderHandle
+import com.markio520.cloudymusic.ui.components.LocalReduceMotion
+import com.markio520.cloudymusic.ui.components.Motion
 import com.markio520.cloudymusic.ui.components.rememberReorderState
 import com.markio520.cloudymusic.ui.components.reorderRow
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
@@ -151,10 +153,11 @@ private fun PlayModeChip(mode: PlayMode, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .padding(start = 8.dp)
-            .heightIn(min = 32.dp)
+            .clickable(onClickLabel = "切换播放模式", onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(vertical = 6.dp)
             .clip(CircleShape)
             .background(c.hoverVeil)
-            .clickable(onClickLabel = "切换播放模式", onClick = onClick)
             .padding(horizontal = 10.dp)
             .semantics(mergeDescendants = true) { contentDescription = "播放模式：${mode.label}" },
         verticalAlignment = Alignment.CenterVertically,
@@ -203,6 +206,7 @@ fun EnhancedQueueSheet(
         val keys = queueRowKeys(playback.queue)
         playback.queue.mapIndexed { i, item -> QueueRow(keys[i], i, item) }
     }
+    val revision = remember(allRows) { Any() }
     val q = query.trim()
     val rows = remember(allRows, q) {
         if (q.isEmpty()) allRows else allRows.filter {
@@ -236,14 +240,15 @@ fun EnhancedQueueSheet(
         },
     ) {
         // With large type the buttons take their own line, so the title is not squeezed.
-        val separateActions = LocalDensity.current.fontScale > 1.15f || LocalConfiguration.current.screenWidthDp < 440
+        val separateActions = LocalConfiguration.current.screenWidthDp < 440 * LocalDensity.current.fontScale.coerceAtLeast(1f)
         val headerButtons: @Composable () -> Unit = {
             if (mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
                 PlayModeChip(playback.playMode, onCyclePlayMode)
                 Text(
                     "停止并清空",
-                    modifier = Modifier.padding(start = 8.dp).heightIn(min = 32.dp).clip(CircleShape).background(c.hoverVeil)
-                        .clickable { confirmClearAction = "all" }.padding(horizontal = 10.dp).wrapContentHeight(),
+                    modifier = Modifier.padding(start = 8.dp).clickable { confirmClearAction = "all" }
+                        .heightIn(min = 48.dp).padding(vertical = 6.dp)
+                        .clip(CircleShape).background(c.hoverVeil).padding(horizontal = 10.dp).wrapContentHeight(),
                     fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, maxLines = 1,
                 )
             }
@@ -295,13 +300,18 @@ fun EnhancedQueueSheet(
                 Icon(CloudyIcons.Search, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) Text("搜索队列", fontSize = 12.5.sp, color = c.inkMuted)
+                    if (query.isEmpty()) Text("搜索队列", fontSize = 12.5.sp, color = c.inkSecondary)
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.inkPrimary),
                         cursorBrush = SolidColor(c.accent),
+                        decorationBox = { editor ->
+                            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                                editor()
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth().focusRequester(searchField)
                             .semantics { contentDescription = "按歌名或歌手搜索队列" },
                     )
@@ -313,7 +323,7 @@ fun EnhancedQueueSheet(
                     },
                     modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(CloudyIcons.Close, contentDescription = "关闭搜索", tint = c.inkMuted, modifier = Modifier.size(15.dp))
+                    Icon(CloudyIcons.Close, contentDescription = "关闭搜索", tint = c.inkSecondary, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -353,7 +363,7 @@ fun EnhancedQueueSheet(
                 Text(
                     text = if (playback.queue.isEmpty()) "播放队列为空" else "未找到匹配曲目",
                     fontSize = 13.5.sp,
-                    color = c.inkMuted,
+                    color = c.inkSecondary,
                 )
                 if (playback.queue.isEmpty() && playback.queueUndo != null) {
                     TextButton(onClick = onUndo) { Text("撤销清空", color = c.accent) }
@@ -370,6 +380,7 @@ fun EnhancedQueueSheet(
                     val checked = key in selectedKeys
                     SwipeToRemoveRow(
                         enabled = mode == QueueMode.LIST,
+                        revision = revision,
                         onRemove = { onRemoveIndex(realIdx) },
                         modifier = reorderRow(reorder, key, enabled = mode == QueueMode.REORDER),
                     ) {
@@ -421,6 +432,7 @@ fun EnhancedQueueSheet(
                             if (mode == QueueMode.REORDER) {
                                 ReorderHandle(reorder, key)
                             } else if (active) {
+                                Spacer(Modifier.width(8.dp))
                                 AnimatedEqBars(isPlaying = playback.isPlaying, color = c.accent)
                             }
                         }
@@ -520,15 +532,32 @@ fun EnhancedQueueSheet(
 
 /** Swipe left to remove; the red strip with the bin grows from the right edge as the row moves. */
 @Composable
-private fun SwipeToRemoveRow(enabled: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+private fun SwipeToRemoveRow(
+    enabled: Boolean,
+    revision: Any,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     val c = CloudyTheme.colors
     val density = LocalDensity.current
     val fling = with(density) { 800.dp.toPx() }
     val remove by rememberUpdatedState(onRemove)
-    var offset by remember { mutableFloatStateOf(0f) }
+    val reduce = LocalReduceMotion.current
+    var offset by remember(enabled, revision) { mutableFloatStateOf(0f) }
     var width by remember { mutableIntStateOf(0) }
-    var removing by remember { mutableStateOf(false) }
-    val drag = rememberDraggableState { delta -> offset = (offset + delta).coerceIn(-width.toFloat(), 0f) }
+    var removing by remember(enabled, revision) { mutableStateOf(false) }
+    var dragging by remember(enabled, revision) { mutableStateOf(false) }
+    // A cancelled gesture must never be interpreted as a zero-velocity release past 40%.
+    // Discard the pending removal too if the queue changes while the row is sliding out.
+    if (removing || (!dragging && offset != 0f)) LaunchedEffect(revision, removing, reduce) {
+        if (!reduce) animate(offset, if (removing) -width.toFloat() else 0f, animationSpec = Motion.tween(Motion.QUICK)) { v, _ ->
+            offset = v
+        }
+        if (removing) remove()
+        offset = 0f
+        removing = false
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -536,27 +565,33 @@ private fun SwipeToRemoveRow(enabled: Boolean, onRemove: () -> Unit, modifier: M
             .onSizeChanged { width = it.width }
             .semantics {
                 if (enabled && !removing) {
-                    customActions = listOf(CustomAccessibilityAction("从队列移除") { remove(); true })
+                    customActions = listOf(CustomAccessibilityAction("从队列移除") {
+                        if (removing || dragging) false else {
+                            removing = true
+                            true
+                        }
+                    })
                 }
             }
-            .draggable(
-                state = drag,
-                orientation = Orientation.Horizontal,
-                enabled = enabled && !removing,
-                onDragStopped = { velocity ->
-                    val gone = shouldRemoveOnSwipe(offset, width.toFloat(), velocity, fling)
-                    if (gone) removing = true
-                    try {
-                        animate(offset, if (gone) -width.toFloat() else 0f) { v, _ -> offset = v }
-                        if (gone) remove()
-                    } finally {
-                        if (gone) {
-                            offset = 0f
-                            removing = false
-                        }
-                    }
-                },
-            ),
+            .pointerInput(enabled, revision, removing) {
+                if (!enabled || removing) return@pointerInput
+                val tracker = VelocityTracker()
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragging = true
+                        tracker.resetTracking()
+                    },
+                    onDragCancel = { dragging = false },
+                    onDragEnd = {
+                        removing = shouldRemoveOnSwipe(offset, width.toFloat(), tracker.calculateVelocity().x, fling)
+                        dragging = false
+                    },
+                    onHorizontalDrag = { change, delta ->
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        offset = (offset + delta).coerceIn(-width.toFloat(), 0f)
+                    },
+                )
+            },
     ) {
         if (offset < 0f) {
             Box(

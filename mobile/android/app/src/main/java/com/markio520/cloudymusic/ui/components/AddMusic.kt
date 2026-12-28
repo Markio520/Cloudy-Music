@@ -33,7 +33,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyType
 
 /**
  * Empty library (mock 29): 72dp accent-soft circle with a note, 18sp title, one line of help and a
- * single 36dp「添加音乐…」capsule that opens [AddMusicSheet] (which also offers 连接私人云).
+ * single「添加音乐…」capsule that opens [AddMusicSheet] (which also offers 连接私人云).
  */
 @Suppress("UNUSED_PARAMETER")
 @Composable
@@ -58,13 +58,13 @@ fun EmptyMusicLibrary(onAddMusic: () -> Unit, onOpenPrivateCloud: () -> Unit) {
         Text("曲库还是空的", fontSize = CloudyType.DialogTitle, fontWeight = FontWeight.Bold, color = c.inkPrimary)
         Spacer(Modifier.height(6.dp))
         Text(
-            "添加手机里的音乐，或连接私人云",
+            "添加本地音乐，或连接私人云",
             fontSize = CloudyType.Value,
-            color = c.inkSecondary,
+            color = c.inkPrimary,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(20.dp))
-        CloudyPrimaryButton(label = "添加音乐…", icon = CloudyIcons.Add, onClick = onAddMusic)
+        CloudyPrimaryButton(label = "添加音乐…", icon = CloudyIcons.Add, onClick = onAddMusic, modifier = Modifier.heightIn(min = 48.dp))
     }
 }
 
@@ -105,7 +105,7 @@ fun AddMusicSheet(
 private fun AddMusicRow(title: String, detail: String, icon: ImageVector, onClick: () -> Unit) {
     val c = CloudyTheme.colors
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp),
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
