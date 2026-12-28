@@ -8,6 +8,8 @@ import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.database.sqlite.transaction
 import com.markio520.cloudymusic.core.CloudChange
 import com.markio520.cloudymusic.core.CloudSong
+import com.markio520.cloudymusic.model.RecentClearUndo
+import com.markio520.cloudymusic.model.restoreClearedRecentPlays
 import com.markio520.cloudymusic.data.MovedLibrary
 import com.markio520.cloudymusic.model.ImportTrackRecord
 import com.markio520.cloudymusic.model.InstalledSourcePack
@@ -642,23 +644,36 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         return withLinkedFiles(tracks).zip(times)
     }
 
-    fun deleteRecentPlay(identityKey: String) {
-        writableDatabase.delete("recent_plays", "identity_key = ?", arrayOf(identityKey))
+    fun deleteRecentPlays(keys: Collection<String>): Int = writableDatabase.transaction {
+        keys.distinct().sumOf { key -> delete("recent_plays", "identity_key = ?", arrayOf(key)) }
     }
 
-    fun clearRecentPlays() {
-        writableDatabase.delete("recent_plays", null, null)
+    fun recentPlayCount(): Int = android.database.DatabaseUtils.queryNumEntries(readableDatabase, "recent_plays").toInt()
+
+    // The screen only shows a page of playable tracks. Keep all identity and time pairs,
+    // including links to recordings temporarily missing from the library.
+    private fun SQLiteDatabase.recentTimes(): List<Pair<String, Long>> =
+        rawQuery("SELECT identity_key, played_at FROM recent_plays", null).use { rows ->
+            buildList { while (rows.moveToNext()) add(rows.getString(0) to rows.getLong(1)) }
+        }
+
+    fun clearRecentPlays(): RecentClearUndo<String> = writableDatabase.transaction {
+        val snapshot = RecentClearUndo(recentTimes())
+        check(delete("recent_plays", null, null) == snapshot.clearedItems.size)
+        snapshot
     }
 
-    fun restoreRecentPlays(items: List<Pair<TrackItem, Long>>) {
-        if (items.isEmpty()) return
+    fun restoreRecentPlays(undo: RecentClearUndo<String>) {
         writableDatabase.transaction {
-            for ((track, playedAt) in items) {
+            val current = recentTimes()
+            val existing = current.toMap()
+            for ((key, playedAt) in restoreClearedRecentPlays(current, undo) { it }) {
+                if (existing[key] == playedAt) continue
                 val cv = ContentValues().apply {
-                    put("identity_key", track.identityKey)
+                    put("identity_key", key)
                     put("played_at", playedAt)
                 }
-                insertWithOnConflict("recent_plays", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                check(insertWithOnConflict("recent_plays", null, cv, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
             }
         }
     }
@@ -666,6 +681,30 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     // Same rule as a file that disappears during a scan: only the track row goes. Favorites, playlist
     // positions and recent plays stay and show again once the recording is back. The user's lists are
     // unchanged, so there is nothing to sync.
+    /** Snapshot raw rows in the same write transaction. A linked file URI belongs to another row. */
+    internal fun takeLibraryTracks(identityKeys: Collection<String>): List<TrackItem> {
+        val keys = identityKeys.distinct()
+        if (keys.isEmpty()) return emptyList()
+        val removed = writableDatabase.transaction {
+            val rows = tracksByKey(keys, linked = false)
+            val before = keys.mapNotNull(rows::get)
+            if (before.isNotEmpty()) check(hideTracks(rows.keys) == before.size)
+            before
+        }
+        if (removed.isNotEmpty()) updateResumable()
+        return removed
+    }
+
+    internal fun restoreMissingTracks(tracks: List<TrackItem>) {
+        if (tracks.isEmpty()) return
+        writableDatabase.transaction {
+            // A scan or reimport after removal owns its newer metadata and file location.
+            val existing = tracksByKey(tracks.map { it.identityKey }, linked = false)
+            mergeTracks(tracks.filterNot { it.identityKey in existing })
+        }
+        updateResumable()
+    }
+
     fun removeTracks(identityKeys: Collection<String>): Int {
         if (identityKeys.isEmpty()) return 0
         var removed = 0

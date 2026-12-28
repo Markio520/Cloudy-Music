@@ -491,13 +491,18 @@ class CloudyRepository(private val context: Context) {
     suspend fun getFavoriteTracks(): List<TrackItem> = withContext(Dispatchers.IO) { db.getFavoriteTracks() }
     suspend fun getRecentTracks(): List<TrackItem> = withContext(Dispatchers.IO) { db.getRecentTracks() }
     suspend fun getRecentTracksWithTimestamps(): List<Pair<TrackItem, Long>> = withContext(Dispatchers.IO) { db.getRecentTracksWithTimestamps() }
-    suspend fun deleteRecentPlay(identityKey: String) = withContext(Dispatchers.IO) { db.deleteRecentPlay(identityKey) }
+    suspend fun deleteRecentPlays(keys: Collection<String>) = withContext(Dispatchers.IO) { db.deleteRecentPlays(keys) }
     suspend fun clearRecentPlays() = withContext(Dispatchers.IO) { db.clearRecentPlays() }
-    suspend fun restoreRecentPlays(items: List<Pair<TrackItem, Long>>) = withContext(Dispatchers.IO) { db.restoreRecentPlays(items) }
+    suspend fun restoreRecentPlays(undo: com.markio520.cloudymusic.model.RecentClearUndo<String>) =
+        withContext(Dispatchers.IO) { db.restoreRecentPlays(undo) }
     suspend fun removeTracksFromLibrary(identityKeys: Collection<String>): Int = withContext(Dispatchers.IO) { db.removeTracks(identityKeys) }
 
+    internal suspend fun takeFromLibrary(identityKeys: Collection<String>) = withContext(Dispatchers.IO) {
+        libraryLock.withLock { db.takeLibraryTracks(identityKeys) }
+    }
+
     suspend fun restoreToLibrary(tracks: List<TrackItem>) = withContext(Dispatchers.IO) {
-        libraryLock.withLock { db.upsertTracks(tracks) }
+        libraryLock.withLock { db.restoreMissingTracks(tracks) }
     }
     suspend fun updateTrackLyrics(identityKey: String, lyricsText: String) = withContext(Dispatchers.IO) { db.updateTrackLyrics(identityKey, lyricsText) }
 
@@ -588,15 +593,10 @@ class CloudyRepository(private val context: Context) {
         libraryLock.withLock {
             db.writableDatabase.transaction {
                 val current = db.getFavoriteKeys()
-                var changed = 0
-                for (track in tracks) {
-                    val already = track.identityKey in current
-                    if (already == liked) continue
-                    db.upsertTracks(listOf(track))
-                    setLiked(track, liked)
-                    changed++
-                }
-                changed
+                val changes = tracks.distinctBy { it.identityKey }.filter { (it.identityKey in current) != liked }
+                db.upsertTracks(changes)
+                for (track in changes) setLiked(track, liked)
+                changes.size
             }
         }
     }
@@ -703,14 +703,17 @@ class CloudyRepository(private val context: Context) {
 
     /** Call inside a transaction. Returns how many songs became visible in the playlist. */
     private fun insertSongs(playlistId: String, tracks: List<TrackItem>): Int {
-        if (!db.playlistExists(playlistId)) return 0
+        check(db.playlistExists(playlistId)) { "Playlist no longer exists" }
         val linked = db.playlistKeys(playlistId)
         val (known, fresh) = tracks.distinctBy { it.identityKey }.partition { it.identityKey in linked }
         // Linked but removed from the library: bring the recording back at its old position.
         val hidden = known.filter { db.getTrack(it.identityKey) == null }
         db.upsertTracks(fresh + hidden)
         val added = db.addTracksToPlaylist(playlistId, fresh.map { it.identityKey })
-        for (track in fresh) if (track.identityKey in added) queueSong("add", playlistId, track)
+        // All these identities were absent when this transaction began. A missing insert
+        // cannot be a duplicate and must not commit the other rows or their sync operations.
+        check(added.size == fresh.size) { "Incomplete playlist insertion" }
+        for (track in fresh) queueSong("add", playlistId, track)
         return added.size + hidden.size
     }
 
@@ -819,6 +822,12 @@ class CloudyRepository(private val context: Context) {
         val (library, matches) = matchLibrary(listOf(row.toEntry()))
         return matches.firstOrNull()?.tracks.orEmpty().mapNotNull(library::getOrNull)
     }
+
+    internal suspend fun createPopulatedPlaylist(name: String, tracks: List<TrackItem>): PlaylistItem =
+        withContext(Dispatchers.IO) {
+            val plan = ImportPlan(tracks.distinctBy { it.identityKey }, 0, 0)
+            commitPlaylistImport(name, plan)
+        }
 
     internal suspend fun commitPlaylistImport(
         name: String,

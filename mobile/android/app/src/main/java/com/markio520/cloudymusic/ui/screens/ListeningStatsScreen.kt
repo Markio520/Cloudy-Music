@@ -87,6 +87,7 @@ import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.QualityBadge
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
+import com.markio520.cloudymusic.ui.avatarInitial
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import java.time.LocalDate
 import java.time.ZoneId
@@ -712,7 +713,7 @@ private fun ArtistRankRow(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = entry.artist.take(1).uppercase(Locale.ROOT),
+                text = remember(entry.artist) { avatarInitial(entry.artist, uppercase = true) },
                 style = MaterialTheme.typography.titleMedium,
                 color = c.accent,
             )

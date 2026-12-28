@@ -211,7 +211,7 @@ fun BatchActionBar(
 }
 
 @Composable
-private fun BatchSelectionButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+internal fun BatchSelectionButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     val c = CloudyTheme.colors
     Box(
         modifier = Modifier

@@ -10,12 +10,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -55,6 +58,7 @@ import com.markio520.cloudymusic.model.RecentPlayGroup
 import com.markio520.cloudymusic.model.BatchSelectionState
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.model.groupRecentPlaysByDate
+import com.markio520.cloudymusic.ui.components.BatchSelectionButton
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyTextField
@@ -91,6 +95,7 @@ internal fun recentRows(items: List<Pair<TrackItem, Long>>, query: String): Rece
  * - 支持单条删除、清空全部（二次确认，筛选状态下明确标注清空范围与总数）、清空后撤销横幅
  * - 支持点击重播、添加到歌单、以及遵循可见范围规则的批量操作
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RecentPlaysScreen(
     recentItems: List<Pair<TrackItem, Long>>,
@@ -114,17 +119,20 @@ fun RecentPlaysScreen(
     onBatchAddToPlaylist: ((List<TrackItem>, () -> Unit) -> Unit)? = null,
     onBatchRemove: ((List<TrackItem>) -> Unit)? = null,
     onOpenTrackActions: ((TrackItem) -> Unit)? = null,
+    totalRecordCount: Int = recentItems.size,
 ) {
     val c = CloudyTheme.colors
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var showClearConfirm by remember { mutableStateOf(false) }
-    var batchState by remember { mutableStateOf(BatchSelectionState()) }
+    var clearRequest by remember { mutableStateOf<Any?>(null) }
+    val selectionState = remember { mutableStateOf(BatchSelectionState()) }
+    var batchState by selectionState
     var pruneNotice by remember { mutableStateOf<String?>(null) }
 
     val rows = rememberRows(recentItems.size, SnapshotRef(recentItems), searchQuery.trim()) {
         recentRows(recentItems, searchQuery)
     }
     val visibleTracks = rows?.tracks.orEmpty()
+    val orderedSelected = remember(batchState, rows) { batchState.orderedSelected(visibleTracks) }
     val normalState = rememberLazyListState()
     val listState = if (searchQuery.isBlank()) normalState else rememberLazyListState()
 
@@ -160,11 +168,12 @@ fun RecentPlaysScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CircularIconButton(
                     icon = if (batchState.active) CloudyIcons.Close else CloudyIcons.Back,
+                    size = 48.dp,
                     contentDescription = if (batchState.active) "退出批量选择" else "返回",
                     onClick = {
                         if (batchState.active) {
@@ -175,59 +184,57 @@ fun RecentPlaysScreen(
                         }
                     },
                 )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (batchState.active) "已选 ${batchState.count} 首" else "最近播放",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = c.inkPrimary,
-                    )
-                    Text(
-                        text = if (searchQuery.isNotBlank()) {
-                            "${visibleTracks.size} / ${recentItems.size}"
-                        } else {
-                            "${recentItems.size} 首"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkSecondary,
-                    )
-                }
-
-                if (recentItems.isNotEmpty() && !batchState.active) {
-                    CircularIconButton(
-                        icon = Icons.Rounded.Checklist,
-                        contentDescription = "批量管理",
-                        onClick = { batchState = batchState.enter() },
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    CircularIconButton(
-                        icon = CloudyIcons.Trash,
-                        contentDescription = "清空全部",
-                        tint = c.danger,
-                        onClick = { showClearConfirm = true },
-                    )
-                } else if (batchState.active && rows != null) {
-                    val allSelected = batchState.isAllVisibleSelected(visibleTracks)
-                    Text(
-                        text = if (allSelected) "取消全选" else "全选当前(${visibleTracks.size})",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = c.accent,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { batchState = batchState.toggleSelectAll(visibleTracks) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                    if (batchState.count in 1 until visibleTracks.size) Text(
-                        text = "反选",
-                        fontSize = CloudyType.Secondary,
-                        fontWeight = FontWeight.SemiBold,
-                        color = c.accent,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { batchState = batchState.invert(visibleTracks) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
+                Spacer(Modifier.width(6.dp))
+                // Keep the count whole. If the actions cannot fit, move the group to a second row.
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        val picked = if (rows == null) batchState.count else orderedSelected.size
+                        Text(
+                            text = if (batchState.active) "已选 $picked 首" else "最近播放",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = c.inkPrimary,
+                        )
+                        Text(
+                            text = if (searchQuery.isNotBlank() || totalRecordCount != recentItems.size) {
+                                "${visibleTracks.size} / $totalRecordCount"
+                            } else {
+                                "${recentItems.size} 首"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.inkSecondary,
+                        )
+                    }
+                    if (totalRecordCount > 0 && !batchState.active) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (recentItems.isNotEmpty()) CircularIconButton(
+                                icon = Icons.Rounded.Checklist,
+                                size = 48.dp,
+                                contentDescription = "批量管理",
+                                onClick = { batchState = batchState.enter() },
+                            )
+                            CircularIconButton(
+                                icon = CloudyIcons.Trash,
+                                size = 48.dp,
+                                contentDescription = "清空全部",
+                                tint = c.dangerInk,
+                                onClick = { clearRequest = Any() },
+                            )
+                        }
+                    } else if (batchState.active && rows != null) {
+                        val allSelected = visibleTracks.isNotEmpty() && orderedSelected.size == visibleTracks.size
+                        Row {
+                            BatchSelectionButton(
+                                if (allSelected) "取消全选" else "全选当前(${visibleTracks.size})",
+                                enabled = visibleTracks.isNotEmpty(),
+                            ) { batchState = batchState.toggleSelectAll(visibleTracks) }
+                            if (orderedSelected.size in 1 until visibleTracks.size) {
+                                BatchSelectionButton("反选", true) { batchState = batchState.invert(visibleTracks) }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -275,14 +282,9 @@ fun RecentPlaysScreen(
                         color = c.accent,
                         modifier = Modifier.weight(1f),
                     )
-                    Icon(
-                        imageVector = CloudyIcons.Close,
-                        contentDescription = "关闭提示",
-                        tint = c.accent,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clickable { pruneNotice = null },
-                    )
+                    IconButton(onClick = { pruneNotice = null }, modifier = Modifier.size(48.dp)) {
+                        Icon(CloudyIcons.Close, contentDescription = "关闭提示", tint = c.accentInk, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
 
@@ -310,23 +312,14 @@ fun RecentPlaysScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "已清空 $undoClearedCount 条记录",
+                        text = "已清空 $undoClearedCount 条",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.inkPrimary,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        text = "撤销",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.accent,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onUndoClear?.invoke() }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                    BatchSelectionButton("撤销", onUndoClear != null) { onUndoClear?.invoke() }
                     if (onDismissUndo != null) {
-                        IconButton(onClick = onDismissUndo, modifier = Modifier.size(28.dp)) {
+                        IconButton(onClick = onDismissUndo, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = CloudyIcons.Close,
                                 contentDescription = "关闭",
@@ -353,7 +346,11 @@ fun RecentPlaysScreen(
                 ) {
                     EmptyStateView(
                         icon = Icons.Rounded.History,
-                        title = if (searchQuery.isNotBlank()) "未找到匹配的播放记录" else "还没有最近播放记录",
+                        title = when {
+                            searchQuery.isNotBlank() -> "未找到匹配的播放记录"
+                            totalRecordCount > 0 -> "曲目暂时不在曲库中"
+                            else -> "还没有最近播放记录"
+                        },
                         actionLabel = if (searchQuery.isNotBlank()) "清除搜索" else null,
                         onAction = if (searchQuery.isNotBlank()) ({ searchQuery = "" }) else null,
                     )
@@ -426,7 +423,7 @@ fun RecentPlaysScreen(
 
             // 批量操作底部栏
             if (batchState.active && rows != null) {
-                val orderedSelected = remember(batchState, rows) { batchState.orderedSelected(visibleTracks) }
+                val actions = BatchActions(selectionState, orderedSelected)
                 val hasSelected = orderedSelected.isNotEmpty()
                 Row(
                     modifier = Modifier
@@ -443,10 +440,7 @@ fun RecentPlaysScreen(
                             icon = Icons.AutoMirrored.Rounded.QueueMusic,
                             label = "下一首播",
                             enabled = hasSelected,
-                            onClick = {
-                                onBatchPlayNext(orderedSelected)
-                                batchState = batchState.exit()
-                            },
+                            onClick = { actions.submit(onBatchPlayNext) },
                         )
                     }
                     if (onBatchAddToPlaylist != null) {
@@ -454,9 +448,7 @@ fun RecentPlaysScreen(
                             icon = CloudyIcons.PlaylistAdd,
                             label = "加入歌单",
                             enabled = hasSelected,
-                            onClick = {
-                                onBatchAddToPlaylist(orderedSelected) { batchState = batchState.exit() }
-                            },
+                            onClick = { actions.choosePlaylist(onBatchAddToPlaylist) },
                         )
                     }
                     if (onBatchRemove != null) {
@@ -465,10 +457,7 @@ fun RecentPlaysScreen(
                             label = "删除记录",
                             enabled = hasSelected,
                             isDanger = true,
-                            onClick = {
-                                onBatchRemove(orderedSelected)
-                                batchState = batchState.exit()
-                            },
+                            onClick = { actions.submit(onBatchRemove) },
                         )
                     }
                 }
@@ -476,17 +465,19 @@ fun RecentPlaysScreen(
         }
     }
 
-    if (showClearConfirm) {
+    clearRequest?.let { request ->
         CloudyDialog(
             title = "清空最近播放",
-            subtitle = "全部 ${recentItems.size} 条，可以撤销。",
-            onDismissRequest = { showClearConfirm = false },
+            subtitle = "全部 $totalRecordCount 条，包含筛选外和暂未显示的记录。可以撤销。",
+            onDismissRequest = { if (clearRequest === request) clearRequest = null },
             confirmLabel = "确认清空全部",
             isDanger = true,
             onConfirm = {
-                showClearConfirm = false
-                batchState = batchState.exit()
-                onClearAll()
+                if (clearRequest === request) {
+                    clearRequest = null
+                    batchState = batchState.exit()
+                    onClearAll()
+                }
             },
         ) {}
     }
@@ -557,17 +548,18 @@ private fun BatchActionItem(
     val c = CloudyTheme.colors
     val tint = when {
         !enabled -> c.inkMuted
-        isDanger -> c.danger
+        isDanger -> c.dangerInk
         else -> c.inkPrimary
     }
     Column(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(CloudyCorners.Small))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
         Spacer(Modifier.height(2.dp))
         Text(text = label, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = tint)
     }

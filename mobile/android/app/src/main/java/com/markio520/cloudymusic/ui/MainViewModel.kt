@@ -239,7 +239,8 @@ data class MainUiState(
     val pendingReimportPlaylistId: String? = null,
     // Round 2 extended states (persisted in the library database / filesDir)
     val recentEntries: List<Pair<TrackItem, Long>> = emptyList(),
-    val recentClearUndo: com.markio520.cloudymusic.model.RecentClearUndo? = null,
+    val recentClearUndo: com.markio520.cloudymusic.model.RecentClearUndo<String>? = null,
+    val recentRecordCount: Int = 0,
     val playlistExtraMeta: Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta> = emptyMap(),
     val playlistImportRecords: Map<String, com.markio520.cloudymusic.model.PlaylistImportRecord> = emptyMap(),
     val playlistRemoveUndo: PlaylistRemoveUndo? = null,
@@ -455,6 +456,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     private var reorderJob: Job? = null
     private var importJob: Job? = null
     private val libraryReads = Mutex()
+    private val recentChanges = Mutex()
     @Volatile private var mediaStoreRead = false
     private val preferences = Dispatchers.IO.limitedParallelism(1)
     private val settingsLoaded: Job
@@ -902,9 +904,15 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         arrangePlaylists(playlists, _ui.value.playlistSort, _ui.value.playlistOrder)
 
     /** Adding a song that was taken out of the library brings it back there as well. */
-    private fun refreshAfterAdding(tracks: List<TrackItem>) {
-        val known = _ui.value.localTracks.mapTo(hashSetOf()) { it.identityKey }
-        if (tracks.any { it.sourceId == "local" && it.identityKey !in known }) refreshLibrary() else refreshPlaylists()
+    private suspend fun refreshAfterAdding(tracks: List<TrackItem>) {
+        val library = _ui.value.localTracks
+        val restored = withContext(Dispatchers.Default) {
+            val pending = tracks.mapNotNullTo(hashSetOf()) { if (it.sourceId == "local") it.identityKey else null }
+            if (pending.isEmpty()) return@withContext false
+            for (track in library) if (pending.remove(track.identityKey) && pending.isEmpty()) break
+            pending.isNotEmpty()
+        }
+        if (restored) refreshLibrary() else refreshPlaylists()
     }
 
     private suspend fun readMediaStoreExtra() = runCatching {
@@ -922,9 +930,10 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     private suspend fun readRecents() {
-        val entries = withContext(Dispatchers.IO) {
+        val (entries, count) = withContext(Dispatchers.IO) {
             val rows = repo.getRecentTracksWithTimestamps()
-            app.proAudio.applyTagOverrides(rows.map { it.first }).zip(rows.map { it.second })
+            val entries = app.proAudio.applyTagOverrides(rows.map { it.first }).zip(rows.map { it.second })
+            entries to repo.db.recentPlayCount()
         }
         val recent = entries.take(60).map { it.first }
         _ui.update {
@@ -932,6 +941,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             it.copy(
                 recentTracks = recent,
                 recentEntries = entries,
+                recentRecordCount = count,
                 activeCollection = if (col?.id == "virtual_recent") {
                     col.copy(tracks = recent, subtitle = "${recent.size} 首聆听足迹")
                 } else col,
@@ -1090,7 +1100,15 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     /** A second tap while a playlist is being created does nothing. */
     private fun createOnce(block: suspend () -> Unit) {
         if (createJob?.isActive == true) return
-        createJob = viewModelScope.launch { block() }
+        createJob = viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showMessage("未能新建歌单，请重试")
+            }
+        }
     }
 
     /**
@@ -1166,14 +1184,10 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     fun createPlaylistWithTracks(name: String, tracks: List<TrackItem>, onAdded: () -> Unit = {}) {
         if (name.isBlank() || tracks.isEmpty()) return
         createOnce {
-            try {
-                val plan = com.markio520.cloudymusic.model.ImportPlan(tracks.distinctBy { it.identityKey }, 0, 0)
-                val playlist = repo.commitPlaylistImport(name.trim(), plan)
-                refreshAfterAdding(tracks)
-                onAdded()
-                showMessage("已新建并加入「${playlist.name}」")
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { showMessage("未能新建歌单，请重试") }
+            val playlist = repo.createPopulatedPlaylist(name.trim(), tracks)
+            refreshAfterAdding(tracks)
+            onAdded()
+            showMessage("已新建并加入「${playlist.name}」")
         }
     }
 
@@ -1997,10 +2011,9 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             return
         }
         createOnce {
-            val pl = repo.createPlaylist(name.trim().ifBlank { "我的队列" })
-            val (added, _) = repo.addTracksToPlaylist(pl.id, queue)
+            val pl = repo.createPopulatedPlaylist(name.trim().ifBlank { "我的队列" }, queue)
             refreshAfterAdding(queue)
-            showMessage("已保存为歌单「${pl.name}」（共 $added 首）")
+            showMessage("已保存为歌单「${pl.name}」（共 ${pl.trackCount} 首）")
         }
     }
 
@@ -2148,17 +2161,36 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     fun removeTracksFromLibrary(keys: Collection<String>) {
         if (keys.isEmpty()) return
         viewModelScope.launch {
-            val removed = withContext(Dispatchers.IO) { repo.db.getTracks(keys.toList()) }
-            repo.removeTracksFromLibrary(keys)
-            playback.onTracksRemoved(keys.toSet())
-            refreshLibrary()
-            showUndoable("已移出曲库 ${removed.size} 首，文件还在") {
-                viewModelScope.launch {
-                    repo.restoreToLibrary(removed)
-                    refreshLibrary()
-                    showMessage("已放回曲库")
-                }
+            val removed = try {
+                repo.takeFromLibrary(keys)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showMessage("未能移出曲库，请稍后重试")
+                return@launch
             }
+            if (removed.isEmpty()) {
+                showMessage("所选歌曲已不在曲库中")
+                return@launch
+            }
+            playback.onTracksRemoved(removed.mapTo(hashSetOf()) { it.identityKey })
+            refreshLibrary()
+            showUndoable("已移出曲库 ${removed.size} 首，文件还在") { restoreLibraryTracks(removed) }
+        }
+    }
+
+    private fun restoreLibraryTracks(removed: List<TrackItem>) {
+        viewModelScope.launch {
+            try {
+                repo.restoreToLibrary(removed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showAction("未能放回曲库，请检查存储空间", "重试") { restoreLibraryTracks(removed) }
+                return@launch
+            }
+            refreshLibrary()
+            showMessage("已放回曲库")
         }
     }
 
@@ -2167,7 +2199,14 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     fun batchToggleFavorite(tracks: List<TrackItem>, liked: Boolean) {
         if (tracks.isEmpty()) return
         viewModelScope.launch {
-            val changed = repo.setFavoriteBatch(tracks, liked)
+            val changed = try {
+                repo.setFavoriteBatch(tracks, liked)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showMessage("未能更新喜欢的歌曲，请重试")
+                return@launch
+            }
             refreshFavorites()
             showMessage(if (liked) "已喜欢 $changed 首" else "已取消喜欢 $changed 首")
         }
@@ -2183,7 +2222,15 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     fun batchAddToPlaylist(playlistId: String, tracks: List<TrackItem>, onAdded: () -> Unit = {}) {
         if (tracks.isEmpty()) return
         viewModelScope.launch {
-            val (added, existing) = repo.addTracksToPlaylist(playlistId, tracks)
+            val (added, existing) = try {
+                repo.addTracksToPlaylist(playlistId, tracks)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                refreshPlaylists()
+                showMessage("未能添加歌曲，请检查目标歌单和存储空间后重试")
+                return@launch
+            }
             onAdded()
             refreshAfterAdding(tracks)
             val msg = if (existing > 0) "已添加 $added 首，跳过已存在 $existing 首" else "已添加 $added 首到歌单"
@@ -2369,24 +2416,30 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         }
     }
 
-    fun deleteRecentPlay(identityKey: String) {
+    private fun changeRecents(failure: String, change: suspend () -> String?) {
         viewModelScope.launch {
-            repo.deleteRecentPlay(identityKey)
-            refreshRecents()
-            refreshExtendedMetadata()
-            showMessage("已移除该播放记录")
+            recentChanges.withLock {
+                val result = try {
+                    change() ?: return@withLock
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    showMessage(failure)
+                    return@withLock
+                }
+                refreshRecents()
+                showMessage(result)
+            }
         }
     }
 
+    fun deleteRecentPlay(identityKey: String) = batchDeleteRecentPlays(listOf(identityKey))
+
     fun batchDeleteRecentPlays(keys: Collection<String>) {
         if (keys.isEmpty()) return
-        viewModelScope.launch {
-            for (key in keys) {
-                repo.deleteRecentPlay(key)
-            }
-            refreshRecents()
-            refreshExtendedMetadata()
-            showMessage("已移除 ${keys.size} 条播放记录")
+        changeRecents("未能移除播放记录，请重试") {
+            val count = repo.deleteRecentPlays(keys)
+            if (count == 0) "播放记录已不在列表中" else "已移除 $count 条播放记录"
         }
     }
 
@@ -2396,39 +2449,25 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     fun clearAllRecentPlays() {
-        viewModelScope.launch {
-            val snapshot = repo.getRecentTracksWithTimestamps()
-            if (snapshot.isEmpty()) return@launch
-            repo.clearRecentPlays()
-            _ui.update {
-                it.copy(
-                    recentClearUndo = com.markio520.cloudymusic.model.RecentClearUndo(
-                        clearedItems = snapshot,
-                        clearedAt = System.currentTimeMillis(),
-                    ),
-                )
-            }
-            refreshRecents()
-            refreshExtendedMetadata()
-            showMessage("已清空 ${snapshot.size} 条最近播放记录")
+        changeRecents("未能清空最近播放，请重试") {
+            val undo = repo.clearRecentPlays()
+            if (undo.clearedItems.isEmpty()) return@changeRecents "最近播放已为空"
+            _ui.update { it.copy(recentClearUndo = undo) }
+            "已清空 ${undo.clearedItems.size} 条最近播放记录"
         }
     }
 
-    fun undoClearRecentPlays() {
-        val undo = _ui.value.recentClearUndo ?: return
-        _ui.update { it.copy(recentClearUndo = null) }
-        viewModelScope.launch {
-            val current = repo.getRecentTracksWithTimestamps()
-            val merged = com.markio520.cloudymusic.model.restoreClearedRecentPlays(current, undo)
-            repo.restoreRecentPlays(merged)
-            refreshRecents()
-            refreshExtendedMetadata()
-            showMessage("已恢复最近播放记录")
+    fun undoClearRecentPlays(undo: com.markio520.cloudymusic.model.RecentClearUndo<String>) {
+        changeRecents("未能恢复最近播放，请重试") {
+            if (_ui.value.recentClearUndo !== undo) return@changeRecents null
+            repo.restoreRecentPlays(undo)
+            dismissRecentClearUndo(undo)
+            "已恢复最近播放记录"
         }
     }
 
-    fun dismissRecentClearUndo() {
-        _ui.update { it.copy(recentClearUndo = null) }
+    fun dismissRecentClearUndo(undo: com.markio520.cloudymusic.model.RecentClearUndo<String>) {
+        _ui.update { if (it.recentClearUndo === undo) it.copy(recentClearUndo = null) else it }
     }
 
     // --- E01 Lyrics Management ---

@@ -110,3 +110,9 @@ internal inline fun <T> List<T>.uniqueRows(
 
 internal fun List<TrackItem>.previewCovers() =
     asSequence().map { it.coverUri }.filter { it.isNotBlank() }.distinct().take(4).toList()
+
+@Composable
+internal fun rememberAllFavorited(picked: List<TrackItem>, favorites: Set<String>): Boolean =
+    remember(SnapshotRef(picked), SnapshotRef(favorites)) {
+        picked.isNotEmpty() && picked.all { it.identityKey in favorites }
+    }

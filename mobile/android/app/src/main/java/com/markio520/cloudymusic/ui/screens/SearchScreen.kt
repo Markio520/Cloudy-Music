@@ -206,7 +206,8 @@ fun SearchScreen(
     val filtersActive = sortBy != SearchSortBy.RELEVANCE || qualityFilter != SearchQualityFilter.ALL || sourceFilter != SearchSourceFilter.ALL
 
     // Multi-select covers every song found, local and online, in the order shown.
-    var batch by remember(q, ui.searchScope) { mutableStateOf(BatchSelectionState()) }
+    val selectionState = remember(q, ui.searchScope) { mutableStateOf(BatchSelectionState()) }
+    var batch by selectionState
     val localTracks = local?.second.orEmpty()
     val pending = (searchingLocal && local == null) || remote == null
     val selection = when {
@@ -850,22 +851,19 @@ fun SearchScreen(
         }
         if (batch.active && selection != null) {
             val picked = remember(batch, SnapshotRef(selectable)) { batch.orderedSelected(selectable) }
-            fun done(action: (List<TrackItem>) -> Unit) {
-                action(picked)
-                batch = batch.exit()
-            }
+            val actions = BatchActions(selectionState, picked)
             BatchActionBar(
                 selectedCount = picked.size,
                 totalVisibleCount = selectable.size,
                 onToggleSelectAll = { batch = batch.toggleSelectAll(selectable) },
                 onInvert = { batch = batch.invert(selectable) },
-                onExit = { batch = batch.exit() },
-                onPlayNext = { done(onBatchPlayNext) },
-                onAppendToQueue = { done(onAppendToQueue) },
-                onAddToPlaylist = { onBatchAddToPlaylist(picked) { batch = batch.exit() } },
-                onFavorite = { done(onBatchFavorite) },
-                onDownload = { done(onBatchDownload) },
-                allFavorited = picked.isNotEmpty() && picked.all { it.identityKey in ui.favoriteKeys },
+                onExit = actions::exit,
+                onPlayNext = { actions.submit(onBatchPlayNext) },
+                onAppendToQueue = { actions.submit(onAppendToQueue) },
+                onAddToPlaylist = { actions.choosePlaylist(onBatchAddToPlaylist) },
+                onFavorite = { actions.submit(onBatchFavorite) },
+                onDownload = { actions.submit(onBatchDownload) },
+                allFavorited = rememberAllFavorited(picked, ui.favoriteKeys),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .sideInsets()

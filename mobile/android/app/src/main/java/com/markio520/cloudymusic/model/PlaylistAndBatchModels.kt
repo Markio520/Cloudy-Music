@@ -45,17 +45,27 @@ data class BatchSelectionState(
     }
 
     /** Selects everything between the row tapped last and [identityKey], both included. */
-    fun selectRange(visibleTracks: List<TrackItem>, identityKey: String): BatchSelectionState {
-        val to = visibleTracks.indexOfFirst { it.identityKey == identityKey }
+    fun selectRange(
+        visibleTracks: List<TrackItem>,
+        identityKey: String,
+        uniquePositions: Map<String, Int>? = null,
+    ): BatchSelectionState {
+        fun position(key: String): Int = if (uniquePositions == null) {
+            visibleTracks.indexOfFirst { it.identityKey == key }
+        } else uniquePositions[key] ?: -1
+        val to = position(identityKey)
         if (to < 0) return this
-        val from = visibleTracks.indexOfFirst { it.identityKey == anchor }.takeIf { it >= 0 } ?: to
+        val from = anchor?.let(::position)?.takeIf { it >= 0 } ?: to
         val range = visibleTracks.subList(minOf(from, to), maxOf(from, to) + 1)
         return copy(active = true, selectedKeys = selectedKeys + range.map { it.identityKey }, anchor = identityKey)
     }
 
     /** What was not selected is, and the other way round. */
-    fun invert(visibleTracks: List<TrackItem>): BatchSelectionState =
-        copy(active = true, selectedKeys = visibleTracks.map { it.identityKey }.filterTo(linkedSetOf()) { it !in selectedKeys })
+    fun invert(visibleTracks: List<TrackItem>): BatchSelectionState {
+        val inverted = linkedSetOf<String>()
+        for (track in visibleTracks) if (track.identityKey !in selectedKeys) inverted.add(track.identityKey)
+        return copy(active = true, selectedKeys = inverted)
+    }
 
     fun selectAll(visibleTracks: List<TrackItem>): BatchSelectionState {
         val visibleKeys = visibleTracks.mapTo(linkedSetOf()) { it.identityKey }
@@ -70,21 +80,36 @@ data class BatchSelectionState(
     fun toggleSelectAll(visibleTracks: List<TrackItem>): BatchSelectionState =
         if (isAllVisibleSelected(visibleTracks)) clearSelection() else selectAll(visibleTracks)
 
-    fun pruneToVisible(visibleTracks: List<TrackItem>): BatchPruneResult {
+    fun pruneToVisible(visibleTracks: List<TrackItem>, uniquePositions: Map<String, Int>? = null): BatchPruneResult {
         if (selectedKeys.isEmpty()) return BatchPruneResult(this, 0)
-        val visibleSet = visibleTracks.mapTo(hashSetOf()) { it.identityKey }
+        val visibleSet = uniquePositions?.keys ?: visibleTracks.mapTo(hashSetOf()) { it.identityKey }
+        if (selectedKeys.all { it in visibleSet }) return BatchPruneResult(this, 0)
         val retained = selectedKeys.filterTo(linkedSetOf()) { it in visibleSet }
-        val pruned = selectedKeys.size - retained.size
-        return if (pruned == 0) {
-            BatchPruneResult(this, 0)
-        } else {
-            BatchPruneResult(copy(selectedKeys = retained), pruned)
-        }
+        return BatchPruneResult(copy(selectedKeys = retained), selectedKeys.size - retained.size)
     }
 
-    fun orderedSelected(visibleTracks: List<TrackItem>): List<TrackItem> {
+    /** Only a unique, complete position map from the same visible snapshot can be reused. */
+    fun orderedSelected(visibleTracks: List<TrackItem>, uniquePositions: Map<String, Int>? = null): List<TrackItem> {
         if (selectedKeys.isEmpty()) return emptyList()
-        return visibleTracks.filter { it.identityKey in selectedKeys }
+        // A few taps in the library should not scan every song. Dense selections and lists
+        // with repeated tracks (playlist, recent plays) still use the stable linear path.
+        if (uniquePositions == null) return visibleTracks.filter { it.identityKey in selectedKeys }
+        if (selectedKeys.size == 1) {
+            val index = uniquePositions[selectedKeys.first()] ?: return emptyList()
+            return listOf(visibleTracks[index])
+        }
+        if (selectedKeys.size <= visibleTracks.size / 64) {
+            val indices = IntArray(selectedKeys.size)
+            var count = 0
+            for (key in selectedKeys) {
+                val index = uniquePositions[key] ?: continue
+                indices[count++] = index
+            }
+            indices.sort(0, count)
+            return List(count) { visibleTracks[indices[it]] }
+        }
+        val result = ArrayList<TrackItem>(minOf(selectedKeys.size, visibleTracks.size))
+        return visibleTracks.filterTo(result) { it.identityKey in selectedKeys }
     }
 }
 
@@ -529,8 +554,8 @@ fun groupRecentPlaysByDate(
     return grouped.map { (label, list) -> RecentPlayGroup(dateLabel = label, items = list) }
 }
 
-data class RecentClearUndo(
-    val clearedItems: List<Pair<TrackItem, Long>>,
+class RecentClearUndo<T>(
+    val clearedItems: List<Pair<T, Long>>,
     val clearedAt: Long = System.currentTimeMillis(),
 )
 
@@ -539,11 +564,17 @@ data class RecentClearUndo(
  */
 fun restoreClearedRecentPlays(
     currentItems: List<Pair<TrackItem, Long>>,
-    undo: RecentClearUndo,
-): List<Pair<TrackItem, Long>> {
-    val merged = linkedMapOf<String, Pair<TrackItem, Long>>()
+    undo: RecentClearUndo<TrackItem>,
+): List<Pair<TrackItem, Long>> = restoreClearedRecentPlays(currentItems, undo) { it.identityKey }
+
+internal fun <T> restoreClearedRecentPlays(
+    currentItems: List<Pair<T, Long>>,
+    undo: RecentClearUndo<T>,
+    keyOf: (T) -> String,
+): List<Pair<T, Long>> {
+    val merged = linkedMapOf<String, Pair<T, Long>>()
     for (entry in currentItems + undo.clearedItems) {
-        val key = entry.first.identityKey
+        val key = keyOf(entry.first)
         val existing = merged[key]
         if (existing == null || entry.second > existing.second) {
             merged[key] = entry

@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import com.markio520.cloudymusic.ui.theme.inkOnAccent
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.runtime.SideEffect
@@ -391,7 +392,7 @@ fun CloudyDialog(
 ) {
     val c = CloudyTheme.colors
     CloudySheet(onDismiss = onDismissRequest, canDismiss = canDismiss, onBack = onBack) {
-        Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 20.dp)) {
+        Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp)) {
             Text(
                 text = title,
                 fontSize = CloudyType.DialogTitle,
@@ -420,7 +421,8 @@ fun CloudyDialog(
                     },
                 content = content,
             )
-            Spacer(Modifier.height(22.dp))
+            // Borrow 6 dp on each side of the action row for independent 48 dp targets.
+            Spacer(Modifier.height(16.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -429,12 +431,14 @@ fun CloudyDialog(
                 if (dismissLabel != null) {
                     CloudySecondaryButton(
                         label = dismissLabel,
+                        modifier = Modifier.heightIn(min = 48.dp),
                         onClick = onSecondary,
                     )
                     Spacer(Modifier.width(10.dp))
                 }
                 CloudyPrimaryButton(
                     label = confirmLabel,
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = onConfirm,
                     enabled = confirmEnabled,
                     isDanger = isDanger,
@@ -532,12 +536,12 @@ fun CloudyPrimaryButton(
     val c = CloudyTheme.colors
     val bg = when {
         !enabled -> c.segTrack
-        isDanger -> c.danger
+        isDanger -> c.dangerInk
         else -> c.accent
     }
     val fg = when {
         !enabled -> c.inkMuted
-        isDanger -> Color.White
+        isDanger -> inkOnAccent(bg)
         else -> c.accentOnSolid
     }
     Row(

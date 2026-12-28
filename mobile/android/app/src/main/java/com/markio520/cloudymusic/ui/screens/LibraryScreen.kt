@@ -109,6 +109,7 @@ import com.markio520.cloudymusic.ui.components.TrackRow
 import com.markio520.cloudymusic.ui.components.TrackRowSkeleton
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
+import com.markio520.cloudymusic.ui.avatarInitial
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 
@@ -251,8 +252,9 @@ internal fun LibraryScreen(
     var currentFolderPath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var showSortFilterSheet by rememberSaveable { mutableStateOf(false) }
     var albumGrid by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
-    var batchState by remember(segTab) { mutableStateOf(com.markio520.cloudymusic.model.BatchSelectionState()) }
-    var pendingLibraryRemoval by remember { mutableStateOf<List<TrackItem>?>(null) }
+    val selectionState = remember(segTab) { mutableStateOf(com.markio520.cloudymusic.model.BatchSelectionState()) }
+    var batchState by selectionState
+    var pendingLibraryRemoval by remember(segTab) { mutableStateOf<BatchActions?>(null) }
 
     // Playlists have no sort/filter prefs of their own; keep the song prefs untouched for them.
     val categoryKey = if (segTab == "playlists") "songs" else segTab
@@ -289,9 +291,10 @@ internal fun LibraryScreen(
     val currentSubFolders = folder?.subFolders.orEmpty()
     val currentFolderTracks = folder?.tracks.orEmpty()
     val activeBatchTracks = if (segTab == "folders") currentFolderTracks else sortedTracks
+    val batchPositions = if (segTab == "songs") listing?.positions else null
     androidx.compose.runtime.LaunchedEffect(SnapshotRef(activeBatchTracks), batchState.active, listing != null) {
         if (batchState.active && (listing != null || ui.localTracks.isEmpty())) {
-            batchState = batchState.pruneToVisible(activeBatchTracks).state
+            batchState = batchState.pruneToVisible(activeBatchTracks, batchPositions).state
         }
     }
 
@@ -676,7 +679,9 @@ internal fun LibraryScreen(
                                             onPlayNext = { onPlayNext(track) },
                                             onAddToPlaylist = { onRequestAddToPlaylist(track) },
                                             onMoreClick = { onOpenTrackActions(track) },
-                                            onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(activeBatchTracks, track.identityKey) }) else null,
+                                            onLongClick = if (batchState.active) ({
+                                                batchState = batchState.selectRange(activeBatchTracks, track.identityKey, batchPositions)
+                                            }) else null,
                                             contentPadding = when {
                                                 batchState.active -> PaddingValues(start = 4.dp, end = 6.dp)
                                                 letters.isNotEmpty() -> PaddingValues(start = 20.dp, end = LetterBarWidth)
@@ -868,35 +873,26 @@ internal fun LibraryScreen(
         }
 
         if (batchState.active && listing != null) {
-            val selectedOrdered = remember(batchState, SnapshotRef(activeBatchTracks)) { batchState.orderedSelected(activeBatchTracks) }
+            val selectedOrdered = remember(batchState, SnapshotRef(activeBatchTracks)) {
+                batchState.orderedSelected(activeBatchTracks, batchPositions)
+            }
+            val actions = BatchActions(selectionState, selectedOrdered)
             com.markio520.cloudymusic.ui.components.BatchActionBar(
                 selectedCount = selectedOrdered.size,
                 totalVisibleCount = activeBatchTracks.size,
                 onToggleSelectAll = { batchState = batchState.toggleSelectAll(activeBatchTracks) },
                 onInvert = { batchState = batchState.invert(activeBatchTracks) },
-                onExit = { batchState = batchState.exit() },
-                onPlayNext = {
-                    onBatchPlayNext(selectedOrdered)
-                    batchState = batchState.exit()
-                },
-                onAppendToQueue = {
-                    onAppendToQueue(selectedOrdered)
-                    batchState = batchState.exit()
-                },
-                onAddToPlaylist = { onBatchAddToPlaylist(selectedOrdered) { batchState = batchState.exit() } },
-                onFavorite = {
-                    onBatchFavorite(selectedOrdered)
-                    batchState = batchState.exit()
-                },
-                onDownload = {
-                    onBatchDownload(selectedOrdered)
-                    batchState = batchState.exit()
-                },
+                onExit = actions::exit,
+                onPlayNext = { actions.submit(onBatchPlayNext) },
+                onAppendToQueue = { actions.submit(onAppendToQueue) },
+                onAddToPlaylist = { actions.choosePlaylist(onBatchAddToPlaylist) },
+                onFavorite = { actions.submit(onBatchFavorite) },
+                onDownload = { actions.submit(onBatchDownload) },
                 onRemove = {
-                    pendingLibraryRemoval = selectedOrdered
+                    if (actions.current) pendingLibraryRemoval = actions
                 },
                 removeLabel = "移出曲库",
-                allFavorited = selectedOrdered.isNotEmpty() && selectedOrdered.all { it.identityKey in ui.favoriteKeys },
+                allFavorited = rememberAllFavorited(selectedOrdered, ui.favoriteKeys),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .sideInsets()
@@ -914,15 +910,16 @@ internal fun LibraryScreen(
 
         pendingLibraryRemoval?.let { removing ->
             CloudyDialog(
-                title = "移出 ${removing.size} 首歌曲？",
+                title = "移出 ${removing.tracks.size} 首歌曲？",
                 subtitle = "只移出曲库，文件、收藏和歌单都保留。",
-                onDismissRequest = { pendingLibraryRemoval = null },
+                onDismissRequest = { if (pendingLibraryRemoval === removing) pendingLibraryRemoval = null },
                 confirmLabel = "移出曲库",
                 isDanger = true,
                 onConfirm = {
-                    pendingLibraryRemoval = null
-                    batchState = batchState.exit()
-                    onBatchRemoveFromLibrary(removing)
+                    if (pendingLibraryRemoval === removing) {
+                        pendingLibraryRemoval = null
+                        removing.submit(onBatchRemoveFromLibrary)
+                    }
                 },
             ) {}
         }
@@ -1189,7 +1186,7 @@ internal fun ArtistAvatar(name: String, coverUri: String, size: Dp) {
             Icon(Icons.Rounded.Person, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(size * 0.45f))
         } else {
             Text(
-                text = name.trim().take(1).uppercase(),
+                text = remember(name) { avatarInitial(name, uppercase = true) },
                 fontSize = CloudyType.Section,
                 fontWeight = FontWeight.SemiBold,
                 color = c.inkSecondary,

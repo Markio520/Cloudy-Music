@@ -73,6 +73,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -239,18 +240,20 @@ fun NowPlayingScreen(
     val animatedBase by animateColorAsState(ambient.deepBase, tween(blend), label = "glowBase")
     val smoothAmbient = AmbientPalette(animatedPrimary, animatedSecondary, animatedBase, ambient.accentLight, ambient.accentDark)
 
+    val lines = remember(playback.lyrics, lyricsPrefs.hideCredits) {
+        if (lyricsPrefs.hideCredits) com.markio520.cloudymusic.model.withoutCredits(playback.lyrics) else playback.lyrics
+    }
+    val plain = playback.lyricsPlain
     val offset = lyricsPrefs.offsetFor(track.identityKey)
-    val smoothLyricPos = key(track.identityKey) {
+    val smoothLyricPos = if (plain || lines.isEmpty()) {
+        remember { mutableLongStateOf(0L) }
+    } else key(track.identityKey) {
         rememberSmoothLyricPosition(
             { com.markio520.cloudymusic.model.effectiveLyricPositionMs(position(), offset) },
             playback.isPlaying && !quiet,
             playback.playbackSpeed,
         )
     }
-    val lines = remember(playback.lyrics, lyricsPrefs.hideCredits) {
-        if (lyricsPrefs.hideCredits) com.markio520.cloudymusic.model.withoutCredits(playback.lyrics) else playback.lyrics
-    }
-    val plain = playback.lyricsPlain
     val activeLyricIndex = remember(lines, smoothLyricPos, plain) {
         derivedStateOf { if (plain) -1 else lyricIndexAt(lines, smoothLyricPos.value) }
     }

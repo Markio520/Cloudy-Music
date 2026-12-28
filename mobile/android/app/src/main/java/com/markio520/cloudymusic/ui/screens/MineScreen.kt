@@ -61,6 +61,7 @@ import com.markio520.cloudymusic.ui.components.PlainIconButton
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
+import com.markio520.cloudymusic.ui.avatarInitial
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import java.time.ZoneId
@@ -468,7 +469,7 @@ fun UserAvatar(
             )
         } else {
             Text(
-                text = name.trim().take(1).ifBlank { "我" },
+                text = remember(name) { avatarInitial(name).ifBlank { "我" } },
                 fontSize = (size.value * 0.42f).sp,
                 fontWeight = FontWeight.Bold,
                 color = if (onScene) c.accentOnSolid else c.accent,

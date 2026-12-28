@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -18,8 +19,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
@@ -34,6 +36,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import com.markio520.cloudymusic.core.LyricLine
 import com.markio520.cloudymusic.core.LyricWord
+import com.markio520.cloudymusic.ui.displayCharacter
 import kotlinx.coroutines.flow.collectLatest
 
 /** One animated unit of a karaoke line: a CJK character, a Latin word, or a space. */
@@ -73,23 +76,19 @@ object KaraokeTiming {
                 latin.setLength(0)
             }
         }
-        var i = 0
-        while (i < text.length) {
-            val cp = text.codePointAt(i)
-            val str = String(Character.toChars(cp))
-            i += Character.charCount(cp)
+        val characters = displayCharacter.matcher(text)
+        while (characters.find()) {
+            val cp = text.codePointAt(characters.start())
             when {
                 Character.isWhitespace(cp) -> {
                     flushLatin()
                     if (out.lastOrNull() != " ") out += " "
                 }
-                isLatinWordChar(cp) || (latin.isNotEmpty() && (cp == '\''.code || cp == '’'.code)) -> latin.append(str)
-                isCombining(cp) && (latin.isNotEmpty() || out.isNotEmpty()) -> {
-                    if (latin.isNotEmpty()) latin.append(str) else out[out.lastIndex] = out.last() + str
-                }
+                isLatinWordChar(cp) || (latin.isNotEmpty() && (cp == '\''.code || cp == '’'.code)) ->
+                    latin.append(text, characters.start(), characters.end())
                 else -> {
                     flushLatin()
-                    out += str
+                    out += characters.group()
                 }
             }
         }
@@ -102,12 +101,6 @@ object KaraokeTiming {
     private fun isLatinWordChar(cp: Int): Boolean =
         (Character.isLetterOrDigit(cp) && Character.UnicodeScript.of(cp) == Character.UnicodeScript.LATIN) ||
             cp in '0'.code..'9'.code
-
-    private fun isCombining(cp: Int): Boolean {
-        val t = Character.getType(cp)
-        return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt() ||
-            t == Character.ENCLOSING_MARK.toInt()
-    }
 
     /** End of the line used for estimation when only line-level timing exists. */
     fun estimatedLineEndMs(line: LyricLine, nextStartMs: Long?, unitCount: Int): Long {
@@ -243,22 +236,29 @@ fun rememberSmoothLyricPosition(position: () -> Long, isPlaying: Boolean, speed:
     val state = remember { mutableLongStateOf(position()) }
     LaunchedEffect(isPlaying, speed) {
         snapshotFlow { now() }.collectLatest { positionMs ->
-            val current = state.longValue
-            // Small backward corrections are absorbed to keep the animation monotonic.
-            val base = if (isPlaying && current > positionMs && current - positionMs < 150L) current else positionMs
-            state.longValue = base
-            if (!isPlaying) return@collectLatest
-            var startNanos = -1L
-            while (true) {
-                withFrameNanos { frame ->
-                    if (startNanos < 0L) startNanos = frame
-                    val elapsed = ((frame - startNanos) / 1_000_000L * speed.coerceIn(0.25f, 4f)).toLong()
-                    state.longValue = base + elapsed.coerceAtMost(400L)
-                }
-            }
+            if (isPlaying) interpolateLyricPosition(state, positionMs, speed) else state.longValue = positionMs
         }
     }
     return state
+}
+
+internal suspend fun interpolateLyricPosition(state: MutableLongState, positionMs: Long, speed: Float) {
+    // Absorb small corrections without adding the old lead to the next 400 ms.
+    val delta = state.longValue - positionMs
+    val lead = if (delta in 1L..149L) delta else 0L
+    val base = positionMs + lead
+    state.longValue = base
+    val remaining = minOf(400L - lead, Long.MAX_VALUE - base)
+    if (remaining <= 0L) return
+    val rate = if (speed.isFinite()) speed.coerceIn(0.25f, 4f) else 1f
+    val startNanos = withFrameNanos { it }
+    var advanced = 0L
+    // Return to snapshotFlow when stalled. A fresh report starts a new interpolation.
+    while (advanced < remaining) {
+        val frame = withFrameNanos { it }
+        advanced = ((frame - startNanos) / 1_000_000L * rate).toLong().coerceAtMost(remaining)
+        state.longValue = base + advanced
+    }
 }
 
 /** How much of [word] is sung at [positionMs], 0..1. */
@@ -275,14 +275,20 @@ internal fun SweptLine(line: LyricLine, position: State<Long>, style: TextStyle,
         style = style,
         color = Color.White.copy(alpha = 0.34f),
         onTextLayout = { layout = it },
-        modifier = Modifier.drawWithContent {
-            drawContent()
-            val shown = layout ?: return@drawWithContent
-            line.words.forEachIndexed { i, word ->
-                val sung = wordProgress(word, position.value)
-                if (sung <= 0f || word.text.isEmpty()) return@forEachIndexed
-                clipPath(shown.getPathForRange(ends[i] - word.text.length, ends[i])) {
-                    drawText(shown, color = lerp(accent, lit, sung))
+        modifier = Modifier.drawWithCache {
+            val shown = layout
+            // Ranges are relative to the current layout. Keep word order for overlapping
+            // timings and use shaped paths, including for wrapped or bidirectional text.
+            val paths = arrayOfNulls<Path>(line.words.size)
+            onDrawWithContent {
+                drawContent()
+                if (shown == null) return@onDrawWithContent
+                val now = position.value
+                line.words.forEachIndexed { i, word ->
+                    val sung = wordProgress(word, now)
+                    if (sung <= 0f || word.text.isEmpty()) return@forEachIndexed
+                    val path = paths[i] ?: shown.getPathForRange(ends[i] - word.text.length, ends[i]).also { paths[i] = it }
+                    clipPath(path) { drawText(shown, color = lerp(accent, lit, sung)) }
                 }
             }
         },

@@ -207,7 +207,8 @@ fun PlaylistDetailScreen(
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
     var reorderMode by rememberSaveable { mutableStateOf(false) }
-    var batchState by remember(playlist?.id, collection?.id) { mutableStateOf(com.markio520.cloudymusic.model.BatchSelectionState()) }
+    val selectionState = remember(playlist?.id, collection?.id) { mutableStateOf(com.markio520.cloudymusic.model.BatchSelectionState()) }
+    var batchState by selectionState
     var transfer by remember(playlist?.id, SnapshotRef(tracks), filterQuery) { mutableStateOf<PlaylistTransfer?>(null) }
     var showDescDialog by rememberSaveable { mutableStateOf(false) }
     var descText by rememberSaveable(playlistMeta?.description) { mutableStateOf(playlistMeta?.description.orEmpty()) }
@@ -246,6 +247,7 @@ fun PlaylistDetailScreen(
     }
     val visibleTracks = rows?.tracks.orEmpty()
     val rowKeys = rows?.keys.orEmpty()
+    val selectedOrdered = remember(batchState, rows) { batchState.orderedSelected(visibleTracks) }
     androidx.compose.runtime.LaunchedEffect(rows, batchState.active) {
         if (batchState.active && rows != null) batchState = batchState.pruneToVisible(visibleTracks).state
     }
@@ -519,35 +521,26 @@ fun PlaylistDetailScreen(
         }
 
         if (batchState.active && rows != null) {
-            val selectedOrdered = remember(batchState, rows) { batchState.orderedSelected(visibleTracks) }
+            val actions = BatchActions(selectionState, selectedOrdered)
             com.markio520.cloudymusic.ui.components.BatchActionBar(
                 selectedCount = selectedOrdered.size,
                 totalVisibleCount = visibleTracks.size,
                 onToggleSelectAll = { batchState = batchState.toggleSelectAll(visibleTracks) },
                 onInvert = { batchState = batchState.invert(visibleTracks) },
-                onExit = { batchState = batchState.exit() },
-                onPlayNext = {
-                    onBatchPlayNext(selectedOrdered)
-                    batchState = batchState.exit()
-                },
-                onAppendToQueue = {
-                    onAppendAllToQueue?.invoke(selectedOrdered)
-                    batchState = batchState.exit()
-                },
-                onAddToPlaylist = { onBatchAddToPlaylist?.invoke(selectedOrdered) { batchState = batchState.exit() } },
+                onExit = actions::exit,
+                onPlayNext = { actions.submit(onBatchPlayNext) },
+                onAppendToQueue = { actions.submit(onAppendAllToQueue) },
+                onAddToPlaylist = { actions.choosePlaylist(onBatchAddToPlaylist) },
                 onMoveToPlaylist = if (playlist != null && onMoveToPlaylist != null) {
-                    { transfer = PlaylistTransfer(moving = true, songs = selectedOrdered) }
+                    { if (actions.current) transfer = PlaylistTransfer(moving = true, songs = selectedOrdered) }
                 } else null,
-                allFavorited = selectedOrdered.isNotEmpty() && selectedOrdered.all { it.identityKey in favoriteKeys },
-                onFavorite = {
-                    onBatchFavorite?.invoke(selectedOrdered)
-                    batchState = batchState.exit()
-                },
+                allFavorited = rememberAllFavorited(selectedOrdered, favoriteKeys),
+                onFavorite = { actions.submit(onBatchFavorite) },
                 onDownload = onBatchDownload?.let { cb ->
-                    { cb(selectedOrdered); batchState = batchState.exit() }
+                    { actions.submit(cb) }
                 },
                 onRemove = if (playlist != null && onBatchRemoveFromPlaylist != null) {
-                    { onBatchRemoveFromPlaylist(playlist.id, selectedOrdered); batchState = batchState.exit() }
+                    { actions.submit { onBatchRemoveFromPlaylist(playlist.id, it) } }
                 } else null,
                 removeLabel = "移出歌单",
                 modifier = Modifier
@@ -739,7 +732,7 @@ fun PlaylistDetailScreen(
                                     title,
                                     tracks,
                                     visibleTracks,
-                                    batchState.orderedSelected(visibleTracks),
+                                    selectedOrdered,
                                 )
                             },
                         )

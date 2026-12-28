@@ -254,7 +254,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
     val sheets = viewModel.sheets
     var trackToAddToPlaylist by sheets::trackToAdd
-    var batchTracksToAdd by sheets::tracksToAdd
     val requestBatchAdd: (List<TrackItem>, () -> Unit) -> Unit = sheets::addTracks
     var actionSheetTrack by sheets::actionTrack
     var detailSheetTrack by sheets::detailTrack
@@ -1091,8 +1090,9 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onClearAll = viewModel::clearAllRecentPlays,
                         undoBannerVisible = ui.recentClearUndo != null,
                         undoClearedCount = ui.recentClearUndo?.clearedItems?.size ?: 0,
-                        onUndoClear = viewModel::undoClearRecentPlays,
-                        onDismissUndo = viewModel::dismissRecentClearUndo,
+                        totalRecordCount = ui.recentRecordCount,
+                        onUndoClear = ui.recentClearUndo?.let { undo -> { viewModel.undoClearRecentPlays(undo) } },
+                        onDismissUndo = ui.recentClearUndo?.let { undo -> { viewModel.dismissRecentClearUndo(undo) } },
                         onBatchPlayNext = viewModel::batchPlayNext,
                         onBatchAddToPlaylist = requestBatchAdd,
                         onBatchRemove = { list -> viewModel.batchDeleteRecentPlays(list.map { it.identityKey }) },
@@ -1528,20 +1528,22 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             }
 
             // Batch Add-to-Playlist Picker Dialog
-            batchTracksToAdd?.let { list ->
-                var creating by remember(list) { mutableStateOf(false) }
-                var name by remember(list) { mutableStateOf("") }
+            sheets.tracksToAdd?.let { request ->
+                val list = request.tracks
+                var creating by remember(request) { mutableStateOf(false) }
+                var name by remember(request) { mutableStateOf("") }
                 CloudyDialog(
                     title = if (creating) "新建歌单并加入（${list.size} 首）" else "批量添加到歌单（${list.size} 首）",
-                    onDismissRequest = { batchTracksToAdd = null },
+                    onDismissRequest = { sheets.claimAddition(request) },
                     onSecondary = { creating = false },
                     onBack = { creating.also { creating = false } },
                     confirmLabel = if (creating) "新建并加入" else "关闭",
                     confirmEnabled = !creating || name.isNotBlank(),
                     dismissLabel = if (creating) "返回" else null,
                     onConfirm = {
-                        if (creating) viewModel.createPlaylistWithTracks(name, list, sheets.onTracksAdded)
-                        batchTracksToAdd = null
+                        if (sheets.claimAddition(request) && creating) {
+                            viewModel.createPlaylistWithTracks(name, list, request.onAdded)
+                        }
                     },
                 ) {
                     if (creating) {
@@ -1563,8 +1565,9 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(c.hoverVeil)
                                     .clickable {
-                                        viewModel.batchAddToPlaylist(pl.id, list, sheets.onTracksAdded)
-                                        batchTracksToAdd = null
+                                        if (sheets.claimAddition(request)) {
+                                            viewModel.batchAddToPlaylist(pl.id, list, request.onAdded)
+                                        }
                                     }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                             )

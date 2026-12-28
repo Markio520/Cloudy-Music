@@ -11,6 +11,7 @@ import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.restoreRemovedOrder
 import com.markio520.cloudymusic.ui.theme.buildCloudyColors
 import com.markio520.cloudymusic.ui.theme.contrastRatio
+import com.markio520.cloudymusic.ui.theme.inkOnAccent
 import java.io.IOException
 import kotlin.random.Random
 import org.junit.Assert.*
@@ -72,6 +73,17 @@ class PolishMainStateTest {
         assertEquals(0L, offline.lastSyncAt)
         assertEquals(MainTab.SEARCH, offline.selectedTab)
         assertEquals("原搜索", offline.searchQuery)
+    }
+
+    @Test fun solidDangerActionsKeepReadableText() {
+        var minimum = 21.0
+        for (dark in listOf(false, true)) for (material in SurfaceMaterial.entries) for (preset in AccentPreset.entries) {
+            val c = buildCloudyColors(dark, preset, material, Color.White, Color.Black, Color(0xFF999999))
+            val ratio = contrastRatio(c.dangerInk, inkOnAccent(c.dangerInk))
+            assertTrue("$preset $material $dark danger=$ratio", ratio >= 4.5)
+            minimum = minOf(minimum, ratio)
+        }
+        println("Minimum danger button contrast=$minimum")
     }
 
     @Test fun actionTextAndSecondaryInkRemainReadableOnAllMaterials() {
