@@ -152,6 +152,8 @@ type app struct {
 	lyricAt      int
 	lyricDots    lyricDots // the dots through a break in the lyrics (#428)
 	lyricTrack   int64
+	lyricMotion  motionStage // the lyrics in a style of lyrics/motion (lyric_motion.go)
+	motionPick   motionPick  // choosing it (lyric_motion_pick.go)
 	// lyricClock follows where the music is as the line sung is lit, and
 	// sweepLaid are the lines lit so laid out to be, the latest first:
 	// Now Playing's and the desktop lyrics' (lyric_sweep.go); deskClock
@@ -176,6 +178,7 @@ type app struct {
 	loginKnown      *bool         // whether the app starts at login, once asked
 	sideDragging    bool          // the sidebar's edge is being dragged
 	shownTracks     []model.Track // the songs the page lists now, for choosing among them
+	actingRow       int           // while a song's menu is made, its row in the playlist, from 1; 0 none
 	recent          recentState   // the songs played on this computer
 	privateCloud    privateCloudState
 	exportingServer bool

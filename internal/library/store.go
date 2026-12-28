@@ -892,20 +892,45 @@ func RestoreRemoved(tx *sql.Tx, id int64, track model.Track, original []model.Tr
 	if at < 0 {
 		return sql.ErrNoRows
 	}
+	put := restoreAt(current, original, at)
+	return ReorderPlaylist(tx, id, slices.Insert(current, put, track))
+}
+
+// restoreAt is where in current the row of original at at belongs: beside its
+// closest surviving neighbour.
+func restoreAt(current, original []model.Track, at int) int {
+	// A neighbour repeated in the list is found by which copy it is.
+	near := func(i int) int {
+		nth, last := 0, -1
+		for j := range i {
+			if original[j].SameRecording(&original[i]) {
+				nth++
+			}
+		}
+		for j := range current {
+			if current[j].SameRecording(&original[i]) {
+				if last = j; nth == 0 {
+					break
+				}
+				nth--
+			}
+		}
+		return last
+	}
 	put := min(at, len(current))
 	for d := 1; d < len(original); d++ {
 		if at-d >= 0 {
-			if i := index(current, original[at-d]); i >= 0 {
+			if i := near(at - d); i >= 0 {
 				put = i + 1
 				break
 			}
 		}
 		if at+d < len(original) {
-			if i := index(current, original[at+d]); i >= 0 {
+			if i := near(at + d); i >= 0 {
 				put = i
 				break
 			}
 		}
 	}
-	return ReorderPlaylist(tx, id, slices.Insert(current, put, track))
+	return put
 }

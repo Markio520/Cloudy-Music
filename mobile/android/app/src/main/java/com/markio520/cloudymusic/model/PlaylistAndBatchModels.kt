@@ -634,6 +634,8 @@ data class LyricsUserPrefs(
     /** Leaves out the lines naming who made the song, on the player page and the floating lyrics. */
     val hideCredits: Boolean = false,
     val color: LyricColor = LyricColor.WHITE,
+    /** Player page: the id of a [LyricMotionStyle], kept as it was read though this version may not know it. */
+    val motionStyle: String = "",
 ) {
     fun offsetFor(identityKey: String): Long = trackOffsetsMs[identityKey] ?: 0L
 
@@ -682,6 +684,7 @@ data class LyricsUserPrefs(
         put("blurOthers", blurOthers)
         put("hideCredits", hideCredits)
         put("color", color.name)
+        if (motionStyle.isNotEmpty()) put("motionStyle", motionStyle)
         put("trackOffsetsMs", JSONObject().apply {
             trackOffsetsMs.forEach { (k, v) -> if (k.isNotBlank() && v != 0L) put(k, v) }
         })
@@ -739,6 +742,7 @@ data class LyricsUserPrefs(
                     blurOthers = obj.optBoolean("blurOthers"),
                     hideCredits = obj.optBoolean("hideCredits"),
                     color = LyricColor.fromStorage(obj.optString("color", "")),
+                    motionStyle = obj.optString("motionStyle", ""),
                 )
             }.getOrDefault(LyricsUserPrefs())
         }

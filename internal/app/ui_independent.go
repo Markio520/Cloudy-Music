@@ -403,8 +403,100 @@ func (a *app) independentContent(c *ui.Context) {
 		if width < 400 {
 			header.Padding(0, 6, 4, 6).Gap(4)
 		}
+		short := a.shortHead(c)
+		if short {
+			a.shortPad(c, header)
+		}
+		words := width >= 400
+		if short {
+			words = width >= 620 // on one line
+		}
+		roomy := !short || words
+		buttons := func() {
+			if r.page == pageSearch {
+				// Playing comes first, as on every page.
+				a.listPlayButtons(c, shown, words)
+				if req != nil && req.cancel != nil {
+					if a.wordPill(c.Key("stop-search"), iconX, "停止", roomy).Clicked() {
+						a.stopCatalogSearch()
+					}
+				} else if a.wordPill(c.Key("rescan"), iconReload, "刷新", roomy).Clicked() {
+					a.refreshCatalog(r.query)
+				}
+				if a.catalog.filter != "local" && !a.listFiltered() && ((req != nil && req.failed) || a.sources.invalid || a.sources.packs.invalid || (len(tracks) == 0 && len(a.sources.config.Sources) > 0 && a.pl.CustomSources.Load() == nil)) {
+					if b := a.wordPill(c.Key("manage"), iconHeadset, "管理音源", roomy); b.Clicked() {
+						a.manageSources(b)
+					}
+				}
+				return
+			}
+
+			a.listPlayButtons(c, shown, words)
+			switch r.page {
+			case pageHome:
+				if a.wordPill(c.Key("rescan"), iconReload, "刷新", roomy).Clicked() {
+					a.refreshCatalog(r.query)
+				}
+			case pageDaily:
+				if len(tracks) > 0 && a.wordPill(c.Key("open-fm"), iconRadio, "私人 FM", roomy).Clicked() {
+					a.open(route{page: pageFM})
+				}
+			case pageRecent:
+				if len(tracks) == 0 {
+					if pillButton(c.Key("recent-home"), iconHome, "去音乐库", p.accent, p.onAccent).Clicked() {
+						a.open(route{page: pageHome})
+					}
+				} else {
+					label := fmt.Sprintf("清空全部记录（%d）", len(tracks))
+					snap := slices.Clone(tracks)
+					ask := func() { a.library.edit.clearRecent = snap }
+					if a.listFiltered() {
+						b := a.wordPill(c.Key("recent-more"), iconMore, "更多", roomy)
+						if b.Clicked() {
+							a.menuBelow(b, false, [][]menuAction{{{label: label, icon: iconTrash, danger: true, do: ask}}}, nil)
+						}
+					} else if a.wordPill(c.Key("clear-recent"), iconTrash, label, roomy).Clicked() {
+						ask()
+					}
+				}
+			case pagePlaylist:
+				if r.id == likedCollection {
+					if len(tracks) == 0 {
+						if pillButton(c.Key("likes-home"), iconHome, "去音乐库", p.accent, p.onAccent).Clicked() {
+							a.open(route{page: pageHome})
+						}
+						if a.wordPill(c.Key("likes-fm"), iconRadio, "去私人 FM", true).Clicked() {
+							a.open(route{page: pageFM})
+						}
+					}
+				} else if r.id > 0 {
+					if len(tracks) == 0 {
+						if b := pillButton(c.Key("pick-songs"), iconPlus, "添加歌曲", p.accent, p.onAccent); b.Clicked() {
+							a.growFrom("local-playlist", b, 14)
+							a.openPlaylistPicker(r.id)
+						}
+
+					} else if b := a.wordPill(c.Key("pick-songs"), iconPlus, "添加歌曲", words); b.Clicked() {
+						a.growFrom("local-playlist", b, 14)
+						a.openPlaylistPicker(r.id)
+					}
+					b := a.wordPill(c.Key("edit-list"), iconMore, "管理歌单", words)
+					if b.Clicked() {
+						a.menuBelow(b, false, a.listMenu(r.id), nil)
+					}
+				}
+			}
+		}
+		var folded func()
+		if a.foldHead(c) && !a.rowsBatchActive() {
+			folded = func() {
+				a.foldedButtons(c, shown, buttons, func() [][]menuAction { return a.foldedActions(r, tracks) })
+			}
+		}
 		header.Children(func() {
-			if width < 400 {
+			if short {
+				a.shortTitle(c, title, "", tracks, folded)
+			} else if width < 400 {
 				ui.Text(c, title).FontSize(22).FontWeight(700).SingleLine().Tooltip(title)
 			} else {
 				listTitle(c, title)
@@ -426,101 +518,54 @@ func (a *app) independentContent(c *ui.Context) {
 				ui.Text(c, status).FontSize(13).TextColor(p.muted)
 			}
 
-			if a.rowsBatchActive() {
+			if folded != nil || a.rowsBatchActive() {
 				return
 			}
 			actions := ui.Row(c.Key("actions")).Gap(10).Margin(8, 0, 0, 0).AlignItems(ui.Center).Wrap()
-			if width < 400 {
+			if width < 400 || short {
 				actions.Gap(6).Margin(0)
 			}
-			words := width >= 400
-			actions.Children(func() {
-				if r.page == pageSearch {
-					// Playing comes first, as on every page.
-					a.listPlayButtons(c, shown, words)
-					if req != nil && req.cancel != nil {
-						if a.wordPill(c.Key("stop-search"), iconX, "停止", true).Clicked() {
-							a.stopCatalogSearch()
-						}
-					} else if a.wordPill(c.Key("rescan"), iconReload, "刷新", true).Clicked() {
-						a.queryCatalog(r.query)
-						if a.lib.loaded {
-							a.scanLibraryLater()
-						}
-					}
-					if a.catalog.filter != "local" && !a.listFiltered() && ((req != nil && req.failed) || a.sources.invalid || a.sources.packs.invalid || (len(tracks) == 0 && len(a.sources.config.Sources) > 0 && a.pl.CustomSources.Load() == nil)) {
-						if b := a.wordPill(c.Key("manage"), iconHeadset, "管理音源", true); b.Clicked() {
-							a.manageSources(b)
-						}
-					}
-					return
-				}
-
-				a.listPlayButtons(c, shown, words)
-				switch r.page {
-				case pageHome:
-					if a.wordPill(c.Key("rescan"), iconReload, "刷新", true).Clicked() {
-						a.queryCatalog(r.query)
-						if a.lib.loaded {
-							a.scanLibraryLater()
-						}
-					}
-				case pageDaily:
-					if len(tracks) > 0 && a.wordPill(c.Key("open-fm"), iconRadio, "私人 FM", true).Clicked() {
-						a.open(route{page: pageFM})
-					}
-				case pageRecent:
-					if len(tracks) == 0 {
-						if pillButton(c.Key("recent-home"), iconHome, "去音乐库", p.accent, p.onAccent).Clicked() {
-							a.open(route{page: pageHome})
-						}
-					} else {
-						label := fmt.Sprintf("清空全部记录（%d）", len(tracks))
-						snap := slices.Clone(tracks)
-						ask := func() { a.library.edit.clearRecent = snap }
-						if a.listFiltered() {
-							b := a.wordPill(c.Key("recent-more"), iconMore, "更多", true)
-							if b.Clicked() {
-								a.menuBelow(b, false, [][]menuAction{{{label: label, icon: iconTrash, danger: true, do: ask}}}, nil)
-							}
-						} else if a.wordPill(c.Key("clear-recent"), iconTrash, label, true).Clicked() {
-							ask()
-						}
-					}
-				case pagePlaylist:
-					if r.id == likedCollection {
-						if len(tracks) == 0 {
-							if pillButton(c.Key("likes-home"), iconHome, "去音乐库", p.accent, p.onAccent).Clicked() {
-								a.open(route{page: pageHome})
-							}
-							if a.wordPill(c.Key("likes-fm"), iconRadio, "去私人 FM", true).Clicked() {
-								a.open(route{page: pageFM})
-							}
-						}
-					} else if r.id > 0 {
-						if len(tracks) == 0 {
-							if b := pillButton(c.Key("pick-songs"), iconPlus, "添加歌曲", p.accent, p.onAccent); b.Clicked() {
-								a.growFrom("local-playlist", b, 14)
-								a.openPlaylistPicker(r.id)
-							}
-
-						} else if b := a.wordPill(c.Key("pick-songs"), iconPlus, "添加歌曲", words); b.Clicked() {
-							a.growFrom("local-playlist", b, 14)
-							a.openPlaylistPicker(r.id)
-						}
-						b := a.wordPill(c.Key("edit-list"), iconMore, "管理歌单", words)
-						if b.Clicked() {
-							a.menuBelow(b, false, a.listMenu(r.id), nil)
-						}
-					}
-				}
-			})
+			actions.Children(buttons)
 
 			if len(tracks) == 0 && (req == nil || req.cancel == nil && !req.failed) {
 				ui.Text(c, empty).Margin(20, 0, 0, 0).FontSize(13).TextColor(p.muted)
 			}
 		})
 	})
+}
+
+// refreshCatalog reads the sources again, and the music folders once known.
+func (a *app) refreshCatalog(query string) {
+	a.queryCatalog(query)
+	if a.lib.loaded {
+		a.scanLibraryLater()
+	}
+}
+
+// foldedActions are the buttons of a list's page but 播放 and 随机播放, as the
+// menu of a foldHead.
+func (a *app) foldedActions(r route, tracks []model.Track) [][]menuAction {
+	switch r.page {
+	case pageHome, pageSearch:
+		refresh := menuAction{label: "刷新", icon: iconReload, do: func() { a.refreshCatalog(r.query) }}
+		if r.page == pageHome {
+			return [][]menuAction{{refresh}}
+		}
+		if a.catalog.searching.cancel != nil {
+			refresh = menuAction{label: "停止", icon: iconX, do: a.stopCatalogSearch}
+		}
+		return [][]menuAction{{refresh, {label: "管理音源", icon: iconHeadset, do: func() { a.openSettingsAt(settingsAccount) }}}}
+	case pageDaily:
+		return [][]menuAction{{{label: "私人 FM", icon: iconRadio, do: func() { a.open(route{page: pageFM}) }}}}
+	case pageRecent:
+		snap := slices.Clone(tracks)
+		return [][]menuAction{{{label: fmt.Sprintf("清空全部记录（%d）", len(tracks)), icon: iconTrash, danger: true, do: func() { a.library.edit.clearRecent = snap }}}}
+	case pagePlaylist:
+		if r.id > 0 {
+			return append([][]menuAction{{{label: "添加歌曲", icon: iconPlus, do: func() { a.openPlaylistPicker(r.id) }}}}, a.listMenu(r.id)...)
+		}
+	}
+	return nil
 }
 
 func (a *app) welcomeStepCard(c *ui.Context, key string, icon *ui.SVG, title string, primary bool) ui.Element {

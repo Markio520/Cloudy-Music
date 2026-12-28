@@ -270,7 +270,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 	moveRows := likedRows || own != nil
 	var positions []float32
 	if moveRows {
-		positions = a.movingTrackRows(tracks, items, groups, rows)
+		positions = a.movingTrackRows(c, tracks, items, groups, rows)
 		// A song dragged away must not take what shows along.
 		a.trackList.KeepOffset = likedRows && !d.on && time.Since(d.settleAt) > time.Second
 	} else {
@@ -285,9 +285,11 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 	actsFit := !batch && !ordering && rowActsFit(a.pageWidth(c))
 	cells := func(c *ui.Context, row ui.Element, tr *model.Track, at int, hovered bool) {
 		playing := cur != nil && sameSong(cur, tr)
-		selected := batch && a.batch.selected[keyOfTrack(tr)]
+		selected := batch && a.chosenAt(tr, at)
 		length, timeInk := clock(tr.Length()), p.muted
-		if d.moving() && tr.ID == d.id && len(d.ids) > 1 {
+		// The card is where no row stands: at the place it would take.
+		held := d.moving() && at == d.slot
+		if held && len(d.ids) > 1 {
 			// How many its card stands for.
 			length, timeInk = fmt.Sprintf("%d 首", len(d.ids)), p.accent
 		}
@@ -423,7 +425,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			ui.Text(c, length).FontSize(12.5).FontFeatures("tnum").TextColor(timeInk).Width(44).TextAlign(ui.End)
 		}
 		if ordering {
-			songGrip(c, p, hovered || d.moving() && tr.ID == d.id)
+			songGrip(c, p, hovered || held)
 		}
 	}
 	rowAt := func(i int) {
@@ -452,7 +454,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		}
 		tr := &tracks[i]
 		playing := cur != nil && sameSong(cur, tr)
-		selected := batch && a.batch.selected[keyOfTrack(tr)]
+		selected := batch && a.chosenAt(tr, i)
 		row := actionBase(c.Key(tr.ID)).Height(54).PaddingX(pad).Gap(gap).Radius(14).AlignItems(ui.Center).Label(tr.Name)
 		shift := float32(0)
 		if moveRows {
@@ -503,13 +505,13 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			shown *= 0.75
 		}
 		if own != nil {
-			along := b2f(d.goesAlong(tr.ID))
+			along := b2f(d.goesAlong(i))
 			if a.motion != motionOff {
 				along = row.AnimateTo("along", along, motionHover)
 			}
 			shown *= 1 - 0.65*along
 		}
-		if d.on && own != nil && tr.ID == d.id {
+		if d.on && own != nil && i == d.from {
 			// Its card shows it.
 			shown = 0
 		}
@@ -618,7 +620,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		// The row it comes to be, chosen or playing, shows as its pane goes.
 		rest := float32(0)
 		switch {
-		case batch && a.batch.selected[keyOfTrack(tr)]:
+		case batch && a.chosenAt(tr, at):
 			rest = 0.14
 		case cur != nil && sameSong(cur, tr):
 			rest = 0.09

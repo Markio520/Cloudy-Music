@@ -86,9 +86,19 @@ var viewSlide = ui.Animation{Spring: ui.SpringOptions{Duration: 420 * time.Milli
 // albumViewSwitch switches the albums of a list sorted by album between the
 // list and the grid: two icons in a track, the one chosen raised on a
 // capsule that slides to the other as it changes, as the segmented
-// controls of the settings do.
-func (a *app) albumViewSwitch(c *ui.Context) {
+// controls of the settings do. small makes it one button, for the other view.
+func (a *app) albumViewSwitch(c *ui.Context, small bool) {
 	p := a.pal
+	if small {
+		icon, label := iconViewGrid, "网格视图"
+		if a.settings.AlbumGrid {
+			icon, label = iconViewList, "列表视图"
+		}
+		if iconButton(c.Key("album-view"), icon, 15, p.muted, label).Size(32, 32).Shrink(0).Background(p.hover).Clicked() {
+			a.switchView(!a.settings.AlbumGrid)
+		}
+		return
+	}
 	// The segmented control's measures and colors (segmentedOf).
 	const seg, segH, inset = segIconW, segHeight - 2*segInset, segInset
 	trackInk, capsule, _ := segmentColors(p.dark)

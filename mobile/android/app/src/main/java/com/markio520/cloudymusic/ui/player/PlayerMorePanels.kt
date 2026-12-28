@@ -72,6 +72,7 @@ import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.KaraokeStyle
 import com.markio520.cloudymusic.model.LyricDisplayMode
 import com.markio520.cloudymusic.model.PlayerStageStyle
+import com.markio520.cloudymusic.model.LyricMotionStyle
 import com.markio520.cloudymusic.model.LyricsUserPrefs
 import com.markio520.cloudymusic.model.PlayMode
 import com.markio520.cloudymusic.model.TrackItem
@@ -98,6 +99,7 @@ enum class PlayerMoreSubPanel {
     QUALITY,
     RINGTONE,
     LYRIC_VERSIONS,
+    LYRIC_STYLE,
 }
 
 fun playModeIcon(mode: PlayMode): ImageVector = when (mode) {
@@ -164,12 +166,15 @@ fun PlayerMoreBottomSheet(
     loadLyricVersions: suspend (String) -> List<LyricVersion> = { emptyList() },
     loadPickedLyrics: suspend () -> String = { "" },
     onPickLyrics: (String) -> Unit = {},
+    /** Shows the player's lyrics in a style not kept yet; null puts the kept one back. */
+    onTryLyricStyle: (String?) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
     // A whole file that is this song: not an online stream, and not one track cut out of an album file.
     val hasAudioFile = track.startMs == 0L && track.endMs == 0L &&
         (isDownloaded || SystemShareAndShortcuts.canShareAudioFile(track))
+    val motionStyle = LyricMotionStyle.fromStorage(lyricsPrefs.motionStyle)
     var panel by remember(initialPanel) { mutableStateOf(initialPanel) }
     val clipboard = LocalClipboardManager.current
 
@@ -178,7 +183,7 @@ fun PlayerMoreBottomSheet(
         onBack = {
             val inSubPanel = panel != PlayerMoreSubPanel.MENU && initialPanel == PlayerMoreSubPanel.MENU
             if (inSubPanel) {
-                panel = if (panel == PlayerMoreSubPanel.LYRIC_VERSIONS) PlayerMoreSubPanel.LYRICS else PlayerMoreSubPanel.MENU
+                panel = if (panel == PlayerMoreSubPanel.LYRIC_VERSIONS || panel == PlayerMoreSubPanel.LYRIC_STYLE) PlayerMoreSubPanel.LYRICS else PlayerMoreSubPanel.MENU
             }
             inSubPanel
         },
@@ -292,7 +297,8 @@ fun PlayerMoreBottomSheet(
                         MenuValueRow(
                             divider = true,
                             title = "歌词",
-                            value = if (lyricsPrefs.wholeLine) "整行亮起"
+                            value = if (motionStyle != LyricMotionStyle.CLASSIC) motionStyle.label
+                            else if (lyricsPrefs.wholeLine) "整行亮起"
                             else if (lyricsPrefs.karaokeStyle == KaraokeStyle.OFF) lyricsPrefs.displayMode.label
                             else "逐字动效 · ${lyricsPrefs.karaokeStyle.label}",
                         ) { panel = PlayerMoreSubPanel.LYRICS }
@@ -416,6 +422,17 @@ fun PlayerMoreBottomSheet(
                     )
                 }
 
+                PlayerMoreSubPanel.LYRIC_STYLE -> {
+                    LyricStylePanel(
+                        prefs = lyricsPrefs,
+                        onTry = onTryLyricStyle,
+                        onSave = { id -> onUpdateLyricsPrefs { it.copy(motionStyle = id) } },
+                        onClose = { panel = PlayerMoreSubPanel.LYRICS },
+                        lines = playback.lyrics,
+                        plain = playback.lyricsPlain,
+                    )
+                }
+
                 PlayerMoreSubPanel.LYRICS -> {
                     LyricsManagePanelContent(
                         track = track,
@@ -439,6 +456,7 @@ fun PlayerMoreBottomSheet(
                         onUpdatePrefs = onUpdateLyricsPrefs,
                         canBlur = remember { supportsRenderEffectBlur(context) },
                         onPickVersion = { panel = PlayerMoreSubPanel.LYRIC_VERSIONS },
+                        onPickStyle = { panel = PlayerMoreSubPanel.LYRIC_STYLE },
                         onExport = onExportLyrics,
                         onCopy = {
                             val text = formatLyricsForCopy(playback.lyrics, lyricsPrefs.displayMode)
@@ -829,6 +847,7 @@ private fun LyricsManagePanelContent(
     onUpdatePrefs: ((LyricsUserPrefs) -> LyricsUserPrefs) -> Unit,
     canBlur: Boolean,
     onPickVersion: () -> Unit,
+    onPickStyle: () -> Unit,
     onExport: () -> Unit,
 ) {
     val c = CloudyTheme.colors
@@ -860,6 +879,14 @@ private fun LyricsManagePanelContent(
         }
     }
 
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onPickStyle),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("歌词动效", fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
+        Text(LyricMotionStyle.fromStorage(prefs.motionStyle).label, fontSize = 13.5.sp, color = c.inkSecondary)
+        Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
+    }
     SwitchLine("整行亮起", prefs.wholeLine) { on -> onUpdatePrefs { it.copy(wholeLine = on) } }
     if (canBlur) {
         SwitchLine("模糊其余歌词", prefs.blurOthers) { on -> onUpdatePrefs { it.copy(blurOthers = on) } }

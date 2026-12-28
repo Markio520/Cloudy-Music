@@ -11,20 +11,21 @@ type trackRowLayout struct {
 	route     route
 	first     *model.Track
 	rows      int
+	groupH    float32
 	keys      []any
 	positions []float32
 }
 
 // Cache the identities and content positions, rather than rebuilding a
 // map of a long favorite list on every animation frame.
-func (a *app) movingTrackRows(tracks []model.Track, items []int, groups []albumGroup, rows int) []float32 {
+func (a *app) movingTrackRows(c *ui.Context, tracks []model.Track, items []int, groups []albumGroup, rows int) []float32 {
 	var first *model.Track
 	if len(tracks) > 0 {
 		first = &tracks[0]
 	}
-	l := &a.trackLayout
-	if l.route != a.route || l.first != first || l.rows != rows || l.keys == nil {
-		*l = trackRowLayout{route: a.route, first: first, rows: rows, keys: make([]any, rows), positions: make([]float32, len(items))}
+	l, groupH := &a.trackLayout, a.albumTitleH(c, true)
+	if l.route != a.route || l.first != first || l.rows != rows || l.groupH != groupH || l.keys == nil {
+		*l = trackRowLayout{route: a.route, first: first, rows: rows, groupH: groupH, keys: make([]any, rows), positions: make([]float32, len(items))}
 		l.keys[0] = "header"
 		seen := map[[2]int64]int{}
 		top := float32(0)
@@ -33,11 +34,7 @@ func (a *app) movingTrackRows(tracks []model.Track, items []int, groups []albumG
 			if item < 0 {
 				g := -1 - item
 				l.keys[n+1] = "group:" + groups[g].key
-				if g == 0 {
-					top += 56
-				} else {
-					top += 70
-				}
+				top += a.albumTitleH(c, g == 0)
 			} else {
 				t := tracks[item]
 				id := [2]int64{t.ID, t.ProgramID}

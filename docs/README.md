@@ -2,6 +2,8 @@
 
 欢迎来到 Cloudy Music 文档中心。本页是项目全部文档的统一入口，按「项目定位 → 开发规划 → 架构与规范 → 专项手册 → 测试与交付 → 历史交接」组织。
 
+**2026-12-28 · R8 审计返修与双端歌词动效**　[本轮报告](testing/lyrics-20261228.md) · [时序契约](architecture/lyric-motion.md) · [追加实测清单](testing/lyrics-live-20261228.md)。仅离线工程复核，所有平台均待实测。
+
 **2026-12-27 · Cloudy 产品体验精修**　[九个目标与构件](testing/polish-20261227.md) · [用户流程](testing/polish-flows-20261227.md) · [三轮视觉对照](testing/polish-visual-20261227.md) · [微基准](testing/polish-performance-20261227.md) · [问题与证据](testing/polish-issues-20261227.md) · [后续实测](testing/polish-live-20261227.md)。本机选包和图集入口为 `build/release/polish-20261227-112042-r8/index.html`。当前仅供离线工程复核，所有平台均待实测。
 
 **2026-12-26 上轮未发布候选**　[全平台离线验收与构件索引](testing/readiness-20261226.md) · [下一轮实测清单](testing/readiness-live-20261226.md)。本机入口为 `build/release/ready-20261227-053839/index.html`。本批所有目标均未实测。
@@ -24,6 +26,7 @@
 | [项目源码结构与模块审计](architecture/project-audit.md) | Go 模块、包依赖图、`internal/app` 职责拆解、孤立包与耦合风险盘点 |
 | [桌面优先与共享核心规划](architecture/desktop-first.md) | 桌面三端共用架构、共享 Go 业务规则边界与渐进式抽离原则 |
 | [第一阶段共享核心抽离清单](architecture/core-extraction-plan.md) | 15 项核心能力归属、候选包评估、依赖风险与第一阶段实施顺序 |
+| [歌词动效跨端时序契约](architecture/lyric-motion.md) | 六种歌词动效的参数、优先级、帧调度和绘制接口，桌面与 Android 共用一份样本 |
 | [跨平台兼容性与风险矩阵](architecture/platform-matrix.md) | Windows / Linux / macOS / Android / iOS 七端能力现状、构建与实机验证矩阵 |
 
 ## 3. 桌面端手册（`docs/desktop/`）

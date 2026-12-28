@@ -594,8 +594,8 @@ class CloudyRepository(private val context: Context) {
             db.writableDatabase.transaction {
                 val current = db.getFavoriteKeys()
                 val changes = tracks.distinctBy { it.identityKey }.filter { (it.identityKey in current) != liked }
-                db.upsertTracks(changes)
-                for (track in changes) setLiked(track, liked)
+                db.addListedTracks(changes)
+                for (track in latest(changes)) setLiked(track, liked)
                 changes.size
             }
         }
@@ -614,12 +614,21 @@ class CloudyRepository(private val context: Context) {
             db.writableDatabase.transaction {
                 // Read before the track row exists: a kept link to a removed song shows as not liked.
                 val isLiked = track.identityKey in db.getFavoriteKeys()
-                db.upsertTracks(listOf(track))
+                db.addListedTracks(listOf(track))
                 val nextLiked = !isLiked
-                setLiked(track, nextLiked)
+                setLiked(latest(listOf(track)).single(), nextLiked)
                 nextLiked
             }
         }
+    }
+
+    /**
+     * The library's own records of [tracks], which may be newer than what a page or an undo still holds.
+     * Nothing borrowed from the file of another row is in them, so an undo can store them again.
+     */
+    private fun latest(tracks: List<TrackItem>): List<TrackItem> {
+        val rows = db.storedTracks(tracks.map { it.identityKey })
+        return tracks.map { rows[it.identityKey] ?: it }
     }
 
     private fun setLiked(track: TrackItem, liked: Boolean) {
@@ -708,12 +717,12 @@ class CloudyRepository(private val context: Context) {
         val (known, fresh) = tracks.distinctBy { it.identityKey }.partition { it.identityKey in linked }
         // Linked but removed from the library: bring the recording back at its old position.
         val hidden = known.filter { db.getTrack(it.identityKey) == null }
-        db.upsertTracks(fresh + hidden)
+        db.addListedTracks(fresh + hidden)
         val added = db.addTracksToPlaylist(playlistId, fresh.map { it.identityKey })
         // All these identities were absent when this transaction began. A missing insert
         // cannot be a duplicate and must not commit the other rows or their sync operations.
         check(added.size == fresh.size) { "Incomplete playlist insertion" }
-        for (track in fresh) queueSong("add", playlistId, track)
+        for (track in latest(fresh)) queueSong("add", playlistId, track)
         return added.size + hidden.size
     }
 
@@ -732,7 +741,7 @@ class CloudyRepository(private val context: Context) {
     }
 
     private fun removeSongs(playlistId: String, tracks: List<TrackItem>): List<TrackItem> = buildList {
-        for (track in tracks) {
+        for (track in latest(tracks)) {
             if (!db.removeTrackFromPlaylist(playlistId, track.identityKey)) continue
             queueSong("remove", playlistId, track)
             add(track)
@@ -1524,6 +1533,7 @@ class CloudyRepository(private val context: Context) {
                             // Deleted there but still here: it goes up again as a new playlist.
                             id = newSyncId()
                             db.changePlaylistId(playlist.id, id)
+                            cloud.playlistIdChanged(playlist.id, id)
                         }
                         if (cloudName == null) {
                             db.enqueueSyncOp(CloudChange(id = newSyncId(), kind = "create", list = id, name = playlist.name))
@@ -1602,8 +1612,10 @@ class CloudyRepository(private val context: Context) {
 
     /**
      * Adds what [lists] have and this phone has not. Nothing here is removed or renamed. Songs already in
-     * a list keep their order, the others follow in the order of the backup. With [sameIds] a missing
-     * playlist gets its old ID back; a cloud that saw it deleted would not take that ID again.
+     * a list keep their order, the others follow in the order of the backup. Playlists are the same only by
+     * ID, never by name. With [sameIds] a missing playlist gets its old ID back; a cloud that saw it deleted
+     * would not take that ID again, so there it gets a new one, which later restores find again, also after
+     * leaving that cloud.
      * Call inside a transaction.
      */
     internal fun mergeBackup(lists: List<BackupList>, sameIds: Boolean) {
@@ -1613,6 +1625,9 @@ class CloudyRepository(private val context: Context) {
             return keys.firstNotNullOfOrNull { db.getTrack(it) ?: db.hiddenTrack(it) }
                 ?: (keys.firstOrNull { it != alternate[s.source to s.key] })?.let { foreignTrack(it, s) }
         }
+        val restored = if (sameIds) cloud.restoredByAnyMember() else cloud.restoredPlaylists().mapValues { listOf(it.value) }
+        // A playlist here stands for one of the backup only, first of all for the one with its ID.
+        val taken = lists.mapTo(hashSetOf()) { it.id }
         for (list in lists) {
             val tracks = list.songs.mapNotNull(::track).distinctBy { it.identityKey }
             if (list.id == LIKES) {
@@ -1623,14 +1638,16 @@ class CloudyRepository(private val context: Context) {
                 if (added.isNotEmpty()) db.reorderFavorites(before + added.map { it.identityKey }, newSyncId())
                 continue
             }
-            val here = db.getPlaylists()
-            val target = here.firstOrNull { it.id == list.id } ?: here.firstOrNull { it.name == list.name }
-                ?: newPlaylist(list.name, if (sameIds) list.id else newSyncId()).also {
-                    db.updatePlaylistDetails(it.id, list.description, "", list.pinnedAt)
+            val target = list.id.takeIf(db::playlistExists)
+                ?: restored[list.id]?.firstOrNull { it !in taken && db.playlistExists(it) }
+                ?: newPlaylist(list.name, if (sameIds) list.id else newSyncId()).id.also {
+                    db.updatePlaylistDetails(it, list.description, "", list.pinnedAt)
+                    if (!sameIds) cloud.rememberRestored(list.id, it)
                 }
-            val before = db.playlistOrder(target.id)
-            if (insertSongs(target.id, tracks) == 0) continue
-            db.reorderPlaylistTracks(target.id, before + tracks.map { it.identityKey }.filterNot(before::contains), newSyncId())
+            taken += target
+            val before = db.playlistOrder(target)
+            if (insertSongs(target, tracks) == 0) continue
+            db.reorderPlaylistTracks(target, before + tracks.map { it.identityKey }.filterNot(before::contains), newSyncId())
         }
     }
 

@@ -193,6 +193,7 @@ func (a *app) view(c *ui.Context) {
 	a.shortcutRecording(c)
 	a.fontPickerDialog(c)
 	a.effectsDialog(c)
+	a.motionPickDialog(c)
 
 	a.paneToasts(c)
 

@@ -12,6 +12,16 @@ import (
 // its name, which opens it when NetEase knows it, and what it holds.
 func (a *app) albumTitle(c *ui.Context, g albumGroup, first bool) {
 	p := a.pal
+	if a.shortHead(c) {
+		// One line, for the first song to show under the first title.
+		more := fmt.Sprintf("%s · %d 首 · %s", g.artist, g.n, albumLength(g.length))
+		ui.Row(c.Key(fmt.Sprint("album-title-", g.start))).Height(a.albumTitleH(c, first)).Padding(0, 12, 4, 12).Gap(8).AlignItems(ui.End).Children(func() {
+			a.cover(c, g.cover, 96, 22, 5)
+			ui.Text(c, g.name).FontSize(15).FontWeight(700).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0).Tooltip(g.name + " · " + more)
+			ui.Textf(c, "%d 首", g.n).FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
+		})
+		return
+	}
 	top := float32(22)
 	if first {
 		top = 8
@@ -29,6 +39,18 @@ func (a *app) albumTitle(c *ui.Context, g albumGroup, first bool) {
 	})
 }
 
+// albumTitleH is the height of an albumTitle.
+func (a *app) albumTitleH(c *ui.Context, first bool) float32 {
+	h := float32(56)
+	if a.shortHead(c) {
+		h = 28
+	}
+	if !first {
+		h += 14
+	}
+	return h
+}
+
 // albumLength says how long an album's songs in a list are, as its title
 // does: minutes, or hours and minutes.
 func albumLength(d time.Duration) string {
@@ -40,8 +62,9 @@ func albumLength(d time.Duration) string {
 }
 
 // albumIndexButton opens the albums of a list sorted by album, which a
-// search narrows: the one chosen is all the list shows, until 全部专辑.
-func (a *app) albumIndexButton(c *ui.Context, v *plView) {
+// search narrows: the one chosen is all the list shows, until 全部专辑. small
+// leaves the button its icon alone.
+func (a *app) albumIndexButton(c *ui.Context, v *plView, small bool) {
 	p := a.pal
 	// An album chosen opens as a page of its own (albumHead), whose head
 	// says which and goes back: the chip stays the index, not a filter.
@@ -58,7 +81,9 @@ func (a *app) albumIndexButton(c *ui.Context, v *plView) {
 	b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 100 * time.Millisecond}))
 	b.Children(func() {
 		ui.Icon(c, iconAlbum).Size(13, 13).TextColor(p.muted).Shrink(0)
-		if chosen != "" {
+		if small {
+			b.Width(32).PaddingX(0).Justify(ui.Center).Shrink(0).Tooltip(fmt.Sprintf("%s %d", indexName(v), len(v.all)))
+		} else if chosen != "" {
 			ui.Text(c, chosen).FontSize(12.5).SingleLine().Shrink(1).MinWidth(0)
 		} else {
 			ui.Text(c, fmt.Sprintf("%s %d", indexName(v), len(v.all))).FontSize(12.5).SingleLine()

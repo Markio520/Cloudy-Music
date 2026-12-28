@@ -966,6 +966,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         onSetFontScale = viewModel::setLyricFontScale,
                         onSetCentered = viewModel::setLyricsCentered,
                         onSetKaraokeStyle = viewModel::setKaraokeStyle,
+                        onSetMotionStyle = { id -> viewModel.updateLyricsPrefs { it.copy(motionStyle = id) } },
                     )
                 }
 
@@ -1252,6 +1253,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             // Full-Screen Immersive `onDark` Now Playing Overlay
             // Expands out of the mini player; drag down (or back) shrinks it back into it.
             var lyricOffsetBar by remember(ui.isPlayerExpanded) { mutableStateOf(false) }
+            var triedLyricStyle by remember { mutableStateOf<String?>(null) }
             com.markio520.cloudymusic.ui.player.PlayerExpandHost(
                 visible = ui.isPlayerExpanded && currentTrack != null,
                 source = playerOrigin,
@@ -1289,7 +1291,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onCyclePlayMode = viewModel::cyclePlayMode,
                     onToggleFavorite = viewModel::toggleFavorite,
                     onAddToPlaylist = { trackToAddToPlaylist = it },
-                    lyricsPrefs = ui.lyricsPrefs,
+                    lyricsPrefs = triedLyricStyle?.let { ui.lyricsPrefs.copy(motionStyle = it) } ?: ui.lyricsPrefs,
                     onOpenMore = { panel -> playerMorePanel = panel },
                     onRetryPlayback = viewModel.playback::retryCurrent,
                     onDismissError = viewModel.playback::clearError,
@@ -1362,6 +1364,7 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                         { if (!OutputSwitcher.show(context)) viewModel.showMessage("系统没有打开面板，请在通知栏的播放卡片里切换") }
                     } else null,
                     onUpdateLyricsPrefs = viewModel::updateLyricsPrefs,
+                    onTryLyricStyle = { triedLyricStyle = it },
                     onExportLyrics = {
                         val text = com.markio520.cloudymusic.model.lyricsToLrc(
                             playback.lyrics, playback.lyricsPlain, ui.lyricsPrefs.offsetFor(currentTrack.identityKey),

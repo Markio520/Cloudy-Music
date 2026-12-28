@@ -196,8 +196,30 @@ func (a *app) playlistActions(tr *model.Track, id int64) []menuAction {
 	if id > 0 {
 		pl := a.localPlaylist(id)
 		if pl != nil && slices.ContainsFunc(pl.Tracks, func(s model.Track) bool { return s.SameRecording(&t) }) {
+			// Of a song listed more than once, only the copy asked about goes.
+			var rows []int
+			var listed []model.Track
+			copies := 0
+			for i := range pl.Tracks {
+				if pl.Tracks[i].SameRecording(&t) {
+					copies++
+				}
+			}
+			unknown := a.actingRow == 0 && copies > 1
+			if at := a.actingRow - 1; at >= 0 && at < len(pl.Tracks) && removeByRow(pl.Tracks, []int{at}) {
+				rows, listed = []int{at}, slices.Clone(pl.Tracks)
+			}
 			actions = append(actions, menuAction{label: "从歌单中移除", icon: iconTrash, danger: true,
 				do: func() {
+					if unknown {
+						a.say("library", "无法确定要移除哪一份，请在歌单里右键那一行")
+						return
+					}
+					if rows != nil {
+						a.changeLibrary(libraryCommand{kind: "remove", id: id, tracks: []model.Track{listed[rows[0]]},
+							original: listed, rows: rows, gone: new([]library.RemovedRow)})
+						return
+					}
 					original := slices.Clone(pl.Tracks)
 					a.changeLibrary(libraryCommand{kind: "remove", id: id, tracks: tracks, original: original})
 				}})

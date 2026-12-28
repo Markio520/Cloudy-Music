@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Markio520/Cloudy-Music/internal/library"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 
 	"github.com/egoist/mygo/ui"
@@ -16,6 +17,10 @@ import (
 
 // startOrder enters the order mode of pl, its songs in view.
 func (a *app) startOrder(pl *model.Playlist) {
+	if !library.RowsIdentified(pl.Tracks) {
+		a.say("order", library.ErrRowsUnidentified.Error())
+		return
+	}
 	a.batch = batchSelection{on: true, order: true, playlist: pl.ID, selected: map[trackKey]bool{}}
 	// In the playlist's own order, all of it.
 	v := &a.plView
@@ -51,7 +56,11 @@ func (a *app) orderGlides(c *ui.Context, top float32) {
 		a.listScroll.ScrollTo(0, 0, ui.Animation{Delay: time.Hour, Duration: time.Millisecond})
 	case 0:
 		// The line over the songs stays in view with them.
-		y := a.listScroll.Y + a.songDrag.base - top - 60
+		over := float32(60)
+		if a.shortHead(c) {
+			over = 40 // or the first song is under the bar of this mode
+		}
+		y := a.listScroll.Y + a.songDrag.base - top - over
 		a.listScroll.ScrollTo(0, max(0, min(y, a.listScroll.MaxY)), listGlide)
 	}
 }

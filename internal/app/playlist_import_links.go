@@ -1,9 +1,11 @@
 package app
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -132,23 +134,48 @@ func (p *playlistImportPool) takeSong(e playlistimport.Entry) int {
 }
 
 // linkRows 给每个条目找到它在歌单里的那一行，找不到是 -1。行号只在歌曲标识
-// 也对得上时才采用，否则按标识重新找。
+// 也对得上时才采用，否则按标识重新找。同一首歌有多份时，撤销和同步整张重写
+// 会换掉行号但不改先后，所以按原来行号的先后认领，不按导入时的先后。
 func (p *playlistImportPool) linkRows(rows []playlistImportRow) []int {
 	at := make([]int, len(rows))
 	bySeq := make(map[int64]int, len(p.stored))
 	for i := range p.stored {
 		bySeq[p.stored[i].seq] = i
 	}
+	order := make([]int, len(rows))
+	inList := map[string]int{}
 	for i, r := range rows {
-		at[i] = -1
+		at[i], order[i] = -1, i
+		if r.EntrySeq > 0 {
+			inList[r.trackKey()]++
+		}
+	}
+	slices.SortStableFunc(order, func(x, y int) int {
+		x64, y64 := rows[x].EntrySeq, rows[y].EntrySeq
+		if (x64 == 0) != (y64 == 0) {
+			return cmp.Compare(y64, x64) // 不在歌单里的最后认领
+		}
+		return cmp.Compare(x64, y64)
+	})
+	for _, i := range order {
+		// 份数没变就整组按先后对应：换过的行号可能碰巧等于另一份的旧行号。
+		key := rows[i].trackKey()
+		if n := len(p.byKey[key]); rows[i].EntrySeq > 0 && n > 1 && n == inList[key] {
+			at[i] = p.takeKey(key)
+		}
+	}
+	for i, r := range rows {
+		if at[i] >= 0 {
+			continue
+		}
 		if j, ok := bySeq[r.EntrySeq]; ok && !p.used[j] && p.stored[j].key == r.trackKey() {
 			p.used[j] = true
 			at[i] = j
 		}
 	}
-	for i, r := range rows {
+	for _, i := range order {
 		if at[i] < 0 {
-			at[i] = p.takeKey(r.trackKey())
+			at[i] = p.takeKey(rows[i].trackKey())
 		}
 	}
 	return at
@@ -196,6 +223,37 @@ func playlistImportRelinkTx(tx *sql.Tx, playlist int64, find bool) error {
 		}
 	}
 	return nil
+}
+
+// playlistImportFollowSyncTx 在同步重写歌单后更新关联。moved 是每行的旧行号到
+// 新行号：另一台设备改过顺序时，同一首歌各份的先后会变，只能逐行对应。
+func playlistImportFollowSyncTx(tx *sql.Tx, playlist int64, moved map[int64]int64) error {
+	rows, err := readPlaylistImportRows(tx, playlist)
+	if err != nil {
+		return err
+	}
+	link, err := tx.Prepare("UPDATE playlist_import_entries SET entry_seq=? WHERE playlist=? AND pos=?")
+	if err != nil {
+		return err
+	}
+	defer link.Close()
+	for _, r := range rows {
+		if len(moved) == 0 || r.EntrySeq == 0 {
+			continue
+		}
+		seq, ok := moved[r.EntrySeq]
+		if !ok {
+			// 原来那行没有了。负数不会碰上别的新行号，下面再按歌名找一次。
+			seq = -r.EntrySeq
+		}
+		if seq == r.EntrySeq {
+			continue
+		}
+		if _, err := link.Exec(seq, playlist, r.Pos); err != nil {
+			return err
+		}
+	}
+	return playlistImportRelinkTx(tx, playlist, true)
 }
 
 // playlistImportFollowRelinkTx 执行一次全库换源，并让受影响的导入条目跟着

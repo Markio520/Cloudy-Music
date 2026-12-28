@@ -245,6 +245,12 @@ type settings struct {
 	// NpWholeLines lights the line sung in Now Playing whole, at once,
 	// rather than word by word as it is sung.
 	NpWholeLines bool `json:"npWholeLines,omitempty"`
+	// LyricMotion is the style Now Playing's lyrics move in and
+	// LyricMotionLevel how strongly, by their names in lyrics/motion. None,
+	// or one not known, shows the classic lyrics, and stays as it is until
+	// the listener chooses.
+	LyricMotion      string `json:"lyricMotion,omitempty"`
+	LyricMotionLevel string `json:"lyricMotionLevel,omitempty"`
 	// HideCredits leaves the lines naming who made a song, as 作词 and
 	// 作曲, out of the lyrics shown.
 	HideCredits bool `json:"hideCredits,omitempty"`

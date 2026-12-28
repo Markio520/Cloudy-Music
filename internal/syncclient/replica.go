@@ -147,8 +147,11 @@ type StoreHooks struct {
 	TrackKey           func(t *model.Track) string
 	CleanTrack         func(t model.Track) model.Track
 	IsImportedPlaylist func(tx *sql.Tx, localID int64) (bool, error)
-	MergeImportedOrder func(local []model.Track, gone []bool, merged []model.Track, ordered func(model.Track) bool) []model.Track
-	RelinkImportedSeq  func(tx *sql.Tx, localID int64) error
+	// MergeImportedOrder also tells which local row each row is, -1 for none.
+	MergeImportedOrder func(local []model.Track, gone []bool, merged []model.Track, ordered func(model.Track) bool) ([]model.Track, []int)
+	// RelinkImportedSeq is told, by its old one, the new number of each row of
+	// the list written again.
+	RelinkImportedSeq func(tx *sql.Tx, localID int64, moved map[int64]int64) error
 }
 
 func (h StoreHooks) trackKey(t *model.Track) string {
@@ -830,6 +833,24 @@ func (l *SharedList) MergePlaylistSongs(local []model.Track, blocked []BlockedCh
 		}
 	}
 	return out
+}
+
+// entrySeqs are the numbers of a playlist's rows, in their stored order.
+func entrySeqs(tx *sql.Tx, playlist int64) ([]int64, error) {
+	rows, err := tx.Query("SELECT seq FROM entries WHERE playlist=? ORDER BY seq", playlist)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			return nil, err
+		}
+		out = append(out, seq)
+	}
+	return out, rows.Err()
 }
 
 // goneFrom marks the local rows whose song is gone from the merged list, that
@@ -1761,6 +1782,13 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 				importedPlaylist = true
 			}
 		}
+		var oldSeqs []int64 // of the rows of localOrder
+		if importedPlaylist {
+			if oldSeqs, err = entrySeqs(tx, l.Local); err != nil {
+				return nil, err
+			}
+		}
+		moved := make(map[int64]int64, len(oldSeqs))
 		if _, err = tx.Exec("DELETE FROM entries WHERE playlist=?", l.Local); err != nil {
 			return nil, err
 		}
@@ -1792,6 +1820,7 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 		if concurrentEdits {
 			final = PreserveConcurrentTrackEdits(final, prepByLocal[l.Local], curByLocal[l.Local], l.Local < 0, hooks.trackKey)
 		}
+		var from []int
 		if importedPlaylist && hooks.MergeImportedOrder != nil {
 			var ordered func(model.Track) bool // nil: the server's order did not change
 			if named := r.reordered[id]; named != nil {
@@ -1799,19 +1828,23 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 					return slices.ContainsFunc(l.TrackSongKeys(t), func(k string) bool { return named[k] })
 				}
 			}
-			final = hooks.MergeImportedOrder(localOrder, wanted.goneFrom(localOrder, final, hooks), final, ordered)
+			final, from = hooks.MergeImportedOrder(localOrder, wanted.goneFrom(localOrder, final, hooks), final, ordered)
 			if !concurrentEdits {
 				// The kept local order is what the next sync compares with.
 				l.alignTo(final)
 			}
 		}
-		for _, t := range final {
+		for i, t := range final {
 			raw, err := json.Marshal(hooks.cleanTrack(t))
 			if err != nil {
 				return nil, err
 			}
 			if importedPlaylist {
-				_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,1)", l.Local, hooks.trackKey(&t), raw)
+				var res sql.Result
+				res, err = tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,1)", l.Local, hooks.trackKey(&t), raw)
+				if err == nil && i < len(from) && from[i] >= 0 && len(oldSeqs) == len(localOrder) {
+					moved[oldSeqs[from[i]]], err = res.LastInsertId()
+				}
 			} else {
 				_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", l.Local, hooks.trackKey(&t), raw)
 			}
@@ -1820,7 +1853,7 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 			}
 		}
 		if importedPlaylist && hooks.RelinkImportedSeq != nil {
-			if err := hooks.RelinkImportedSeq(tx, l.Local); err != nil {
+			if err := hooks.RelinkImportedSeq(tx, l.Local, moved); err != nil {
 				return nil, err
 			}
 		}

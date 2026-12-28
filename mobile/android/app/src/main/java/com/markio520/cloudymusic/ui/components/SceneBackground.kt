@@ -86,6 +86,8 @@ fun SceneBackground(
     dark: Boolean,
     modifier: Modifier = Modifier,
     dynamic: Boolean = false,
+    /** Told with each picture whether it is light under the lyrics, see [SceneShade.lightUnderLyrics]. */
+    onLightScene: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -103,6 +105,8 @@ fun SceneBackground(
                 SceneBlurCache.layers(source, sharp, widthPx, heightPx, density.density)
             }
         }
+        // None yet, or one that would not load: not a light one, whatever the picture before it was.
+        LaunchedEffect(layers) { onLightScene(layers?.let { SceneShade.lightUnderLyrics(it.lightness) } == true) }
         // API 28–30: hand the pre-blurred home scene to the glass above (no live backdrop blur there).
         val sink = LocalSceneFallbackSink.current
         val fallback = if (mode == SceneMode.HOME) layers?.far else null

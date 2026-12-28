@@ -104,6 +104,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
@@ -245,7 +248,13 @@ fun NowPlayingScreen(
     }
     val plain = playback.lyricsPlain
     val offset = lyricsPrefs.offsetFor(track.identityKey)
-    val smoothLyricPos = if (plain || lines.isEmpty()) {
+    // Lyrics without times have nothing to move by: they show as in 经典, which goes on as it was.
+    val motion = com.markio520.cloudymusic.model.LyricMotionConfig.resolve(
+        lyricsPrefs.motionStyle, lyricsPrefs.karaokeStyle, lyricsPrefs.wholeLine, reduce,
+        calm = com.markio520.cloudymusic.ui.components.LocalCalmMotion.current,
+    ).takeIf { it.style != com.markio520.cloudymusic.model.LyricMotionStyle.CLASSIC && !plain && lines.isNotEmpty() }
+        ?.let { LyricMotionSource(it, playback.isPlaying, playback.playbackSpeed) { position() + offset } }
+    val smoothLyricPos = if (plain || lines.isEmpty() || motion != null) {
         remember { mutableLongStateOf(0L) }
     } else key(track.identityKey) {
         rememberSmoothLyricPosition(
@@ -254,7 +263,10 @@ fun NowPlayingScreen(
             playback.playbackSpeed,
         )
     }
-    val activeLyricIndex = remember(lines, smoothLyricPos, plain) {
+    val activeLyricIndex = if (motion != null) {
+        val now by rememberUpdatedState(motion.position)
+        remember(lines) { derivedStateOf { lyricIndexAt(lines, now()) } }
+    } else remember(lines, smoothLyricPos, plain) {
         derivedStateOf { if (plain) -1 else lyricIndexAt(lines, smoothLyricPos.value) }
     }
     val seekLyric: ((Long) -> Unit)? = if (plain) null else { time -> onSeek((time - offset).coerceAtLeast(0L)) }
@@ -271,8 +283,12 @@ fun NowPlayingScreen(
         if (isScrubbing) scrubPosition else (position().toFloat() / effectiveDuration).coerceIn(0f, 1f)
     }
     val chromeAlpha by animateFloatAsState(if (controlsHidden) 0f else 1f, Motion.tween(if (reduce) 0 else Motion.MEDIUM), label = "chrome")
-    val veilAlpha by animateFloatAsState(if (sceneStage && lyricsOpen) 1f else 0f, Motion.tween(if (reduce) 0 else Motion.LONG), label = "veil")
+    // 双行接唱 reaches further down the open stage than the shade meant for one line.
+    val veiled = lyricsOpen || motion?.config?.style == com.markio520.cloudymusic.model.LyricMotionStyle.PAIR
+    val veilAlpha by animateFloatAsState(if (sceneStage && veiled) 1f else 0f, Motion.tween(if (reduce) 0 else Motion.LONG), label = "veil")
     val toggleControls = { controlsHidden = !controlsHidden }
+    var lightPicture by remember { mutableStateOf(false) }
+    val lightScene = sceneStage && sceneSource != null && lightPicture
 
     Box(
         modifier = Modifier
@@ -316,6 +332,7 @@ fun NowPlayingScreen(
                 mode = com.markio520.cloudymusic.ui.components.SceneMode.PLAYER,
                 dark = true,
                 dynamic = sceneDynamic,
+                onLightScene = { lightPicture = it },
             )
         } else {
             AmbientGlowCanvas(ambient = smoothAmbient, isScene = sceneStage)
@@ -360,6 +377,7 @@ fun NowPlayingScreen(
             }
         }
         val stage: @Composable () -> Unit = {
+            CompositionLocalProvider(LocalLightScene provides lightScene) {
             // Swiping belongs to the stage, separate from transport actions.
             Box(
                 modifier = Modifier
@@ -416,6 +434,7 @@ fun NowPlayingScreen(
                                 blurOthers = blurOthers,
                                 sceneStyle = true,
                                 centered = lyricsPrefs.centered,
+                                motion = motion,
                                 onSeek = seekLyric,
                                 onCopied = { onLyricMessage("已复制这句歌词") },
                                 onMakeCard = { cardFrom = it },
@@ -432,6 +451,7 @@ fun NowPlayingScreen(
                                 ink = lyricInk,
                                 fontScale = lyricsPrefs.fontScale,
                                 compact = short,
+                                motion = motion,
                                 onOpenLyrics = { lyricsOpen = true },
                             )
                         }
@@ -486,6 +506,7 @@ fun NowPlayingScreen(
                                 blurOthers = blurOthers,
                                 sceneStyle = false,
                                 centered = lyricsPrefs.centered,
+                                motion = motion,
                                 onSeek = seekLyric,
                                 onCopied = { onLyricMessage("已复制这句歌词") },
                                 onMakeCard = { cardFrom = it },
@@ -494,6 +515,7 @@ fun NowPlayingScreen(
                         }
                     }
                 }
+            }
             }
         }
         val bottom: @Composable () -> Unit = {
@@ -925,7 +947,7 @@ private fun BarIcon(
 }
 
 /** Lyric text for the chosen display mode (原文 / 翻译 / 音译 / 双语 → 原文 as the main line). */
-private fun primaryLyricText(line: LyricLine, mode: LyricDisplayMode): String = when (mode) {
+internal fun primaryLyricText(line: LyricLine, mode: LyricDisplayMode): String = when (mode) {
     LyricDisplayMode.TRANSLATION -> line.translation.ifBlank { line.text }
     LyricDisplayMode.ROMAN -> line.roman.ifBlank { line.text }
     else -> line.text
@@ -954,8 +976,10 @@ private fun SceneLyricHeadline(
     compact: Boolean,
     onOpenLyrics: () -> Unit,
     ink: Color = Color.White,
+    /** One of the styles that share a timing contract with the desktop; null for 经典. */
+    motion: LyricMotionSource? = null,
 ) {
-    val index = activeIndex.value
+    val index = if (motion != null) -1 else activeIndex.value
     val current = lines.getOrNull(index)
     val next = lines.getOrNull(index + 1)
     val reduce = LocalReduceMotion.current
@@ -975,6 +999,7 @@ private fun SceneLyricHeadline(
         shadow = LyricShadow,
     )
     val noTap = remember { MutableInteractionSource() }
+    val light = LocalLightScene.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -986,6 +1011,10 @@ private fun SceneLyricHeadline(
     ) {
         when {
             lines.isEmpty() -> Text("纯音乐，请欣赏", style = subStyle)
+            motion != null -> LyricMotionHeadline(
+                lines, motion, displayMode,
+                main = mainStyle.copy(shadow = null), sub = subStyle.copy(shadow = null), ink = ink, shadow = LyricShadow,
+            )
             current == null -> {
                 // Before the first line: show what comes next, dimmed.
                 Text(primaryLyricText(lines.first(), displayMode), style = subStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1023,7 +1052,9 @@ private fun SceneLyricHeadline(
                     }
                     if (sub.isNotBlank()) {
                         Spacer(Modifier.height(14.dp))
-                        Text(sub, style = subStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        // Not the line to come, which stands here when there is no translation.
+                        val translated = displayMode == LyricDisplayMode.BILINGUAL && current.translation.isNotBlank()
+                        TranslationText(sub, subStyle, light && translated, 0.95f, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1225,6 +1256,7 @@ private fun ImmersiveLyricsView(
     ink: Color = Color.White,
     wholeLine: Boolean = false,
     blurOthers: Boolean = false,
+    motion: LyricMotionSource? = null,
 ) {
     if (lines.isEmpty()) {
         Column(
@@ -1247,6 +1279,7 @@ private fun ImmersiveLyricsView(
     val reduce = LocalReduceMotion.current
     var menuFor by remember(lines) { mutableStateOf<Int?>(null) }
     val clipboard = LocalClipboardManager.current
+    val light = LocalLightScene.current
     val listState = rememberLazyListState()
     // A programmatic scroll must never start the manual browsing timeout.
     // Everything is sharp while the listener is looking through the list, and for a moment after.
@@ -1259,7 +1292,35 @@ private fun ImmersiveLyricsView(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    if (motion != null) {
+        val align = if (centered) TextAlign.Center else TextAlign.Start
+        LyricMotionList(
+            lines = lines,
+            source = motion,
+            list = listState,
+            browsing = dragged || browsing,
+            displayMode = displayMode,
+            main = TextStyle(
+                fontSize = ((if (sceneStyle) 20f else 24f) * fontScale).sp,
+                lineHeight = ((if (sceneStyle) 28f else 35f) * fontScale).sp,
+                fontWeight = if (sceneStyle) FontWeight.ExtraBold else FontWeight.Bold,
+                textAlign = align,
+            ),
+            sub = TextStyle(fontSize = (14f * fontScale).sp, lineHeight = (20f * fontScale).sp, textAlign = align),
+            ink = ink,
+            shadow = if (sceneStyle) LyricShadow else null,
+            centered = centered,
+            blurOthers = blurOthers,
+            side = if (sceneStyle) 22.dp else 14.dp,
+            mask = remember(sceneStyle) { lyricMask(sceneStyle) },
+            onLine = {
+                browsing = false
+                onSeek?.invoke(lines[it].startMs)
+            },
+            onHold = { menuFor = it },
+            onTapEmpty = onTapEmpty,
+        )
+    } else BoxWithConstraints(Modifier.fillMaxSize()) {
         // Top padding puts the item scrolled to at ~38% height, so the current line sits near the center.
         val leadPadding = maxHeight * if (onSeek == null) 0.15f else 0.38f
         LaunchedEffect(current, dragged, browsing, reduce) {
@@ -1272,14 +1333,7 @@ private fun ImmersiveLyricsView(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) { detectTapGestures(onTap = { onTapEmpty() }) }
-                .sceneMask(remember(sceneStyle) {
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        (if (sceneStyle) 0.12f else 0.15f) to Color.Black,
-                        (if (sceneStyle) 0.82f else 0.85f) to Color.Black,
-                        1.0f to Color.Transparent,
-                    )
-                }),
+                .sceneMask(remember(sceneStyle) { lyricMask(sceneStyle) }),
             contentPadding = PaddingValues(
                 start = if (sceneStyle) 22.dp else 14.dp,
                 end = if (sceneStyle) 22.dp else 14.dp,
@@ -1364,7 +1418,7 @@ private fun ImmersiveLyricsView(
                         val sub = line.translation.ifBlank { line.roman }
                         if (sub.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
-                            Text(
+                            TranslationText(
                                 text = sub,
                                 style = TextStyle(
                                     fontSize = if (isActive) (15f * fontScale).sp else (13f * fontScale).sp,
@@ -1372,6 +1426,9 @@ private fun ImmersiveLyricsView(
                                     shadow = shadow,
                                     textAlign = align,
                                 ),
+                                light = light && line.translation.isNotBlank(),
+                                // As the lines around them: an unsung translation not over its own line.
+                                lightAlpha = if (isActive) 0.95f else 0.65f,
                             )
                         }
                     }
@@ -1396,6 +1453,36 @@ private fun ImmersiveLyricsView(
         })
     }
 }
+
+/** What stands under a line; [light]: a translation on a light scene, stronger and over a very light shadow. */
+@Composable
+private fun TranslationText(
+    text: String,
+    style: TextStyle,
+    light: Boolean,
+    lightAlpha: Float,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
+    if (!light) return Text(text, style = style, maxLines = maxLines, overflow = overflow)
+    var laid by remember { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
+        text,
+        modifier = Modifier.drawBehind { laid?.let { softShadow(it) } },
+        style = style.copy(color = style.color.copy(alpha = lightAlpha)),
+        maxLines = maxLines,
+        overflow = overflow,
+        onTextLayout = { laid = it },
+    )
+}
+
+/** The list fades out at both ends. */
+private fun lyricMask(sceneStyle: Boolean): Brush = Brush.verticalGradient(
+    0.0f to Color.Transparent,
+    (if (sceneStyle) 0.12f else 0.15f) to Color.Black,
+    (if (sceneStyle) 0.82f else 0.85f) to Color.Black,
+    1.0f to Color.Transparent,
+)
 
 /** Further from the line being sung, blurrier; capped so the list does not turn into fog. */
 internal fun lyricBlurRadius(distance: Int) = (kotlin.math.abs(distance).coerceAtMost(3) * 0.9f + 0.6f).dp

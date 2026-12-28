@@ -71,6 +71,13 @@ func (a *app) downloadsHeader(c *ui.Context) {
 				a.openDownloadQueue()
 			}
 		},
+		rest: func() [][]menuAction {
+			label := "下载队列"
+			if n := a.downloadQueueCount() + len(a.dl.queue.Failed); n > 0 {
+				label = fmt.Sprintf("下载队列（%d）", n)
+			}
+			return [][]menuAction{{{label: label, icon: iconQueue, do: a.openDownloadQueue}}}
+		},
 		more: func() [][]menuAction {
 			return [][]menuAction{{
 				{label: "打开文件夹", icon: iconFolder, do: a.openDownloadFolder},

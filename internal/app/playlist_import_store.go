@@ -644,7 +644,7 @@ func foldStrings(ns []string) []string {
 // playlistImportSyncOrder is the imported playlist after a sync: local without
 // the rows gone on another device, where a song matched there takes the place
 // of the row it was matched for.
-func playlistImportSyncOrder(local []model.Track, gone []bool, merged []model.Track, ordered func(model.Track) bool) []model.Track {
+func playlistImportSyncOrder(local []model.Track, gone []bool, merged []model.Track, ordered func(model.Track) bool) ([]model.Track, []int) {
 	known := make(map[string]bool, len(local))
 	for i := range local {
 		known[historyKey(&local[i])] = true
@@ -657,17 +657,26 @@ func playlistImportSyncOrder(local []model.Track, gone []bool, merged []model.Tr
 		}
 	}
 	kept := make([]model.Track, 0, len(local))
+	from := make([]int, 0, len(local)) // the local row each kept one is
 	for i, t := range local {
 		if !gone[i] {
-			kept = append(kept, t)
+			kept, from = append(kept, t), append(from, i)
 			continue
 		}
 		if name := playlistimport.Fold(t.Name); len(byName[name]) > 0 {
-			kept = append(kept, byName[name][0])
+			kept, from = append(kept, byName[name][0]), append(from, -1)
 			byName[name] = byName[name][1:]
 		}
 	}
-	return playlistImportSyncFinal(kept, merged, ordered)
+	rows := playlistImportSyncRows(kept, merged, ordered)
+	at := make([]int, len(rows))
+	for i, r := range rows {
+		at[i] = -1
+		if r >= 0 {
+			at[i] = from[r]
+		}
+	}
+	return playlistImportSyncPick(rows, kept, merged), at
 }
 
 // playlistImportSyncFinal keeps an imported playlist's local order whole when
@@ -678,51 +687,76 @@ func playlistImportSyncOrder(local []model.Track, gone []bool, merged []model.Tr
 // that order names; every other local row, duplicates included, follows the
 // song it stood behind.
 func playlistImportSyncFinal(local, merged []model.Track, ordered func(model.Track) bool) []model.Track {
-	if len(local) == 0 {
-		return merged
+	return playlistImportSyncPick(playlistImportSyncRows(local, merged, ordered), local, merged)
+}
+
+// playlistImportSyncPick lists the rows playlistImportSyncRows names.
+func playlistImportSyncPick(rows []int, local, merged []model.Track) []model.Track {
+	out := make([]model.Track, len(rows))
+	for i, r := range rows {
+		if r >= 0 {
+			out[i] = local[r]
+		} else {
+			out[i] = merged[-1-r]
+		}
 	}
+	return out
+}
+
+// playlistImportSyncRows is the order of playlistImportSyncFinal: row i of
+// local as i, and row i of merged, for a song local does not have, as -1-i.
+// merged has each song once, from whichever local copy: a song local does
+// have is its own row there, with that copy's lyrics and source.
+func playlistImportSyncRows(local, merged []model.Track, ordered func(model.Track) bool) []int {
 	seen := make(map[string]bool, len(local)+len(merged))
-	out := make([]model.Track, 0, len(local)+len(merged))
+	out := make([]int, 0, len(local)+len(merged))
 	if ordered != nil {
 		inCloud := make(map[string]bool, len(merged))
 		for i := range merged {
 			inCloud[historyKey(&merged[i])] = true
 		}
 		anchor := ""
-		behind := map[string][]model.Track{}
-		for _, t := range local {
+		first := map[string]int{}
+		behind := map[string][]int{}
+		for i, t := range local {
 			k := historyKey(&t)
 			if inCloud[k] && !seen[k] && ordered(t) {
 				seen[k] = true
-				anchor = k
+				anchor, first[k] = k, i
 				continue
 			}
-			behind[anchor] = append(behind[anchor], t)
+			behind[anchor] = append(behind[anchor], i)
 		}
 		placed := map[string]bool{}
-		for _, ts := range behind {
-			for i := range ts {
-				if k := historyKey(&ts[i]); !seen[k] {
+		for _, rows := range behind {
+			for _, i := range rows {
+				if k := historyKey(&local[i]); !seen[k] {
 					placed[k] = true
 				}
 			}
 		}
 		out = append(out, behind[""]...)
-		for _, t := range merged {
-			if k := historyKey(&t); !placed[k] {
-				out = append(append(out, t), behind[k]...)
+		for i := range merged {
+			k := historyKey(&merged[i])
+			if placed[k] {
+				continue
 			}
+			row, ok := first[k]
+			if !ok {
+				row = -1 - i
+			}
+			out = append(append(out, row), behind[k]...)
 		}
 		return out
 	}
-	for _, t := range local {
-		out = append(out, t)
+	for i, t := range local {
+		out = append(out, i)
 		seen[historyKey(&t)] = true
 	}
-	for _, t := range merged {
+	for i, t := range merged {
 		if k := historyKey(&t); !seen[k] {
 			seen[k] = true
-			out = append(out, t)
+			out = append(out, -1-i)
 		}
 	}
 	return out

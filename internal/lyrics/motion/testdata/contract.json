@@ -1,0 +1,205 @@
+{
+  "about": "歌词动效跨端契约的共享样本。Go 与 Kotlin 测试读同一份。cases 的期望值按 docs/architecture/lyric-motion.md 的公式手算，why 写明算式，不是实现的输出。s(x)=x²(3-2x)，s(.25)=.15625，s(.5)=.5，s(.75)=.84375。时间单位毫秒。只比较列出的字段。",
+  "tolerance": 0.000001,
+  "styles": [
+    ["classic", "经典", "沿用原来的歌词效果"],
+    ["soft-band", "柔光跟唱", "一条柔光在字里随歌声走过"],
+    ["lift", "轻抬", "唱到的词轻轻抬起再落回"],
+    ["afterglow", "余韵", "长音在字里慢慢亮开再收拢"],
+    ["line-wave", "行间波浪", "换句时各行依次跟上"],
+    ["pair", "双行接唱", "只看这一句和下一句"],
+    ["focus", "聚焦", "当前句最清晰，远处渐淡"]
+  ],
+  "resolve": [
+    {"why": "什么都没存：原有样式", "prefs": {}, "want": {"style": "classic", "level": "large", "mode": "full", "wholeLine": false}},
+    {"why": "未知样式和未知强度各自回退", "prefs": {"style": "from-the-future", "level": "huge"}, "want": {"style": "classic", "level": "large", "mode": "full"}},
+    {"why": "样式标识区分大小写", "prefs": {"style": "Lift"}, "want": {"style": "classic"}},
+    {"why": "安卓存的是大写强度", "prefs": {"style": "lift", "level": "SMALL"}, "want": {"style": "lift", "level": "small", "mode": "full"}},
+    {"why": "强度关闭等于精简，样式不丢", "prefs": {"style": "lift", "level": "OFF"}, "want": {"style": "lift", "level": "off", "mode": "lite"}},
+    {"why": "全局精简", "prefs": {"style": "focus", "level": "medium", "global": "lite"}, "want": {"style": "focus", "level": "medium", "mode": "lite"}},
+    {"why": "全局关闭", "prefs": {"style": "pair", "global": "still"}, "want": {"style": "pair", "mode": "still"}},
+    {"why": "系统减少动效压过一切", "prefs": {"style": "pair", "level": "off", "global": "lite", "reduceMotion": true}, "want": {"style": "pair", "level": "off", "mode": "still"}},
+    {"why": "整行亮起与其他选择互不改动", "prefs": {"style": "soft-band", "level": "medium", "wholeLine": true}, "want": {"style": "soft-band", "level": "medium", "mode": "full", "wholeLine": true}}
+  ],
+  "joined": [
+    ["beau", "ti", true], ["hello ", "world", false], ["hello", " world", false], ["well-", "known", false],
+    ["don", "'", true], ["'", "t", true], ["20", "24", true], ["爱", "你", false], ["你", "，", true], ["，", "我", false],
+    ["ラ", "ー", false], ["か", "\u3099", true], ["사", "랑", false], ["ไทย", "รัก", false], ["سل", "ام", true],
+    ["e", "\u0301", true], ["👩", "\u200d💻", true], ["👩\u200d", "💻", true], ["👍", "🏽", true], ["👍", "👍", false], ["", "a", false]
+  ],
+  "tracks": {
+    "words": {"about": "正常逐词，字间有停顿", "lines": [
+      {"at": 1000, "end": 2800, "timed": true, "words": [["晚", 1000, 1400], ["风", 1400, 1800], ["轻", 2200, 2600]]},
+      {"at": 3000, "end": 4600, "timed": true, "words": [["吹", 3000, 3400], ["过", 3400, 3800], ["窗", 3800, 4200]]},
+      {"at": 5000, "end": 7000, "timed": true, "words": [["灯", 5000, 5400], ["还", 5400, 5800], ["亮", 5800, 6200]]}
+    ]},
+    "held": {"about": "长音，以及超过 6 秒的末字", "lines": [
+      {"at": 1000, "end": 4400, "timed": true, "words": [["慢", 1000, 1300], ["长", 1300, 4300]]},
+      {"at": 6000, "end": 18000, "timed": true, "words": [["啊", 6000, 18000]]}
+    ]},
+    "fast": {"about": "密集快歌：每句 0.5 秒，每字 80 毫秒", "lines": [
+      {"at": 1000, "end": 1400, "timed": true, "words": [["快", 1000, 1080], ["一", 1080, 1160], ["点", 1160, 1240], ["唱", 1240, 1320]]},
+      {"at": 1500, "end": 1900, "timed": true, "words": [["再", 1500, 1580], ["快", 1580, 1660], ["一", 1660, 1740], ["点", 1740, 1820]]},
+      {"at": 2000, "end": 2400, "timed": true, "words": [["不", 2000, 2080], ["要", 2080, 2160], ["停", 2160, 2240], ["下", 2240, 2320]]},
+      {"at": 2500, "end": 2900, "timed": true, "words": [["脚", 2500, 2580], ["步", 2580, 2660], ["往", 2660, 2740], ["前", 2740, 2820]]}
+    ]},
+    "odd": {"about": "零时长、重叠、同起点、倒序和极短的词", "lines": [
+      {"at": 1000, "end": 3000, "timed": true, "words": [["重", 1000, 1600], ["叠", 1400, 2000], ["零", 2000, 2000], ["短", 2000, 2020], ["尾", 2020, 2420]]},
+      {"at": 4000, "end": 6000, "timed": true, "words": [["同", 4000, 4400], ["起", 4000, 4800], ["后", 5000, 5400], ["前", 4900, 5600]]}
+    ]},
+    "break": {"about": "首词前的前奏和超长间奏", "lines": [
+      {"at": 8000, "end": 10000, "timed": true, "words": [["等", 8000, 8500], ["待", 8500, 9000]]},
+      {"at": 20000, "end": 21000, "timed": true, "words": [["归", 20000, 20400], ["来", 20400, 20800]]}
+    ]},
+    "blank": {"about": "空行结束上一句", "lines": [
+      {"at": 1000, "end": 9000, "timed": true, "words": [["停", 1000, 1400], ["在", 1400, 1800]]},
+      {"at": 3000, "end": 9000, "timed": false, "text": " "},
+      {"at": 9000, "end": 10000, "timed": true, "words": [["这", 9000, 9400], ["里", 9400, 9800]]}
+    ]},
+    "ties": {"about": "两行同起点，后一行为准；第一行后又与下一行重叠", "lines": [
+      {"at": 1000, "end": 1900, "timed": true, "words": [["低", 1000, 1400]]},
+      {"at": 1000, "end": 3000, "timed": true, "words": [["高", 1000, 1500], ["音", 1500, 3000]]},
+      {"at": 2000, "end": 3000, "timed": true, "words": [["接", 2000, 2400], ["上", 2400, 2800]]}
+    ]},
+    "lines": {"about": "只有行级时间，词时间是平均估算的", "lines": [
+      {"at": 0, "end": 2000, "timed": false, "words": [["只", 0, 850], ["有", 850, 1700]]},
+      {"at": 2000, "end": 4000, "timed": false, "words": [["行", 2000, 2850], ["时", 2850, 3700]]}
+    ]},
+    "syllables": {"about": "一个英文词拆成几个音节，后面跟标点", "lines": [
+      {"at": 1000, "end": 3000, "timed": true, "words": [["beau", 1000, 1200], ["ti", 1200, 1400], ["ful", 1400, 1600], ["! ", 1600, 1600], ["day", 2000, 2400]]}
+    ]},
+    "plain": {"about": "纯文本，没有时间", "plain": true, "lines": [{"text": "没有时间"}, {"text": "的歌词"}]},
+    "none": {"about": "没有歌词", "lines": []}
+  },
+  "cases": [
+    {"name": "L01 正常逐词", "track": "words", "style": "soft-band", "level": "large", "points": [
+      {"at": 999, "why": "首词前：第一句在阅读位置，按预告亮度", "frame": {"line": -1, "anchor": 0, "from": 0, "next": 0, "reason": "", "quiet": null}, "lines": {"0": {"focus": 0, "alpha": 0.62, "lag": 0}}, "words": {"0:0": {"fill": 0, "band": 0}}, "next": {"moving": false, "wake": 1000}},
+      {"at": 1054, "why": "交接 .45·240=108，一半处 s(.5)=.5；带 s(54/80)=.675²·1.65；54/400", "frame": {"line": 0, "next": 1}, "lines": {"0": {"focus": 0.5, "alpha": 0.81, "lag": 0, "unsung": 0.46, "sung": 0.72}}, "words": {"0:0": {"fill": 0.135, "band": 0.75178125}}},
+      {"at": 1200, "why": "词中", "lines": {"0": {"focus": 1, "alpha": 1}}, "words": {"0:0": {"fill": 0.5, "band": 1, "lift": 0, "scale": 1, "glow": 0}, "0:1": {"fill": 0, "band": 0}}, "next": {"moving": true}},
+      {"at": 1400, "why": "紧接的词从上一词剩下的亮度继续，不闪", "words": {"0:0": {"fill": 1, "band": 0}, "0:1": {"fill": 0, "band": 1}}},
+      {"at": 1890, "why": "停顿：带停在词尾，180 的一半", "words": {"0:1": {"fill": 1, "band": 0.5}, "0:2": {"fill": 0, "band": 0}}, "next": {"moving": true}},
+      {"at": 1980, "why": "带散尽，静止等下一词", "words": {"0:1": {"fill": 1, "band": 0}, "0:2": {"fill": 0, "band": 0}}, "next": {"moving": false, "wake": 2200}},
+      {"at": 2780, "why": "句末散尽，等下一句", "next": {"moving": false, "wake": 3000}},
+      {"at": 3054, "why": "换句一半的光", "frame": {"line": 1, "anchor": 1, "from": 0, "next": 2}, "lines": {"0": {"focus": 0.5, "alpha": 0.75}, "1": {"focus": 0.5, "alpha": 0.81}}},
+      {"at": 3120, "why": "位移 240 的一半；第三句 .5→.62", "lines": {"0": {"focus": 0, "alpha": 0.5, "lag": 0.5}, "1": {"focus": 1, "alpha": 1, "lag": 0.5}, "2": {"alpha": 0.56, "lag": 0.5}}},
+      {"at": 3240, "why": "换句结束", "lines": {"0": {"lag": 0}, "1": {"lag": 0, "scale": 1, "shift": 0, "slot": 0, "blur": 0}, "2": {"alpha": 0.62, "lag": 0}}},
+      {"at": 6200, "why": "最后一字唱完", "words": {"2:2": {"fill": 1, "band": 1}}, "next": {"moving": true, "wake": null}},
+      {"at": 6380, "why": "最后一行收尾后不再要帧", "frame": {"line": 2, "next": -1}, "lines": {"2": {"focus": 1, "alpha": 1}}, "words": {"2:2": {"fill": 1, "band": 0}}, "next": {"moving": false, "wake": null}}
+    ]},
+    {"name": "L01 中档", "track": "words", "style": "soft-band", "level": "medium", "points": [{"at": 1200, "why": ".6+.4·.5", "words": {"0:0": {"band": 0.8}}}]},
+    {"name": "L01 小档", "track": "words", "style": "soft-band", "level": "small", "points": [{"at": 1200, "why": ".6", "words": {"0:0": {"band": 0.6}}}]},
+    {"name": "L01 密集减弱", "track": "fast", "style": "soft-band", "level": "large", "points": [{"at": 1080, "why": "s(80/160)=.5", "words": {"0:0": {"band": 0}, "0:1": {"band": 0.5}}}]},
+    {"name": "L02 正常逐词", "track": "words", "style": "lift", "level": "large", "points": [
+      {"at": 1060, "why": "升 min(120,.4·400)=120 的一半", "words": {"0:0": {"lift": 0.03, "scale": 1.025, "fill": 0.15, "band": 0, "glow": 0}}},
+      {"at": 1120, "why": "到顶", "words": {"0:0": {"lift": 0.06, "scale": 1.05}}},
+      {"at": 1400, "why": "词尾仍在顶，下一词刚起", "words": {"0:0": {"lift": 0.06}, "0:1": {"lift": 0}}},
+      {"at": 1490, "why": "落 180 的一半；升 s(.75)=.84375", "words": {"0:0": {"lift": 0.03, "scale": 1.025}, "0:1": {"lift": 0.050625, "scale": 1.0421875}}},
+      {"at": 1580, "why": "落回", "words": {"0:0": {"lift": 0, "scale": 1}, "0:1": {"lift": 0.06}}},
+      {"at": 1980, "why": "停顿静止", "words": {"0:1": {"lift": 0, "scale": 1}}, "next": {"moving": false, "wake": 2200}}
+    ]},
+    {"name": "L02 中档", "track": "words", "style": "lift", "level": "medium", "points": [{"at": 1200, "why": ".03+.015；.02+.015", "words": {"0:0": {"lift": 0.045, "scale": 1.035}}}]},
+    {"name": "L02 小档", "track": "words", "style": "lift", "level": "small", "points": [{"at": 1200, "why": "下限", "words": {"0:0": {"lift": 0.03, "scale": 1.02}}}]},
+    {"name": "L02 音节同抬", "track": "syllables", "style": "lift", "level": "large", "points": [
+      {"at": 1060, "why": "beautiful! 作为一个 600 的词抬起，未唱到的音节同时动，填充仍逐音节", "words": {"0:0": {"lift": 0.03, "fill": 0.3}, "0:1": {"lift": 0.03, "fill": 0}, "0:2": {"lift": 0.03}, "0:3": {"lift": 0.03}, "0:4": {"lift": 0}}},
+      {"at": 1690, "why": "整词一起落", "words": {"0:0": {"lift": 0.03}, "0:3": {"lift": 0.03, "fill": 1}}, "next": {"moving": true}},
+      {"at": 1780, "why": "落定", "words": {"0:0": {"lift": 0}}, "next": {"moving": false, "wake": 2000}}
+    ]},
+    {"name": "L03 长音", "track": "held", "style": "afterglow", "level": "large", "points": [
+      {"at": 1120, "why": "300 的词只有 .2；120 时开满", "words": {"0:0": {"glow": 0.2, "reach": 1, "lift": 0, "band": 0}}},
+      {"at": 1700, "why": "开 min(1200,800)=800 的一半；填充 400/3000", "words": {"0:1": {"glow": 0.5, "reach": 0.5, "fill": 0.133333333, "scale": 1}}, "next": {"moving": true}},
+      {"at": 2100, "why": "开满", "words": {"0:1": {"glow": 1, "reach": 1}}},
+      {"at": 3200, "why": "收拢一半：(1+.25)/2，(1+.4)/2", "words": {"0:1": {"glow": 0.625, "reach": 0.7}}},
+      {"at": 4300, "why": "唱完留 .25", "words": {"0:1": {"glow": 0.25, "reach": 0.4, "fill": 1}}},
+      {"at": 4650, "why": "余光 min(1050,700)=700 的一半", "words": {"0:1": {"glow": 0.125, "reach": 0.4}}},
+      {"at": 5000, "why": "余光散尽，等下一句", "words": {"0:1": {"glow": 0, "reach": 0}}, "next": {"moving": false, "wake": 6000}},
+      {"at": 12000, "why": "延音最多按 6 秒算，填充仍走真实时间", "words": {"1:0": {"glow": 0.25, "fill": 0.5}}},
+      {"at": 12700, "why": "余光已散，填充还在走", "words": {"1:0": {"glow": 0}}, "next": {"moving": true}},
+      {"at": 18000, "why": "全部结束", "words": {"1:0": {"fill": 1, "glow": 0}}, "next": {"moving": false, "wake": null}}
+    ]},
+    {"name": "L03 中档", "track": "held", "style": "afterglow", "level": "medium", "points": [{"at": 2100, "why": ".5+.25", "words": {"0:1": {"glow": 0.75, "reach": 1}}}]},
+    {"name": "L03 密集减弱", "track": "fast", "style": "afterglow", "level": "large", "points": [{"at": 1532, "why": ".2·s(80/300)，开满在 .4·80=32", "words": {"1:0": {"glow": 0.035081481, "reach": 1}}}]},
+    {"name": "L04 换句", "track": "words", "style": "line-wave", "level": "large", "points": [
+      {"at": 3000, "why": "换句开始，谁都没动", "lines": {"0": {"lag": 1}, "1": {"lag": 1}, "2": {"lag": 1}}, "next": {"moving": true}},
+      {"at": 3028, "why": "当前句先走 (332/360)³，邻行 28 后才动", "lines": {"0": {"lag": 1}, "1": {"lag": 0.784344307}, "2": {"lag": 1}}},
+      {"at": 3180, "why": "(1/2)³；(208/360)³", "lines": {"0": {"lag": 0.192877915}, "1": {"lag": 0.125}, "2": {"lag": 0.192877915}}},
+      {"at": 3360, "why": "当前句先到；(28/360)³", "lines": {"1": {"lag": 0}, "2": {"lag": 0.000470508}}},
+      {"at": 3388, "why": "邻行到位", "lines": {"0": {"lag": 0, "alpha": 0.5}, "2": {"lag": 0, "alpha": 0.62}}}
+    ]},
+    {"name": "L04 小档", "track": "words", "style": "line-wave", "level": "small", "points": [{"at": 3012, "why": "邻行晚 12", "lines": {"0": {"lag": 1}, "1": {"lag": 0.903296296}}}]},
+    {"name": "L04 密集压缩", "track": "fast", "style": "line-wave", "level": "large", "points": [
+      {"at": 1800, "why": "每句 500，换句须在 .6·500=300 内全部完成", "lines": {"0": {"lag": 0}, "1": {"lag": 0}, "2": {"lag": 0}, "3": {"lag": 0}}},
+      {"at": 1820, "why": "唱完即停", "next": {"moving": false, "wake": 2000}}
+    ]},
+    {"name": "L05 接替", "track": "words", "style": "pair", "level": "large", "points": [
+      {"at": 500, "why": "首词前两行已就位", "lines": {"0": {"slot": 0, "alpha": 0.62, "scale": 1}, "1": {"slot": 1, "alpha": 0.62, "scale": 0.84}, "2": {"slot": 2, "alpha": 0}}},
+      {"at": 3081, "why": "光交接 .45·360=162 的一半", "lines": {"0": {"focus": 0.5, "alpha": 0.5}, "1": {"focus": 0.5, "alpha": 0.81}, "2": {"alpha": 0}}},
+      {"at": 3180, "why": "位移一半；新预告 .4·360 后才进，s(36/216)·.62", "lines": {"0": {"slot": -0.5, "alpha": 0, "scale": 0.92}, "1": {"slot": 0.5, "alpha": 1, "scale": 0.92}, "2": {"slot": 1.5, "alpha": 0.045925926, "scale": 0.84}}},
+      {"at": 3360, "why": "接替完成", "lines": {"0": {"slot": -1, "alpha": 0}, "1": {"slot": 0, "scale": 1}, "2": {"slot": 1, "alpha": 0.62}}},
+      {"at": 6500, "why": "最后一行没有预告", "frame": {"next": -1}, "lines": {"1": {"slot": -1, "alpha": 0}, "2": {"slot": 0, "alpha": 1}}, "next": {"moving": false, "wake": null}}
+    ]},
+    {"name": "L06 移交", "track": "words", "style": "focus", "level": "large", "points": [
+      {"at": 2000, "why": "静止层次", "lines": {"0": {"scale": 1, "shift": 0, "alpha": 1}, "1": {"scale": 0.88, "shift": 0.25, "alpha": 0.62, "blur": 0}, "2": {"scale": 0.84, "shift": 0.25, "alpha": 0.46, "blur": 0.4}}},
+      {"at": 3240, "why": "480 的一半，各量走到中点", "lines": {"0": {"scale": 0.94, "shift": -0.125, "alpha": 0.62, "lag": 0.5}, "1": {"scale": 0.94, "shift": 0.125, "alpha": 1}, "2": {"scale": 0.86, "shift": 0.25, "alpha": 0.54, "blur": 0.2}}},
+      {"at": 3480, "why": "移交完成", "lines": {"0": {"scale": 0.88, "shift": -0.25}, "1": {"scale": 1, "shift": 0, "lag": 0}}}
+    ]},
+    {"name": "L06 小档", "track": "words", "style": "focus", "level": "small", "points": [{"at": 2000, "why": "下限", "lines": {"1": {"scale": 0.94, "shift": 0.12}}}]},
+    {"name": "前奏与间奏", "track": "break", "style": "soft-band", "level": "large", "points": [
+      {"at": -200, "why": "偏移后可以小于零", "frame": {"line": -1, "quiet": null}, "next": {"moving": false, "wake": 0}},
+      {"at": 100, "why": "前奏 8 秒，从 0 起提示", "frame": {"line": -1, "quiet": [0, 8000]}, "next": {"moving": false, "wake": 8000}},
+      {"at": 8000, "why": "起唱，提示结束", "frame": {"line": 0, "quiet": null}},
+      {"at": 10999, "why": "句末后不到 1 秒，不提示，也不放光", "frame": {"quiet": null}, "lines": {"0": {"focus": 1}}, "next": {"moving": false, "wake": 11000}},
+      {"at": 11120, "why": "句子退下 240 的一半", "frame": {"line": 0, "quiet": [11000, 20000]}, "lines": {"0": {"focus": 0.5, "alpha": 0.81}}, "next": {"moving": true}},
+      {"at": 11240, "why": "间奏里静止", "lines": {"0": {"focus": 0, "alpha": 0.62, "lag": 0}}, "next": {"moving": false, "wake": 20000}},
+      {"at": 20054, "why": "已退下的句子不会再亮：.62→.5 的一半", "lines": {"0": {"focus": 0, "alpha": 0.56}, "1": {"focus": 0.5}}}
+    ]},
+    {"name": "空行", "track": "blank", "style": "focus", "level": "large", "points": [
+      {"at": 3500, "why": "空行不占阅读位置，下一句跳过它", "frame": {"line": 0, "next": 2, "quiet": null}, "lines": {"0": {"focus": 1}, "2": {"scale": 0.88, "alpha": 0.62}}, "next": {"moving": false, "wake": 4000}},
+      {"at": 4000, "why": "上一句在 3000 结束，加 1 秒", "frame": {"line": 0, "quiet": [4000, 9000]}},
+      {"at": 9000, "why": "从 0 直接到 2", "frame": {"line": 2, "from": 0, "next": -1}}
+    ]},
+    {"name": "同起点与行重叠", "track": "ties", "style": "soft-band", "level": "large", "points": [
+      {"at": 1000, "why": "后一行为准，没有从前一行走来的位移", "frame": {"line": 1, "from": 1, "next": 2}, "lines": {"0": {"focus": 0}, "1": {"lag": 0}}},
+      {"at": 2054, "why": "上一句没唱完：填充照走 554/1500，光与带一起退一半", "lines": {"1": {"focus": 0.5}, "2": {"focus": 0.5}}, "words": {"1:1": {"fill": 0.369333333, "band": 0.5}}},
+      {"at": 2108, "why": "光已交出", "lines": {"1": {"focus": 0}}, "words": {"1:1": {"fill": 1, "band": 0}}}
+    ]},
+    {"name": "异常词时间", "track": "odd", "style": "soft-band", "level": "large", "points": [
+      {"at": 1200, "why": "重叠：前一词到 1400 为止", "words": {"0:0": {"fill": 0.5}}},
+      {"at": 1400, "why": "后一词开始", "words": {"0:0": {"fill": 1}, "0:1": {"fill": 0}}},
+      {"at": 1999, "why": "零时长词未到", "words": {"0:2": {"fill": 0}}},
+      {"at": 2000, "why": "零时长词立刻唱完，不带光；带由后一词接着", "words": {"0:2": {"fill": 1, "band": 0}, "0:3": {"fill": 0, "band": 1}}},
+      {"at": 2020, "why": "20 的短词夹在长词间不闪：1 向 s(20/160) 走 s(20/80)=.15625", "words": {"0:3": {"fill": 1, "band": 0}, "0:4": {"band": 0.850463867}}},
+      {"at": 4000, "why": "同起点：前一词没有时间", "words": {"1:0": {"fill": 1, "band": 0}, "1:1": {"fill": 0}}},
+      {"at": 4400, "why": "400/800", "words": {"1:1": {"fill": 0.5}}},
+      {"at": 4950, "why": "倒序的词不能提前", "words": {"1:2": {"fill": 0}, "1:3": {"fill": 0}}},
+      {"at": 5600, "why": "都唱完", "words": {"1:2": {"fill": 1}, "1:3": {"fill": 1}}}
+    ]},
+    {"name": "只有行级时间", "track": "lines", "style": "soft-band", "level": "large", "points": [
+      {"at": -100, "why": "负偏移：0 开始的句子还没唱", "frame": {"line": -1, "reason": "line-timing"}, "next": {"moving": false, "wake": 0}},
+      {"at": 400, "why": "不拿估算冒充逐字：整行亮，没有带", "frame": {"line": 0, "reason": "line-timing"}, "lines": {"0": {"focus": 1, "unsung": 1, "sung": 1}}, "words": {"0:0": {"fill": 1, "band": 0}, "0:1": {"fill": 1, "band": 0}}, "next": {"moving": false, "wake": 2000}}
+    ]},
+    {"name": "行级时间仍有换句效果", "track": "lines", "style": "line-wave", "level": "large", "points": [{"at": 2180, "why": "(1/2)³", "lines": {"1": {"lag": 0.125}}}]},
+    {"name": "整行亮起", "track": "words", "style": "lift", "level": "large", "wholeLine": true, "points": [
+      {"at": 1300, "why": "逐词效果让位", "frame": {"line": 0, "reason": "whole-line"}, "lines": {"0": {"focus": 1, "unsung": 1, "sung": 1}}, "words": {"0:0": {"fill": 1, "lift": 0, "scale": 1}, "0:2": {"fill": 1}}, "next": {"moving": false, "wake": 3000}}
+    ]},
+    {"name": "精简", "track": "words", "style": "lift", "level": "large", "mode": "lite", "points": [
+      {"at": 1036, "why": ".45·160=72 的一半", "lines": {"0": {"focus": 0.5}}, "words": {"0:0": {"fill": 0.09, "lift": 0, "scale": 1}}},
+      {"at": 1200, "why": "填充保留，装饰没有", "words": {"0:0": {"fill": 0.5, "lift": 0}}, "next": {"moving": true}},
+      {"at": 1800, "why": "没有尾巴，立即停", "next": {"moving": false, "wake": 2200}},
+      {"at": 3080, "why": "160 的一半", "lines": {"0": {"lag": 0.5}, "1": {"lag": 0.5}}}
+    ]},
+    {"name": "精简的波浪不错开", "track": "words", "style": "line-wave", "level": "large", "mode": "lite", "points": [{"at": 3080, "why": "160 的一半，各行一致", "lines": {"0": {"lag": 0.5}, "1": {"lag": 0.5}, "2": {"lag": 0.5}}}]},
+    {"name": "精简的聚焦按小档层次", "track": "words", "style": "focus", "level": "large", "mode": "lite", "points": [{"at": 2000, "why": "静态层次保留", "lines": {"1": {"scale": 0.94, "shift": 0.12}}}]},
+    {"name": "关闭或减少动效", "track": "words", "style": "soft-band", "level": "large", "mode": "still", "points": [
+      {"at": 1000, "why": "一步到位：整词亮，等下一词", "lines": {"0": {"focus": 1, "alpha": 1, "unsung": 0.46, "sung": 1}}, "words": {"0:0": {"fill": 1, "band": 0}, "0:1": {"fill": 0}}, "next": {"moving": false, "wake": 1400}},
+      {"at": 3000, "why": "换句没有过渡", "lines": {"0": {"focus": 0, "alpha": 0.5, "lag": 0}, "1": {"focus": 1, "lag": 0}}, "next": {"moving": false, "wake": 3400}}
+    ]},
+    {"name": "关闭时双行仍是双行", "track": "words", "style": "pair", "level": "large", "mode": "still", "points": [{"at": 3000, "why": "只换位置，不移动", "lines": {"0": {"slot": -1, "alpha": 0}, "1": {"slot": 0}, "2": {"slot": 1, "alpha": 0.62}}}]},
+    {"name": "纯文本", "track": "plain", "style": "focus", "level": "large", "points": [{"at": 5000, "why": "不伪造进度，都可读，不要帧", "frame": {"line": -1, "anchor": -1, "next": -1, "reason": "plain", "quiet": null}, "lines": {"0": {"focus": 0, "alpha": 1, "scale": 1}, "1": {"alpha": 1}}, "next": {"moving": false, "wake": null}}]},
+    {"name": "无歌词", "track": "none", "style": "pair", "level": "large", "points": [{"at": 5000, "why": "没有内容", "frame": {"line": -1, "anchor": -1, "next": -1, "reason": "empty", "quiet": null}, "next": {"moving": false, "wake": null}}]}
+  ],
+  "redirect": [
+    {"mode": "full", "elapsed": 0, "want": 1}, {"mode": "full", "elapsed": 120, "want": 0.5}, {"mode": "full", "elapsed": 240, "want": 0},
+    {"mode": "lite", "elapsed": 60, "want": 0.5}, {"mode": "lite", "elapsed": 120, "want": 0}, {"mode": "still", "elapsed": 0, "want": 0}
+  ],
+  "fit": [[1.05, 1, 1.05], [1.05, 6, 1.02], [1, 3, 1], [1.05, 0, 1]]
+}

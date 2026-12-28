@@ -231,6 +231,14 @@ func (a *app) startLibrary(path string, post func(func())) {
 					a.rejectPlaylistReorder(c, lists, err)
 					return
 				}
+				if c.kind == "remove" && c.rows != nil && errors.Is(err, library.ErrPlaylistChanged) {
+					a.say("library", "歌单已更新，请重新选择要移除的歌曲")
+					return
+				}
+				if c.kind == "remove" && c.rows != nil && errors.Is(err, library.ErrRowsUnidentified) {
+					a.say("library", "歌单里有无法识别的歌曲，暂时不能单独移除其中一份")
+					return
+				}
 				if c.kind == "playlist_import" && c.importCmd != nil {
 					a.playlistImportWriteFailed(c.importCmd)
 				}
@@ -324,8 +332,8 @@ func (a *app) rejectPlaylistReorder(c libraryCommand, lists []model.Playlist, er
 		}
 		a.plView.matched = false
 	}
-	if errors.Is(err, library.ErrPlaylistChanged) {
-		a.say("library", library.ErrPlaylistChanged.Error())
+	if errors.Is(err, library.ErrPlaylistChanged) || errors.Is(err, library.ErrRowsUnidentified) {
+		a.say("library", err.Error())
 	} else {
 		a.say("library", "未能保存歌单顺序，请检查磁盘空间和权限")
 	}
@@ -350,6 +358,9 @@ func (a *app) tryChangeLibrary(c libraryCommand) bool {
 	case "like", "add", "create", "play":
 		c.tracks = a.onlineSongs(c.tracks)
 	case "remove":
+		if c.rows != nil {
+			break // by row: each is named as it is stored
+		}
 		// A row relinked to the file itself goes too.
 		for _, t := range c.tracks {
 			if online := a.onlineSong(t); online.LocalPath != t.LocalPath {
@@ -502,9 +513,9 @@ func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
 			})
 		}
 	case "add", "remove", "undo_remove":
-		if c.kind == "remove" && added == -1 && len(c.tracks) == 1 && c.original != nil {
+		if c.kind == "remove" && added == -1 && len(c.tracks) == 1 && c.original != nil && (c.rows == nil || c.gone != nil) {
 			a.offerUndo("已从歌单移除："+c.tracks[0].Name, func() {
-				a.changeLibrary(libraryCommand{kind: "undo_remove", id: c.id, tracks: c.tracks, original: c.original})
+				a.changeLibrary(libraryCommand{kind: "undo_remove", id: c.id, tracks: c.tracks, original: c.original, rows: c.rows, gone: c.gone})
 			})
 			return
 		}

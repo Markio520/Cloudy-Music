@@ -259,6 +259,11 @@ func (a *app) settingsNowPlayingPage(k *settingsKit) {
 		})
 	})
 	k.group("歌词", func() {
+		k.row("歌词动效", "歌词随歌声怎样动：经典、柔光跟唱、轻抬、余韵、行间波浪、双行接唱、聚焦", func() {
+			if k.secondary("lyric-motion", motionLabel(s.LyricMotion), nil, false).Clicked() {
+				a.openMotionPick()
+			}
+		})
 		k.row("歌词排版", "滚动，或当前句居中、上下沿圆弧排开的透视", func() {
 			i := 0
 			if s.LyricPerspective {

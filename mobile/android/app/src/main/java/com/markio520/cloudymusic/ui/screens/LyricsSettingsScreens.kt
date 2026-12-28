@@ -20,6 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.model.KaraokeStyle
 import com.markio520.cloudymusic.model.LyricDisplayMode
+import com.markio520.cloudymusic.model.LyricMotionStyle
 import com.markio520.cloudymusic.model.LyricsUserPrefs
 import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
 import com.markio520.cloudymusic.overlay.FloatingStyle
@@ -48,6 +53,7 @@ import com.markio520.cloudymusic.ui.components.GroupRow
 import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.PageTopBar
 import com.markio520.cloudymusic.ui.components.sideInsets
+import com.markio520.cloudymusic.ui.player.LyricStyleSheet
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import kotlin.math.abs
@@ -75,7 +81,10 @@ fun LyricsSettingsScreen(
     onSetFontScale: (Float) -> Unit,
     onSetCentered: (Boolean) -> Unit,
     onSetKaraokeStyle: (KaraokeStyle) -> Unit,
+    onSetMotionStyle: (String) -> Unit = {},
 ) = LyricsPage("歌词", onBack) {
+    var picking by remember { mutableStateOf(false) }
+    if (picking) LyricStyleSheet(prefs, onSave = onSetMotionStyle, onDismiss = { picking = false })
     GroupCard {
         ChoiceRow(title = "显示内容") {
             DesktopSegmentedControl(LyricDisplayMode.entries.map { it to it.label }, prefs.displayMode, onSetDisplayMode)
@@ -83,6 +92,10 @@ fun LyricsSettingsScreen(
         ChoiceRow(title = "对齐", divider = true) {
             DesktopSegmentedControl(listOf(false to "靠左", true to "居中"), prefs.centered, onSetCentered)
         }
+        GroupRow(
+            title = "歌词动效", value = LyricMotionStyle.fromStorage(prefs.motionStyle).label, divider = true,
+            onClick = { picking = true },
+        )
         // 整行亮起, switched on in the player, overrides it.
         if (!prefs.wholeLine) ChoiceRow(title = "逐字动效", divider = true) {
             DesktopSegmentedControl(KaraokeStyle.entries.map { it to it.label }, prefs.karaokeStyle, onSetKaraokeStyle)

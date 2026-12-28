@@ -2,10 +2,14 @@ package app
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
+	"github.com/Markio520/Cloudy-Music/internal/library"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
@@ -136,10 +140,19 @@ type batchSelection struct {
 	// anchor is the song last clicked without Shift: a Shift-click chooses
 	// the songs from it to the one clicked, as in Explorer.
 	anchor        trackKey
+	anchorRow     int // where the anchor was among the songs shown
 	confirmRemove bool
 	removing      []model.Track
-	rev           int // counts the changes to selected
-	sum           batchSum
+	removeRows    []int         // those of removing by row, of removeFrom; nil to remove by song
+	removeFrom    []model.Track // the playlist as the removal was asked
+	// copies says which rows are chosen of a song the playlist lists more
+	// than once; a chosen song not in it has every copy chosen. copiesOf is
+	// the list those rows are of.
+	copies   map[trackKey]map[int]bool
+	copiesOf []model.Track
+	places   rowPlaces
+	rev      int // counts the changes to selected
+	sum      batchSum
 }
 
 // batchSum is what the bar says of the songs chosen, worked out as they or
@@ -165,7 +178,7 @@ func (a *app) batchSumOf(tracks []model.Track) batchSum {
 	if len(b.selected) > 0 {
 		for i := range tracks {
 			tr := &tracks[i]
-			if !b.selected[keyOfTrack(tr)] {
+			if !a.chosenAt(tr, i) {
 				continue
 			}
 			want.n++
@@ -254,25 +267,279 @@ func (a *app) batchEntry(c *ui.Context) {
 // chosenOf returns those of tracks chosen.
 func (a *app) chosenOf(tracks []model.Track) []model.Track {
 	var out []model.Track
-	for _, tr := range tracks {
-		if a.batch.selected[keyOfTrack(&tr)] {
-			out = append(out, tr)
+	for i := range tracks {
+		if a.chosenRow(tracks, i) {
+			out = append(out, tracks[i])
 		}
 	}
 	return out
 }
 
-func (a *app) toggleBatch(id trackKey) {
+// rowList is the playlist whose rows are chosen one by one: the listener's
+// own, outside the order mode, which moves songs with their copies.
+func (a *app) rowList() *model.Playlist {
+	id := a.route.id
+	if a.batch.order || id <= 0 || !a.batchActive(id) {
+		return nil
+	}
+	return a.localPlaylist(id)
+}
+
+// rowPlaces keeps what listRows and copyRows worked out, for a list and the
+// songs of it that show: both are new slices when they change.
+type rowPlaces struct {
+	list, shown trackSpan
+	rows        []int
+	of          trackSpan
+	copies      map[trackKey][]int
+}
+
+// listRows says which row of pl each of tracks, its songs as they show, is;
+// nil if that cannot be told. Filtering and sorting run again over copies
+// that carry their rows where neither looks.
+func (a *app) listRows(pl *model.Playlist, tracks []model.Track) []int {
+	c := &a.batch.places
+	if list, shown := spanOf(pl.Tracks), spanOf(tracks); c.list != list || c.shown != shown {
+		c.list, c.shown, c.rows = list, shown, a.findRows(pl, tracks)
+	}
+	return c.rows
+}
+
+func (a *app) findRows(pl *model.Playlist, tracks []model.Track) []int {
+	if len(tracks) == 0 || len(pl.Tracks) == 0 {
+		return nil
+	}
+	rows := make([]int, 0, len(tracks))
+	if &tracks[0] == &pl.Tracks[0] {
+		for i := range tracks {
+			rows = append(rows, i)
+		}
+		return rows
+	}
+	v := &a.plView
+	q := strings.ToLower(strings.TrimSpace(v.query))
+	var shown []model.Track
+	for i, tr := range pl.Tracks {
+		if q == "" || strings.Contains(trackWords(&tr), q) {
+			tr.CustomLyrics = strconv.Itoa(i)
+			shown = append(shown, tr)
+		}
+	}
+	a.sortShown(shown)
+	var groups []albumGroup
+	switch v.sort {
+	case sortAlbum:
+		groups = albumGroups(shown)
+	case sortArtist:
+		groups = artistGroups(shown)
+	}
+	if v.album != "" {
+		if k := slices.IndexFunc(groups, func(g albumGroup) bool { return g.key == v.album }); k >= 0 {
+			shown = shown[groups[k].start : groups[k].start+groups[k].n]
+		}
+	}
+	if len(shown) != len(tracks) {
+		return nil
+	}
+	for i := range shown {
+		row, err := strconv.Atoi(shown[i].CustomLyrics)
+		if err != nil || keyOfTrack(&tracks[i]) != keyOfTrack(&pl.Tracks[row]) {
+			return nil
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// copyRows are the rows of pl holding the song of key.
+func (a *app) copyRows(pl *model.Playlist, key trackKey) []int {
+	c := &a.batch.places
+	if of := spanOf(pl.Tracks); c.of != of {
+		c.of, c.copies = of, make(map[trackKey][]int, len(pl.Tracks))
+		for i := range pl.Tracks {
+			k := keyOfTrack(&pl.Tracks[i])
+			c.copies[k] = append(c.copies[k], i)
+		}
+	}
+	return c.copies[key]
+}
+
+// keepCopies drops the choice of single copies if the rows it names are no
+// longer what they were, so another copy is never taken for one chosen.
+func (a *app) keepCopies() {
+	b := &a.batch
+	pl := a.rowList()
+	if len(b.copies) == 0 || pl == nil || len(pl.Tracks) == len(b.copiesOf) && len(pl.Tracks) > 0 && &pl.Tracks[0] == &b.copiesOf[0] {
+		return
+	}
+	if library.SameRows(pl.Tracks, b.copiesOf) {
+		b.copiesOf = pl.Tracks
+		return
+	}
+	for key := range b.copies {
+		delete(b.selected, key)
+	}
+	b.copies, b.copiesOf, b.anchor = nil, nil, trackKey{}
+	b.rev++
+	a.say("selection", "歌单已更新，请重新选择重复的歌曲")
+}
+
+// excludeHidden drops the choice of what tracks, the songs shown, no longer
+// have, of single copies too, and reports whether anything was dropped. What
+// is dropped does not come back as the list shows it again.
+func (a *app) excludeHidden(tracks []model.Track) bool {
+	b := &a.batch
+	a.keepCopies()
+	visible := make(map[trackKey]bool, len(b.selected))
+	for i := range tracks {
+		if key := keyOfTrack(&tracks[i]); b.selected[key] {
+			visible[key] = true
+		}
+	}
+	dropped := len(visible) != len(b.selected)
+	b.selected = visible
+	for key := range b.copies {
+		if !visible[key] {
+			delete(b.copies, key)
+		}
+	}
+	if pl := a.rowList(); pl != nil && len(visible) > 0 {
+		if rows := a.listRows(pl, tracks); len(rows) > 0 {
+			shown := make(map[int]bool, len(rows))
+			for _, row := range rows {
+				shown[row] = true
+			}
+			for key := range visible {
+				all := a.copyRows(pl, key)
+				if len(all) < 2 {
+					continue
+				}
+				set, single := b.copies[key]
+				kept := map[int]bool{}
+				for _, row := range all {
+					if shown[row] && (!single || set[row]) {
+						kept[row] = true
+					}
+				}
+				had := len(all)
+				if single {
+					had = len(set)
+				}
+				if len(kept) == had {
+					continue
+				}
+				dropped = true
+				if b.copies == nil {
+					b.copies = map[trackKey]map[int]bool{}
+				}
+				b.copies[key], b.copiesOf = kept, pl.Tracks
+				if len(kept) == 0 {
+					delete(b.copies, key)
+					delete(b.selected, key)
+				}
+			}
+		}
+	}
+	if dropped {
+		b.rev++
+		b.anchor = trackKey{}
+	}
+	return dropped
+}
+
+// chosenAt reports whether tr, the at-th song shown, is chosen.
+func (a *app) chosenAt(tr *model.Track, at int) bool {
+	key := keyOfTrack(tr)
+	if !a.batch.selected[key] {
+		return false
+	}
+	a.keepCopies()
+	chosen, single := a.batch.copies[key]
+	if !single {
+		return a.batch.selected[key]
+	}
+	pl := a.rowList()
+	if pl == nil {
+		return true
+	}
+	rows := a.listRows(pl, a.shownTracks)
+	return at >= 0 && at < len(rows) && chosen[rows[at]]
+}
+
+// chosenRow is chosenAt for the i-th of tracks, which are those shown or the
+// playlist itself.
+func (a *app) chosenRow(tracks []model.Track, i int) bool {
+	key := keyOfTrack(&tracks[i])
+	if !a.batch.selected[key] {
+		return false
+	}
+	a.keepCopies()
+	chosen, single := a.batch.copies[key]
+	if !single {
+		return a.batch.selected[key]
+	}
+	pl := a.rowList()
+	if pl == nil {
+		return true
+	}
+	rows := a.listRows(pl, tracks)
+	return i < len(rows) && chosen[rows[i]]
+}
+
+// chooseRow chooses the at-th of tracks or lets it go: its own row alone if
+// the playlist lists the song more than once.
+func (a *app) chooseRow(tracks []model.Track, at int, choose bool) {
+	b := &a.batch
+	key := keyOfTrack(&tracks[at])
+	if pl := a.rowList(); pl != nil {
+		a.keepCopies()
+		all := a.copyRows(pl, key)
+		var rows []int
+		if len(all) > 1 {
+			rows = a.listRows(pl, tracks)
+		}
+		if at < len(rows) {
+			set, single := b.copies[key]
+			if !single || !b.selected[key] {
+				set = map[int]bool{}
+				if b.selected[key] {
+					for _, row := range all {
+						set[row] = true
+					}
+				}
+			}
+			if choose {
+				set[rows[at]] = true
+			} else {
+				delete(set, rows[at])
+			}
+			if b.copies == nil {
+				b.copies = map[trackKey]map[int]bool{}
+			}
+			b.copies[key], b.copiesOf = set, pl.Tracks
+			if len(set) == 0 {
+				delete(b.copies, key)
+				delete(b.selected, key)
+			} else {
+				b.selected[key] = true
+			}
+			return
+		}
+	}
+	if choose {
+		b.selected[key] = true
+	} else {
+		delete(b.selected, key)
+	}
+}
+
+func (a *app) toggleBatch(tracks []model.Track, at int) {
 	if !a.batch.on {
 		return
 	}
-	if a.batch.selected[id] {
-		delete(a.batch.selected, id)
-	} else {
-		a.batch.selected[id] = true
-	}
+	a.chooseRow(tracks, at, !a.chosenRow(tracks, at))
 	a.batch.rev++
-	a.batch.anchor = id
+	a.batch.anchor, a.batch.anchorRow = keyOfTrack(&tracks[at]), at
 	a.redraw()
 }
 
@@ -285,25 +552,26 @@ func (a *app) clickBatch(tracks []model.Track, at int, mods ui.Modifiers) {
 	}
 	from := -1
 	if mods&ui.Shift != 0 && a.batch.anchor != (trackKey{}) {
-		for i := range tracks {
-			if keyOfTrack(&tracks[i]) == a.batch.anchor {
-				from = i
-				break
+		// The row clicked if the song is still there, else its first copy.
+		if i := a.batch.anchorRow; i < len(tracks) && keyOfTrack(&tracks[i]) == a.batch.anchor {
+			from = i
+		} else {
+			for i := range tracks {
+				if keyOfTrack(&tracks[i]) == a.batch.anchor {
+					from = i
+					break
+				}
 			}
 		}
 	}
 	if from < 0 {
-		a.toggleBatch(keyOfTrack(&tracks[at]))
+		a.toggleBatch(tracks, at)
 		return
 	}
 	lo, hi := min(from, at), max(from, at)
-	choose := a.batch.selected[a.batch.anchor]
+	choose := a.chosenRow(tracks, from)
 	for i := lo; i <= hi; i++ {
-		if choose {
-			a.batch.selected[keyOfTrack(&tracks[i])] = true
-		} else {
-			delete(a.batch.selected, keyOfTrack(&tracks[i]))
-		}
+		a.chooseRow(tracks, i, choose)
 	}
 	a.batch.rev++
 	a.redraw()
@@ -311,8 +579,8 @@ func (a *app) clickBatch(tracks []model.Track, at int, mods ui.Modifiers) {
 
 func (a *app) batchCount(pl *model.Playlist) int {
 	n := 0
-	for _, tr := range pl.Tracks {
-		if a.batch.selected[keyOfTrack(&tr)] {
+	for i := range pl.Tracks {
+		if a.chosenRow(pl.Tracks, i) {
 			n++
 		}
 	}
@@ -334,7 +602,7 @@ func (a *app) downloadBatchSelectAll() {
 
 // chooseAll chooses every song of tracks, or none.
 func (a *app) chooseAll(tracks []model.Track, all bool) {
-	a.batch.selected = map[trackKey]bool{}
+	a.batch.selected, a.batch.copies, a.batch.copiesOf = map[trackKey]bool{}, nil, nil
 	a.batch.rev++
 	if all {
 		for i := range tracks {
@@ -371,10 +639,63 @@ func (a *app) batchCanRemove() bool {
 	return a.batchActive(pid) && pid > 0 && a.localPlaylist(pid) != nil
 }
 
+// rowAsked is the row of playlist pid whose song tr is, tr being one of the
+// songs shown; -1 if it is none of them.
+func (a *app) rowAsked(tr *model.Track, pid int64) int {
+	pl := a.localPlaylist(pid)
+	if pid <= 0 || pl == nil {
+		return -1
+	}
+	for i := range a.shownTracks {
+		if &a.shownTracks[i] == tr {
+			if rows := a.listRows(pl, a.shownTracks); i < len(rows) {
+				return rows[i]
+			}
+			break
+		}
+	}
+	return -1
+}
+
 // askRemoveChosen asks before those chosen of tracks leave the playlist.
 func (a *app) askRemoveChosen(tracks []model.Track) {
-	a.batch.removing = a.chosenOf(tracks)
-	a.batch.confirmRemove = true
+	b := &a.batch
+	b.removing = a.chosenOf(tracks)
+	b.removeRows, b.removeFrom = nil, nil
+	if pl := a.rowList(); pl != nil {
+		var rows []int
+		at := a.listRows(pl, tracks)
+		for i := range at {
+			if a.chosenRow(tracks, i) {
+				rows = append(rows, at[i])
+			}
+		}
+		if removeByRow(pl.Tracks, rows) {
+			b.removeRows, b.removeFrom = rows, slices.Clone(pl.Tracks)
+		}
+	}
+	b.confirmRemove = true
+}
+
+// removeByRow reports whether taking out the rows of tracks would leave
+// another copy of one of their songs, which removing by song takes too.
+func removeByRow(tracks []model.Track, rows []int) bool {
+	gone := make(map[int]bool, len(rows))
+	for _, row := range rows {
+		gone[row] = true
+	}
+	kept := map[string]bool{}
+	for i := range tracks {
+		if !gone[i] {
+			library.MarkIdentity(kept, &tracks[i])
+		}
+	}
+	for _, row := range rows {
+		if slices.ContainsFunc(tracks[row].IdentityKeys(), func(k string) bool { return kept[k] }) {
+			return true
+		}
+	}
+	return false
 }
 func (a *app) downloadBatchItems() []download.Item {
 	var out []download.Item
@@ -407,17 +728,7 @@ func (a *app) batchBar(c *ui.Context, foreground float32) {
 	first := firstTrack(a.shownTracks)
 	if a.rowsBatchActive() && !a.batch.order && len(a.batch.selected) > 0 && (a.batch.scopeFirst != first || a.batch.scopeCount != len(a.shownTracks)) {
 		a.batch.scopeFirst, a.batch.scopeCount = first, len(a.shownTracks)
-		visible := make(map[trackKey]bool, len(a.batch.selected))
-		for i := range a.shownTracks {
-			key := keyOfTrack(&a.shownTracks[i])
-			if a.batch.selected[key] {
-				visible[key] = true
-			}
-		}
-		if len(visible) != len(a.batch.selected) {
-			a.batch.selected = visible
-			a.batch.rev++
-			a.batch.anchor = trackKey{}
+		if a.excludeHidden(a.shownTracks) {
 			a.say("selection", "已排除不在当前列表中的选择")
 		}
 	}
@@ -626,7 +937,7 @@ func (a *app) removeBatchDialog(c *ui.Context) {
 				b.confirmRemove = false
 			}
 			if dangerButton(c.Key("ok"), "确认移除", iconTrash, !b.confirmRemove).Clicked() && b.confirmRemove && b.playlist > 0 && a.batchActive(b.playlist) {
-				if a.tryChangeLibrary(libraryCommand{kind: "remove", id: b.playlist, tracks: b.removing}) {
+				if a.tryChangeLibrary(libraryCommand{kind: "remove", id: b.playlist, tracks: b.removing, rows: b.removeRows, original: b.removeFrom}) {
 					a.cancelBatch()
 				} else {
 					b.confirmRemove = false

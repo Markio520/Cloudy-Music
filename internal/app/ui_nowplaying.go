@@ -11,6 +11,7 @@ import (
 
 	coverfile "github.com/Markio520/Cloudy-Music/internal/cover"
 	"github.com/Markio520/Cloudy-Music/internal/lyrics"
+	"github.com/Markio520/Cloudy-Music/internal/lyrics/motion"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
@@ -279,7 +280,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 		if h < 420 || w < 740 && h < 600 {
 			a.more.npPortrait = false
 			tabs := npTabsRow(c, w)
-			npFade(a.npReveal(tabs, pointerIn), npCalmFade(calm)).Children(func() { a.paneTabs(c, tabs) })
+			npFade(a.npReveal(tabs, pointerIn), npCalmFade(calm)).Children(func() { a.paneTabs(c, tabs); a.lyricMotionButton(c) })
 			ui.Column(c.Key("np-compact")).Grow(1).MinHeight(0).Padding(npTabsHeight+4, 14, 4, 14).Children(func() {
 				a.npCompactControls(c, tr, art, accent, calm)
 				a.more.npPaneW = w - 28
@@ -300,7 +301,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 		if a.npPortraitView(w, h) {
 			// Tall, the cover and the controls go over the lyrics (#74).
 			tabs := npTabsRow(c, w)
-			npFade(a.npReveal(tabs, pointerIn), npCalmFade(calm)).Children(func() { a.paneTabs(c, tabs) })
+			npFade(a.npReveal(tabs, pointerIn), npCalmFade(calm)).Children(func() { a.paneTabs(c, tabs); a.lyricMotionButton(c) })
 			a.npPortrait(c, tr, art, accent, w, h, calm)
 			return
 		}
@@ -340,7 +341,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 		padX := npSideX(w)
 		a.more.npPaneW = w - 2*padX - side - npGapX(w)
 		tabs := npTabsRow(c, w)
-		npFade(a.npReveal(tabs, pointerIn), npCalmFade(calm)).Children(func() { a.paneTabs(c, tabs) })
+		npFade(a.npReveal(tabs, pointerIn), npCalmFade(calm)).Children(func() { a.paneTabs(c, tabs); a.lyricMotionButton(c) })
 		row := ui.Row(c.Key("np-row")).Grow(1).Padding(0, padX, foot, padX).Gap(npGapX(w)).AlignItems(ui.Stretch)
 		row.Children(func() {
 			var coverTop float32
@@ -914,6 +915,11 @@ func (a *app) lyricsPane(c *ui.Context, tr *model.Track, h float32) lyricToolSet
 		a.plainLyrics(c, "plain-lyrics", lines, 24*a.lyricScale(), a.more.npPortrait)
 		return lyricToolsPlain
 	}
+	if cfg := a.lyricMotionConfig(); cfg.Style != motion.Classic {
+		a.motionLyrics(c, tr, lines, h, cfg)
+		return lyricToolsAll
+	}
+	a.leaveMotion()
 	shift := a.lyricShift(tr.ID)
 	pos := pl.Position() + shift
 	cur := lyrics.Index(lines, pos)

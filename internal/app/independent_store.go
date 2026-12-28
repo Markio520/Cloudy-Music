@@ -45,7 +45,9 @@ type libraryCommand struct {
 	name         string
 	tracks       []model.Track
 	original     []model.Track
-	drag         uint64 // UI sequence only; original remains the transaction precondition
+	rows         []int                 // a drag, as the row of original each place now holds; a removal of copies, the rows of original to take out
+	gone         *[]library.RemovedRow // out: what a removal by row took out, kept to put one back
+	drag         uint64                // UI sequence only; original remains the transaction precondition
 	conflictID   string
 	cloudGen     int
 	relinkTarget model.Track
@@ -144,9 +146,22 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 	case "delete":
 		err = library.DeletePlaylist(tx, id)
 	case "undo_remove":
-		err = library.RestoreRemoved(tx, id, c.tracks[0], c.original)
+		if c.gone == nil || len(*c.gone) != 1 || len(c.rows) != 1 {
+			err = library.RestoreRemoved(tx, id, c.tracks[0], c.original)
+			break
+		}
+		if err = playlistImportRelinkTx(tx, id, false); err == nil {
+			err = library.RestorePlaylistRow(tx, id, c.original, c.rows[0], (*c.gone)[0])
+		}
 	case "reorder":
-		err = library.ReorderPlaylistSnapshot(tx, id, c.original, c.tracks)
+		if c.rows == nil {
+			err = library.ReorderPlaylistSnapshot(tx, id, c.original, c.tracks)
+			break
+		}
+		// The links move with their rows, so they have to be right first.
+		if err = playlistImportRelinkTx(tx, id, false); err == nil {
+			err = library.ReorderPlaylistRows(tx, id, c.original, c.rows)
+		}
 	case "relink":
 		if len(c.tracks) == 1 {
 			err = playlistImportFollowRelinkTx(tx, func() error {
@@ -173,6 +188,17 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 		err = library.ClearRecent(tx)
 		id = recentCollection
 	case "like", "play", "remove", "add", "create":
+		if c.kind == "remove" && c.rows != nil {
+			// Only these rows: other copies of their songs stay.
+			var gone []library.RemovedRow
+			if err = playlistImportRelinkTx(tx, id, false); err == nil {
+				gone, err = library.RemovePlaylistRows(tx, id, c.original, c.rows)
+			}
+			if c.gone != nil {
+				*c.gone = gone
+			}
+			break
+		}
 		err = library.ApplyTrackMutation(tx, c.kind, id, c.tracks, historyLimit)
 	default:
 		return nil, errors.New("unknown library operation")

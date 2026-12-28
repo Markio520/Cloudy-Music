@@ -290,6 +290,12 @@ object SceneShade {
         return stops
     }
 
+    /**
+     * Whether anywhere the lyrics stand, the open list's lower part included, the picture itself is too light for
+     * small white text.
+     */
+    fun lightUnderLyrics(lightness: SceneLightness): Boolean = needed(lightness.between(0.15f, 0.82f), 1f, TEXT_CONTRAST) > 0f
+
     /** Alpha of black over a picture of sRGB value [picture], of which existing shades let [through] pass. */
     internal fun needed(picture: Float, through: Float, contrast: Float): Float {
         val allowed = SceneLightness.toSrgb(1.05f / contrast - 0.05f)

@@ -49,7 +49,9 @@ private fun hiddenRecord(t: TrackItem): String = JSONObject().apply {
     }
 }.toString()
 
-private fun parseHiddenRecord(identityKey: String, record: String): TrackItem = JSONObject(record).run {
+private fun parseHiddenRecord(
+    identityKey: String, record: String, addedAt: Long = System.currentTimeMillis(),
+): TrackItem = JSONObject(record).run {
     TrackItem(
         identityKey = identityKey,
         title = getString("title"),
@@ -64,7 +66,7 @@ private fun parseHiddenRecord(identityKey: String, record: String): TrackItem = 
         bitrateKbps = optInt("bitrateKbps"),
         sampleRateHz = optInt("sampleRateHz"),
         lyricsText = optString("lyricsText"),
-        addedAt = optLong("addedAt", System.currentTimeMillis()),
+        addedAt = optLong("addedAt", addedAt),
         originSource = optString("originSource"),
         originKey = optString("originKey"),
     )
@@ -373,6 +375,9 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val found = tracksByKey(keys, linked = true)
         return keys.mapNotNull { found[it] }
     }
+
+    /** The rows as they are stored, without the files, covers and lyrics that songs borrow from another row. */
+    internal fun storedTracks(keys: List<String>): Map<String, TrackItem> = tracksByKey(keys, linked = false)
 
     private fun tracksByKey(keys: List<String>, linked: Boolean): Map<String, TrackItem> {
         val found = hashMapOf<String, TrackItem>()
@@ -706,6 +711,60 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             mergeTracks(tracks.filterNot { it.identityKey in existing })
         }
         updateResumable()
+    }
+
+    /**
+     * Makes sure that songs about to join a list have a row. The caller's copy may be older than a scan or
+     * a relocation since, so an existing row keeps all it has and only takes what it lacks. The same goes for
+     * what is remembered of a song that is hidden from the library.
+     */
+    internal fun addListedTracks(tracks: List<TrackItem>) {
+        if (tracks.isEmpty()) return
+        writableDatabase.transaction {
+            val existing = tracksByKey(tracks.map { it.identityKey }, linked = false)
+            // Those show the file of another row, nothing of it belongs in their own.
+            val linked = if (existing.isEmpty()) emptyMap() else linkedSongs()
+            mergeTracks(tracks.mapNotNull { track ->
+                val row = existing[track.identityKey] ?: return@mapNotNull broughtBack(track)
+                if (track.identityKey in linked) null else completed(row, track).takeIf { it != row }
+            })
+        }
+    }
+
+    /** [track] joins a list while it has no row: what was remembered when it was hidden is newer. */
+    private fun broughtBack(track: TrackItem): TrackItem {
+        val hidden = readableDatabase.rawQuery(
+            "SELECT record FROM hidden_tracks WHERE identity_key = ?", arrayOf(track.identityKey),
+        ).use { c ->
+            if (c.moveToFirst()) runCatching { parseHiddenRecord(track.identityKey, c.getString(0), track.addedAt) }.getOrNull() else null
+        } ?: return track
+        // The record does not say these. They still hold while the file is the same.
+        val row = if (hidden.uri != track.uri) hidden else hidden.copy(
+            scanRoot = track.scanRoot, startMs = track.startMs, endMs = track.endMs, unsupported = track.unsupported,
+        )
+        // Without an address the caller does not bring the file back, see [hiddenTrack].
+        return completed(row, track).let { if (track.uri.isBlank()) it.copy(uri = "") else it }
+    }
+
+    private fun completed(row: TrackItem, from: TrackItem): TrackItem {
+        // Format, range and folder describe one file and stay together.
+        val file = if (row.uri.isBlank() && from.uri.isNotBlank()) row.copy(
+            uri = from.uri, format = from.format, bitrateKbps = from.bitrateKbps, sampleRateHz = from.sampleRateHz,
+            scanRoot = from.scanRoot, startMs = from.startMs, endMs = from.endMs, unsupported = from.unsupported,
+        ) else if (row.uri.isBlank() && row.format.isBlank()) row.copy(
+            format = from.format, bitrateKbps = from.bitrateKbps, sampleRateHz = from.sampleRateHz,
+        ) else row
+        val origin = if (row.originKey.isBlank()) from else row
+        return file.copy(
+            artist = row.artist.ifBlank { from.artist },
+            album = row.album.ifBlank { from.album },
+            durationMs = if (row.durationMs > 0L) row.durationMs else from.durationMs,
+            coverUri = row.coverUri.ifBlank { from.coverUri },
+            lyricsText = row.lyricsText.ifBlank { from.lyricsText },
+            rawSourceJson = row.rawSourceJson.ifBlank { from.rawSourceJson },
+            originSource = origin.originSource,
+            originKey = origin.originKey,
+        )
     }
 
     fun removeTracks(identityKeys: Collection<String>): Int {
@@ -1163,6 +1222,10 @@ class CloudyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
         }
     }
+
+    internal fun stateKeys(prefix: String): List<String> = readableDatabase.rawQuery(
+        "SELECT k FROM kv_state WHERE k GLOB ? ORDER BY k", arrayOf("$prefix*"),
+    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
 
     fun putState(key: String, value: String) {
         val cv = ContentValues().apply {

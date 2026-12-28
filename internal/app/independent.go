@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/Markio520/Cloudy-Music/internal/customsource"
+	"github.com/Markio520/Cloudy-Music/internal/library"
 	"github.com/Markio520/Cloudy-Music/internal/local"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
@@ -398,7 +399,11 @@ func (a *app) listMenu(id int64) [][]menuAction {
 	}
 	var top []menuAction
 	if pl := a.localPlaylist(id); pl != nil && len(pl.Tracks) > 1 {
-		top = append(top, menuAction{label: "调整顺序", icon: iconReorder, do: func() { a.startOrder(pl) }})
+		order := menuAction{label: "调整顺序", icon: iconReorder, do: func() { a.startOrder(pl) }}
+		if !library.RowsIdentified(pl.Tracks) {
+			order.locked = library.ErrRowsUnidentified.Error()
+		}
+		top = append(top, order)
 	}
 	top = append(top, actions[0])
 	groups := [][]menuAction{top}

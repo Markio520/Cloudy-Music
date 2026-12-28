@@ -40,7 +40,7 @@ func (a *app) rowActs(c *ui.Context, tr *model.Track, pid int64) {
 	song := *tr
 	// A right click on one of them is on the row: its menu.
 	menu := func(b ui.Element) ui.Element {
-		a.songContext(b, &song, pid)
+		a.songContext(b, tr, pid) // the row itself, which tells copies apart
 		return b
 	}
 	acts.Children(func() {
@@ -63,7 +63,7 @@ func (a *app) rowActs(c *ui.Context, tr *model.Track, pid int64) {
 		more := menu(iconButton(c.Key("more"), iconMore, rowActsSize, ink, "更多")).Tooltip("更多")
 		if more.Clicked() {
 			a.more.rowActs = song.ID
-			a.menuBelow(more, false, a.songActions(&song, pid), a.songHead(&song))
+			a.menuBelow(more, false, a.songActions(tr, pid), a.songHead(&song))
 		}
 	})
 }

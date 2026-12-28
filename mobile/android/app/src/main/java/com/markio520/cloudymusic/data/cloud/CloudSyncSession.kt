@@ -81,6 +81,8 @@ internal class PreviewCounts {
 
 private const val REJOIN = "cloud_rejoin"
 private const val NOTICE_RANGES = "cloud_notice_ranges"
+private const val RESTORED = "cloud_restored_playlists:"
+private const val LAST_MEMBER = "cloud_last_member"
 
 class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
     private val db = repo.db
@@ -133,6 +135,43 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
         val assigned = JSONObject(db.getState("cloud_pending_owners", "{}"))
         return { id -> assigned.optString(id, library) == library }
     }
+
+    /** IDs from backups that had to change on this phone, to the playlist that stands for each now. Every member has their own. */
+    internal fun restoredPlaylists(): Map<String, String> = restoredBy(db.getState("cloud_member"))
+
+    private fun restoredBy(member: String): Map<String, String> {
+        val ids = JSONObject(db.getState(RESTORED + member, "{}"))
+        return ids.keys().asSequence().associateWith(ids::getString)
+    }
+
+    private fun restoringMembers() = db.stateKeys(RESTORED).map { it.removePrefix(RESTORED) }
+
+    /**
+     * Playlists stay on the phone after leaving the cloud, so without a connection those of every member
+     * count. The member who was here last comes first.
+     */
+    internal fun restoredByAnyMember(): Map<String, List<String>> =
+        (listOf(db.getState(LAST_MEMBER)) + restoringMembers()).distinct()
+            .flatMap { restoredBy(it).entries }.groupBy({ it.key }, { it.value })
+
+    /** Call inside the transaction that makes the change. */
+    internal fun rememberRestored(id: String, next: String) =
+        saveRestored(db.getState("cloud_member"), movedAlong(restoredPlaylists(), id, next) + (id to next))
+
+    /** The playlist [id] of this phone goes on as [next], for every member. Call inside the transaction that makes the change. */
+    internal fun playlistIdChanged(id: String, next: String) {
+        for (member in restoringMembers()) {
+            val ids = restoredBy(member)
+            if (id in ids.values) saveRestored(member, movedAlong(ids, id, next))
+        }
+        rememberRestored(id, next)
+    }
+
+    private fun movedAlong(ids: Map<String, String>, id: String, next: String) =
+        ids.mapValues { if (it.value == id) next else it.value }
+
+    private fun saveRestored(member: String, ids: Map<String, String>) =
+        db.putState(RESTORED + member, JSONObject(ids).toString())
 
     private fun noticeRanges(): JSONArray? = try {
         val ranges = JSONArray(db.getState(NOTICE_RANGES, "[]"))
@@ -199,6 +238,7 @@ class CloudSyncSession(private val repo: CloudyRepository, val filesDir: File) {
                 ids.forEach { owners.put(it, assigned.optString(it, member)) }
                 db.putState("cloud_pending_owners", owners.toString())
                 db.putState("cloud_member", "")
+                db.putState(LAST_MEMBER, member)
             }
             Coordinator.markFirstConnectConfirmed(store, false)
             Coordinator.saveAutoSyncStatus(store, AutoSyncStatus())

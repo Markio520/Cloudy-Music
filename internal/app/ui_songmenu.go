@@ -17,7 +17,9 @@ var copyText = func(text string) error { return mygo.Clipboard.Write(transfer.Te
 // Capture the selected song before a menu outlives the current row.
 func (a *app) songActions(tr *model.Track, pid int64) [][]menuAction {
 	song := *tr
+	a.actingRow = a.rowAsked(tr, pid) + 1
 	groups := a.songGroups(song, pid)
+	a.actingRow = 0
 	cur := a.pl.Current()
 	sameCur := cur != nil && player.QueueIdentity(cur) == player.QueueIdentity(&song)
 	if !sameCur && len(groups) > 0 && len(groups[0]) > 0 {

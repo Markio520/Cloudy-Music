@@ -65,6 +65,13 @@ type sweepLayout struct {
 // them: wrapped at width, in the font, size, weight and leading given,
 // with the letter spacing of Now Playing's lyrics.
 func layoutSweep(words []lyrics.Word, font ui.Font, width, spacing float32, center bool) *sweepLayout {
+	l := shapeSweep(words, font, width, spacing, center)
+	l.measure(words)
+	return l
+}
+
+// shapeSweep is layoutSweep before the words are looked for in it.
+func shapeSweep(words []lyrics.Word, font ui.Font, width, spacing float32, center bool) *sweepLayout {
 	spans := make([]ui.Span, len(words))
 	var b strings.Builder
 	for i, wd := range words {
@@ -81,7 +88,11 @@ func layoutSweep(words []lyrics.Word, font ui.Font, width, spacing float32, cent
 		layout: ui.ShapeRichTextWith(spans, font, shape),
 	}
 	l.w, l.h = l.layout.Size()
+	return l
+}
 
+// measure finds the rows of l, laid out of words, and their ink.
+func (l *sweepLayout) measure(words []lyrics.Word) {
 	// Each word's ink, as UTF-16 offsets, as the layout counts them.
 	at := 0
 	all := ui.TextInputRange{}
@@ -126,7 +137,6 @@ func layoutSweep(words []lyrics.Word, font ui.Font, width, spacing float32, cent
 			return sa.x0 < sb.x0
 		})
 	}
-	return l
 }
 
 func sweepTextMatches(joined string, words []lyrics.Word) bool {

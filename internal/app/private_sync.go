@@ -27,7 +27,7 @@ func appSyncStoreHooks() syncclient.StoreHooks {
 		CleanTrack:         persistentTrack,
 		IsImportedPlaylist: playlistImportIsImported,
 		MergeImportedOrder: playlistImportSyncOrder,
-		RelinkImportedSeq:  func(tx *sql.Tx, id int64) error { return playlistImportRelinkTx(tx, id, true) },
+		RelinkImportedSeq:  playlistImportFollowSyncTx,
 	}
 }
 

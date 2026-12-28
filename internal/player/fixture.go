@@ -43,3 +43,12 @@ func (p *Player) Attach(out *audio.Player) {
 
 // SetStream makes st what the current track streams.
 func (p *Player) SetStream(st *model.Stream) { p.info = st }
+
+// HoldPaused is Hold with the player paused.
+func (p *Player) HoldPaused(pos time.Duration) {
+	p.pending = pos
+	p.playing = false
+}
+
+// HoldSpeed has what is held play at speed.
+func (p *Player) HoldSpeed(speed float64) { p.curSpeed = speed }

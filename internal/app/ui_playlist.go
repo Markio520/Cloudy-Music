@@ -834,6 +834,15 @@ func (a *app) listBatchButton(c *ui.Context, compact bool) {
 	}
 }
 
+// listCount says how many songs the list has and how long they play, or how
+// many of them a search found; in full, and in brief.
+func (a *app) listCount(tracks, shown []model.Track) (line, brief string) {
+	if strings.TrimSpace(a.plView.query) != "" {
+		return fmt.Sprintf("找到 %d 首 / 共 %d 首", len(shown), len(tracks)), fmt.Sprintf("%d/%d", len(shown), len(tracks))
+	}
+	return fmt.Sprintf("共 %d 首 · %s", len(tracks), longTime(a.listDuration(tracks))), fmt.Sprintf("%d 首", len(tracks))
+}
+
 // listTools are over a list of songs: how many there are and how long they
 // play, a search among them, and how they are sorted.
 func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
@@ -843,9 +852,20 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 	p, v := a.pal, &a.plView
 	width := a.pageWidth(c)
 	narrow := width < 760
-	tools := ui.Row(c.Key("tools")).MinHeight(32).Gap(8).AlignItems(ui.Center).Wrap().Margin(0, 12, 10, 12)
+	tools := ui.Row(c.Key("tools")).MinHeight(32).Gap(8).AlignItems(ui.Center).Margin(0, 12, 10, 12)
 	if width < 320 {
 		tools.Gap(4).Margin(0, 6, 8, 6)
+	}
+	ordering := a.route.page == pagePlaylist && a.ordering(a.route.id)
+	short := a.shortHead(c)
+	small := false // no room for the words of the buttons
+	if !short {
+		tools.Wrap()
+	} else if width < 400 {
+		small = true
+		tools.Gap(4).Margin(0, 6, 3, 6)
+	} else {
+		tools.Margin(0, 12, 3, 12)
 	}
 	tools.Children(func() {
 		// An album open counts its own songs (ui_album_open.go).
@@ -854,17 +874,16 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		if open {
 			counted = shown
 		}
-		line := fmt.Sprintf("共 %d 首 · %s", len(counted), longTime(a.listDuration(counted)))
-		if strings.TrimSpace(v.query) != "" {
-			line = fmt.Sprintf("找到 %d 首 / 共 %d 首", len(shown), len(counted))
+		if !short || ordering {
+			line, _ := a.listCount(counted, shown)
+			count := ui.Text(c, line).FontSize(12.5).TextColor(p.muted).Grow(1).Shrink(1).MinWidth(100).SingleLine()
+			if a.orderable(tracks) != nil {
+				count.Tooltip("拖动歌曲可调整顺序")
+			} else {
+				count.Tooltip(line)
+			}
 		}
-		count := ui.Text(c, line).FontSize(12.5).TextColor(p.muted).Grow(1).Shrink(1).MinWidth(100).SingleLine()
-		if a.orderable(tracks) != nil {
-			count.Tooltip("拖动歌曲可调整顺序")
-		} else {
-			count.Tooltip(line)
-		}
-		if a.route.page == pagePlaylist && a.ordering(a.route.id) {
+		if ordering {
 			// In its own order, all of it: nothing to search or sort.
 			return
 		}
@@ -883,6 +902,10 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		// Keyed: the button before it goes as the results come to none, and
 		// the field, told apart by its place, would lose the focus.
 		field := ui.Row(c.Key("filter-field")).Width(filterW).Shrink(1).MinWidth(100).Height(32).PaddingX(12).Gap(7).Radius(999).AlignItems(ui.Center)
+		if short {
+			// All on one line: the field has what the buttons leave.
+			field.Grow(1).Basis(0).MinWidth(0).MaxWidth(360)
+		}
 		if c.Focused(a.filterBox) {
 			field.Background(p.bg).Shadow(0, 0, 0, 3, p.accent.Alpha(0.25)).Border(1, p.accent.Alpha(0.6))
 		} else {
@@ -911,7 +934,7 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		}
 		sort.Background(a.animColor(sort, "bg", bg))
 		sort.Children(func() {
-			if width < 320 {
+			if width < 320 || small {
 				sort.Width(32).PaddingX(0).Justify(ui.Center).Tooltip("排序：" + v.sortLabel())
 				ui.Icon(c, iconOrder).Size(14, 14).TextColor(p.muted)
 				return
@@ -919,10 +942,11 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 			ui.Text(c, v.sortLabel()).FontSize(12.5).SingleLine()
 			ui.Icon(c, iconDown).Size(12, 12).TextColor(p.muted)
 		})
-		if len(v.all) > 1 {
-			a.albumIndexButton(c, v)
+		// A search in use takes the place of these two where there is no more.
+		if len(v.all) > 1 && !(small && (v.query != "" || c.Focused(a.filterBox))) {
+			a.albumIndexButton(c, v, short && width < 620)
 			if v.sort == sortAlbum && a.albumGridPage() && !open {
-				a.albumViewSwitch(c)
+				a.albumViewSwitch(c, short && width < 620)
 			}
 		}
 		if sort.Clicked() {

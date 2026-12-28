@@ -1,0 +1,319 @@
+{
+ "about": "自写短句，两端离屏预览共用。时间为媒体时间毫秒；events 按界面时钟执行。",
+ "lines": [
+  {
+   "start": 800,
+   "end": 4220,
+   "words": [
+    {
+     "text": "晚",
+     "start": 800,
+     "end": 1060
+    },
+    {
+     "text": "风",
+     "start": 1060,
+     "end": 1320
+    },
+    {
+     "text": "轻",
+     "start": 1320,
+     "end": 1580
+    },
+    {
+     "text": "轻",
+     "start": 1580,
+     "end": 1840
+    },
+    {
+     "text": "吹",
+     "start": 1840,
+     "end": 2100
+    },
+    {
+     "text": "过",
+     "start": 2100,
+     "end": 2360
+    },
+    {
+     "text": "窗",
+     "start": 2360,
+     "end": 2620
+    },
+    {
+     "text": "台",
+     "start": 2620,
+     "end": 4220
+    }
+   ],
+   "translation": "The evening wind drifts past the window"
+  },
+  {
+   "start": 4800,
+   "end": 7000,
+   "words": [
+    {
+     "text": "Stay ",
+     "start": 4800,
+     "end": 5200
+    },
+    {
+     "text": "with ",
+     "start": 5200,
+     "end": 5450
+    },
+    {
+     "text": "me ",
+     "start": 5450,
+     "end": 5700
+    },
+    {
+     "text": "to",
+     "start": 5700,
+     "end": 5950
+    },
+    {
+     "text": "night",
+     "start": 6150,
+     "end": 7000
+    }
+   ],
+   "translation": "今晚留下来陪我"
+  },
+  {
+   "start": 7200,
+   "end": 8240,
+   "words": [
+    {
+     "text": "快",
+     "start": 7200,
+     "end": 7330
+    },
+    {
+     "text": "快",
+     "start": 7330,
+     "end": 7460
+    },
+    {
+     "text": "快",
+     "start": 7460,
+     "end": 7590
+    },
+    {
+     "text": "跑",
+     "start": 7590,
+     "end": 7720
+    },
+    {
+     "text": "过",
+     "start": 7720,
+     "end": 7850
+    },
+    {
+     "text": "这",
+     "start": 7850,
+     "end": 7980
+    },
+    {
+     "text": "条",
+     "start": 7980,
+     "end": 8110
+    },
+    {
+     "text": "街",
+     "start": 8110,
+     "end": 8240
+    }
+   ],
+   "translation": "Run, run, run across this street"
+  },
+  {
+   "start": 8400,
+   "end": 12500,
+   "words": [
+    {
+     "text": "把",
+     "start": 8400,
+     "end": 8580
+    },
+    {
+     "text": "没",
+     "start": 8580,
+     "end": 8760
+    },
+    {
+     "text": "有",
+     "start": 8760,
+     "end": 8940
+    },
+    {
+     "text": "说",
+     "start": 8940,
+     "end": 9120
+    },
+    {
+     "text": "完",
+     "start": 9120,
+     "end": 9300
+    },
+    {
+     "text": "的",
+     "start": 9300,
+     "end": 9480
+    },
+    {
+     "text": "话",
+     "start": 9480,
+     "end": 9660
+    },
+    {
+     "text": "慢",
+     "start": 9660,
+     "end": 9840
+    },
+    {
+     "text": "慢",
+     "start": 9840,
+     "end": 10020
+    },
+    {
+     "text": "写",
+     "start": 10020,
+     "end": 10200
+    },
+    {
+     "text": "进",
+     "start": 10200,
+     "end": 10380
+    },
+    {
+     "text": "明",
+     "start": 10380,
+     "end": 10560
+    },
+    {
+     "text": "天",
+     "start": 10560,
+     "end": 10740
+    },
+    {
+     "text": "清",
+     "start": 10740,
+     "end": 10920
+    },
+    {
+     "text": "晨",
+     "start": 10920,
+     "end": 11100
+    },
+    {
+     "text": "的",
+     "start": 11100,
+     "end": 11280
+    },
+    {
+     "text": "第",
+     "start": 11280,
+     "end": 11460
+    },
+    {
+     "text": "一",
+     "start": 11460,
+     "end": 11640
+    },
+    {
+     "text": "束",
+     "start": 11640,
+     "end": 11820
+    },
+    {
+     "text": "光",
+     "start": 11820,
+     "end": 12000
+    },
+    {
+     "text": "里",
+     "start": 12000,
+     "end": 12500
+    }
+   ],
+   "translation": "Write the unsaid words into tomorrow's first light"
+  },
+  {
+   "start": 13000,
+   "end": 15500,
+   "words": [
+    {
+     "text": "再",
+     "start": 13000,
+     "end": 13500
+    },
+    {
+     "text": "会",
+     "start": 13500,
+     "end": 15500
+    }
+   ],
+   "translation": "Until we meet again"
+  }
+ ],
+ "scenes": {
+  "flow": {
+   "fps": 30,
+   "from": 0,
+   "to": 16000,
+   "rate": 1
+  },
+  "events": {
+   "fps": 30,
+   "start": 4500,
+   "steps": [
+    {
+     "do": "play",
+     "ms": 1100
+    },
+    {
+     "do": "pause",
+     "ms": 500
+    },
+    {
+     "do": "drag",
+     "to": 12000,
+     "ms": 400
+    },
+    {
+     "do": "cancel",
+     "ms": 200
+    },
+    {
+     "do": "play",
+     "ms": 2000
+    },
+    {
+     "do": "seek",
+     "to": 1500
+    },
+    {
+     "do": "play",
+     "ms": 1200
+    },
+    {
+     "do": "seek",
+     "to": 9000
+    },
+    {
+     "do": "play",
+     "ms": 300
+    },
+    {
+     "do": "seek",
+     "to": 13200
+    },
+    {
+     "do": "play",
+     "ms": 1000
+    }
+   ]
+  }
+ }
+}

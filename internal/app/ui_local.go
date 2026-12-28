@@ -71,20 +71,28 @@ func (a *app) libraryLoading(c *ui.Context) {
 func (a *app) libraryScanButton(c *ui.Context, words bool) {
 	if a.lib.scanning != 0 {
 		if a.wordPill(c.Key("stop-scan"), iconX, "停止扫描", words).Clicked() {
-			a.cancelLibraryScan()
-			a.lib.manualScan = false
-			if len(a.lib.tracks) == 0 {
-				a.lib.err = "扫描已停止，可重新扫描。"
-			}
-			a.say("local-scan", "已停止扫描，原有记录已保留")
-			a.redraw()
+			a.stopLibraryScan()
 		}
 		return
 	}
 	if a.wordPill(c.Key("rescan"), iconReload, "重新扫描", words).Clicked() {
-		a.lib.manualScan = true
-		a.scanLibraryLater()
+		a.rescanLibrary()
 	}
+}
+
+func (a *app) stopLibraryScan() {
+	a.cancelLibraryScan()
+	a.lib.manualScan = false
+	if len(a.lib.tracks) == 0 {
+		a.lib.err = "扫描已停止，可重新扫描。"
+	}
+	a.say("local-scan", "已停止扫描，原有记录已保留")
+	a.redraw()
+}
+
+func (a *app) rescanLibrary() {
+	a.lib.manualScan = true
+	a.scanLibraryLater()
 }
 
 // localEmpty says why the page lists nothing, and what to do.
@@ -125,6 +133,13 @@ func (a *app) localHeader(c *ui.Context) {
 			a.localFoldersButton(c, words)
 			a.libraryScanButton(c, words)
 		},
+		rest: func() [][]menuAction {
+			scan := menuAction{label: "重新扫描", icon: iconReload, do: a.rescanLibrary}
+			if a.lib.scanning != 0 {
+				scan = menuAction{label: "停止扫描", icon: iconX, do: a.stopLibraryScan}
+			}
+			return [][]menuAction{{{label: fmt.Sprintf("文件夹 %d", len(a.settings.LocalFolders)), icon: iconFolder, sub: a.localFolderMenu()}, scan}}
+		},
 	})
 }
 
@@ -133,9 +148,12 @@ func (a *app) localHeader(c *ui.Context) {
 func (a *app) localFoldersButton(c *ui.Context, words bool) {
 	b := a.wordPill(c.Key("folders"), iconFolder, fmt.Sprintf("文件夹 %d", len(a.settings.LocalFolders)), words).
 		Tooltip("管理本地音乐文件夹 · " + localFormatNotice)
-	if !b.Clicked() {
-		return
+	if b.Clicked() {
+		a.menuBelow(b, false, a.localFolderMenu(), nil)
 	}
+}
+
+func (a *app) localFolderMenu() [][]menuAction {
 	var acts []menuAction
 	for _, dir := range a.settings.LocalFolders {
 		acts = append(acts, menuAction{label: dir, title: filepath.Base(dir), note: filepath.Dir(dir), icon: iconFolder,
@@ -148,5 +166,5 @@ func (a *app) localFoldersButton(c *ui.Context, words bool) {
 	if len(a.lib.tracks) > 0 {
 		groups = append(groups, []menuAction{{label: "添加文件夹…", icon: iconPlus, do: a.pickLibraryFolder}})
 	}
-	a.menuBelow(b, false, groups, nil)
+	return groups
 }

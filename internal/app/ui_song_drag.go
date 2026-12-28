@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Markio520/Cloudy-Music/internal/library"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
@@ -29,10 +30,14 @@ type songDrag struct {
 	pid  int64
 	id   int64   // the song grabbed
 	ids  []int64 // all that move, in their order
-	from int     // where it was listed
+	from int     // the row grabbed; let go, the row it went to
+	rows []int   // the rows of ids: a song may be listed more than once
 	slot int     // where it would be
 	n    int     // counts drags, to start each card's motion anew
 	y    float32 // the top of its card, in the window
+
+	list  []model.Track // the songs as listed when it was grabbed
+	stale bool          // the list changed under the hand: nothing moves until let go
 
 	base        float32 // where the first song's row is, in the window, as it scrolls
 	left, width float32 // where the rows are
@@ -44,6 +49,22 @@ type songDrag struct {
 
 // moving reports whether the song is in the pointer's hand.
 func (d *songDrag) moving() bool { return d.on && !d.settling }
+
+// dragHolds reports whether pl still has the rows the drag began with; if not,
+// it gives the drag up and says why.
+func (a *app) dragHolds(pl *model.Playlist) bool {
+	d := &a.songDrag
+	if d.list == nil || firstTrack(d.list) == firstTrack(pl.Tracks) && len(d.list) == len(pl.Tracks) {
+		return true
+	}
+	if library.SameRows(d.list, pl.Tracks) {
+		d.list = pl.Tracks
+		return true
+	}
+	d.on, d.stale = false, true
+	a.say("library", library.ErrPlaylistChanged.Error())
+	return false
+}
 
 // follow takes the drag of the list's rows as of its last frame: one that
 // began, goes on, or was given up.
@@ -57,9 +78,14 @@ func (a *app) followSongDrag(pl *model.Playlist, lowest float32) {
 	}
 	rd, dragging := a.trackList.Drag()
 	if !dragging {
-		if d.moving() {
+		// The list lets go by itself when its number of rows changes.
+		if d.moving() && a.dragHolds(pl) {
 			d.settle()
 		}
+		d.stale = false
+		return
+	}
+	if d.stale || d.moving() && !a.dragHolds(pl) {
 		return
 	}
 	if !d.moving() {
@@ -67,12 +93,14 @@ func (a *app) followSongDrag(pl *model.Playlist, lowest float32) {
 		if i < 0 || i >= len(pl.Tracks) {
 			return
 		}
-		*d = songDrag{on: true, pid: pl.ID, id: pl.Tracks[i].ID, from: i, slot: i, n: d.n + 1, base: d.base, left: d.left, width: d.width}
-		d.ids = []int64{d.id}
+		*d = songDrag{on: true, pid: pl.ID, id: pl.Tracks[i].ID, from: i, slot: i, n: d.n + 1, base: d.base, left: d.left, width: d.width, list: pl.Tracks}
+		d.ids, d.rows = []int64{d.id}, []int{i}
 		if a.batchActive(pl.ID) && a.batch.selected[keyOfTrack(&pl.Tracks[i])] {
-			d.ids = nil
-			for _, tr := range a.chosenOf(pl.Tracks) {
-				d.ids = append(d.ids, tr.ID)
+			d.ids, d.rows = nil, nil
+			for j := range pl.Tracks {
+				if tr := &pl.Tracks[j]; a.batch.selected[keyOfTrack(tr)] {
+					d.ids, d.rows = append(d.ids, tr.ID), append(d.rows, j)
+				}
 			}
 		}
 	}
@@ -91,33 +119,45 @@ func (d *songDrag) settle() { d.settling, d.settleAt, d.jumped = true, time.Now(
 // dropSongs moves the songs dragged to where the one grabbed would be.
 func (a *app) dropSongs(pl *model.Playlist) {
 	d := &a.songDrag
-	if !d.moving() || d.pid != pl.ID {
+	if !d.moving() || d.pid != pl.ID || !a.dragHolds(pl) {
 		return
 	}
 	d.settle()
 	if d.slot == d.from && len(d.ids) == 1 {
 		return
 	}
+	if !library.RowsIdentified(pl.Tracks) {
+		a.say("library", library.ErrRowsUnidentified.Error())
+		return
+	}
+	rows := d.rows
+	if rows == nil {
+		rows = []int{d.from}
+	}
 	// Before the first song from there on that stays.
-	before, at := model.AtEnd, 0
-	for _, tr := range pl.Tracks {
-		if tr.ID == d.id {
+	before, at := len(pl.Tracks), 0
+	for i := range pl.Tracks {
+		if i == d.from {
 			continue
 		}
-		if at >= d.slot && !slices.Contains(d.ids, tr.ID) {
-			before = tr.ID
+		if at >= d.slot && !slices.Contains(rows, i) {
+			before = i
 			break
 		}
 		at++
 	}
-	next := *pl
-	if !reorderTracks(&next, d.ids, before) {
+	order, moves := library.MoveRows(len(pl.Tracks), rows, before)
+	if !moves {
 		return
+	}
+	next := make([]model.Track, len(order))
+	for i, row := range order {
+		next[i] = pl.Tracks[row]
 	}
 	l := &a.library
 	l.dragSeq++
 	if !a.tryChangeLibrary(libraryCommand{
-		kind: "reorder", id: pl.ID, tracks: slices.Clone(next.Tracks), original: slices.Clone(pl.Tracks),
+		kind: "reorder", id: pl.ID, tracks: slices.Clone(next), original: slices.Clone(pl.Tracks), rows: order,
 		drag: l.dragSeq,
 	}) {
 		return
@@ -131,8 +171,9 @@ func (a *app) dropSongs(pl *model.Playlist) {
 		p = &playlistPreview{confirmed: *pl, answered: l.dragSeq - 1}
 		l.previews[pl.ID] = p
 	}
-	p.latest, p.shown = l.dragSeq, firstTrack(next.Tracks)
-	pl.Tracks = next.Tracks
+	p.latest, p.shown = l.dragSeq, firstTrack(next)
+	pl.Tracks = next
+	d.from = slices.Index(order, d.from)
 	a.plView.matched = false
 	a.redraw()
 }
@@ -150,9 +191,9 @@ func (d *songDrag) part(i int) int {
 	return 0
 }
 
-// goesAlong reports whether the song id moves with the one grabbed.
-func (d *songDrag) goesAlong(id int64) bool {
-	return d.moving() && id != d.id && slices.Contains(d.ids, id)
+// goesAlong reports whether the song listed at i moves with the one grabbed.
+func (d *songDrag) goesAlong(i int) bool {
+	return d.moving() && i != d.from && slices.Contains(d.rows, i)
 }
 
 // noteRow notes where the rows are, from row, the song's listed at i.
@@ -174,7 +215,12 @@ func (a *app) songCard(c *ui.Context, pl *model.Playlist, top, bottom float32, c
 	if !d.on || pl == nil {
 		return
 	}
-	at := slices.IndexFunc(pl.Tracks, func(tr model.Track) bool { return tr.ID == d.id })
+	at := d.from
+	if at >= len(pl.Tracks) || pl.Tracks[at].ID != d.id {
+		// The list changed as it settled.
+		at = slices.IndexFunc(pl.Tracks, func(tr model.Track) bool { return tr.ID == d.id })
+		d.from = at
+	}
 	if at < 0 || d.settling && a.motion != motionFull {
 		d.on = false
 		a.redraw()

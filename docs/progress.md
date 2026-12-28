@@ -2,6 +2,16 @@
 
 快照日期 2026-12-28 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
 
+## 2026-12-28 · R8 审计返修与双端歌词动效
+
+[本轮报告](testing/lyrics-20261228.md) · [时序契约](architecture/lyric-motion.md) · [追加实测清单](testing/lyrics-live-20261228.md)
+
+- 从 `main@509762e` 接续，改动未提交。独立审计的四个问题先复现、后修复，再由另一人复查，复查找出的 7 处缺陷也已修好。
+- Android 与桌面常规播放页新增六种可选歌词动效，共用一份时序样本，各自原生绘制。默认仍为经典，旧偏好不变。
+- 第二轮：Android 亮封面译文比原来清楚，但 4.5 基本未达到，方案待定；桌面移除重复歌曲改为只移除选中那一份。
+- 自动化：桌面分片 1318 项中 6 项失败（5 项桥接在基线同样失败，1 项限时用例高负载下超时、单独重跑通过），Android 单测 975 项无失败，Lint 无错误，桌面五个目标交叉编译通过。
+- 未完成：Android 安装包与原生库未重建（无 NDK）；全部平台未实测。
+
 ## 2026-12-27 至 28 日 · 产品体验精修与离线复核
 
 [本轮交接与平台状态](testing/polish-20261227.md) · [用户流程](testing/polish-flows-20261227.md) · [视觉复核](testing/polish-visual-20261227.md) · [性能](testing/polish-performance-20261227.md) · [问题台账](testing/polish-issues-20261227.md) · [实测清单](testing/polish-live-20261227.md)
