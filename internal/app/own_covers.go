@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -65,11 +66,17 @@ func (a *app) ownCoversFile() string {
 
 // ownCoverMap reads own-covers.json the first time it is asked.
 func (a *app) ownCoverMap() map[string]ownCover {
-	oc := &a.ownCovers
+	if !a.ownCovers.loaded {
+		a.ownCovers.load(a.ownCoversFile())
+	}
+	return a.ownCovers.m
+}
+
+func (oc *ownCovers) load(path string) {
 	if !oc.loaded {
 		oc.loaded = true
 		oc.m = map[string]ownCover{}
-		if path := a.ownCoversFile(); path != "" {
+		if path != "" {
 			if b, err := os.ReadFile(path); err == nil {
 				oc.err = json.Unmarshal(b, &oc.m)
 				if oc.err != nil {
@@ -83,7 +90,6 @@ func (a *app) ownCoverMap() map[string]ownCover {
 			oc.m = map[string]ownCover{}
 		}
 	}
-	return oc.m
 }
 
 // Retry a failed read only on an explicit edit. Never replace an unreadable
@@ -133,17 +139,7 @@ func (a *app) saveOwnCovers(next map[string]ownCover, key string) error {
 // Only retire regular copies named by setOwnCover. A common prefix alone
 // does not identify a picture created by this app.
 func (a *app) ownsCoverCopy(key, path string) bool {
-	if path == "" || filepath.Clean(path) != path || filepath.Dir(path) != a.ownCoversDir() {
-		return false
-	}
-	name, ok := strings.CutPrefix(filepath.Base(path), ownCoverPrefix(key))
-	ext := filepath.Ext(name)
-	if !ok || ext != ".jpg" && ext != ".png" {
-		return false
-	}
-	stamp := strings.TrimSuffix(name, ext)
-	ns, err := strconv.ParseInt(stamp, 10, 64)
-	if err != nil || len(stamp) != 19 || ns <= 0 || stamp != strconv.FormatInt(ns, 10) {
+	if !ownCoverName(key, path, a.ownCoversDir()) {
 		return false
 	}
 	// A restored cover directory may itself be a link or junction.
@@ -153,6 +149,20 @@ func (a *app) ownsCoverCopy(key, path string) bool {
 	}
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode().IsRegular()
+}
+
+func ownCoverName(key, path, dir string) bool {
+	if path == "" || filepath.Clean(path) != path || filepath.Dir(path) != dir {
+		return false
+	}
+	name, ok := strings.CutPrefix(filepath.Base(path), ownCoverPrefix(key))
+	ext := filepath.Ext(name)
+	if !ok || ext != ".jpg" && ext != ".png" {
+		return false
+	}
+	stamp := strings.TrimSuffix(name, ext)
+	ns, err := strconv.ParseInt(stamp, 10, 64)
+	return err == nil && len(stamp) == 19 && ns > 0 && stamp == strconv.FormatInt(ns, 10)
 }
 
 func ownCoverPrefix(key string) string {
@@ -216,19 +226,29 @@ func (a *app) originalCovers(items []download.Item) []download.Item {
 // after that copy was retired, recover only its embedded image. Keep the
 // cached track metadata and avoid probing unrelated paths from an index.
 // Called on the scanner's private slice, off the window thread.
-func recoverRetiredCovers(items []download.Item, ownDir, artDir string) bool {
+func recoverRetiredCovers(ctx context.Context, items []download.Item, ownDir, artDir string) bool {
 	if ownDir == "" || artDir == "" {
 		return false
 	}
 	changed := false
+	var choices ownCovers
 	for i := range items {
+		if ctx.Err() != nil {
+			break
+		}
 		it := &items[i]
 		pic := it.Track.Album.PicURL
-		if !strings.HasPrefix(pic, ownDir) || filepath.Dir(pic) != ownDir ||
-			!strings.HasPrefix(filepath.Base(pic), ownCoverPrefix(ownSongKey(it.Path))) {
+		if !strings.HasPrefix(pic, ownDir) {
 			continue
 		}
-		if _, err := os.Stat(pic); !os.IsNotExist(err) {
+		key := ownSongKey(it.Path)
+		if !ownCoverName(key, pic, ownDir) {
+			continue
+		}
+		// A retired copy can still exist because another playlist needs
+		// it. The atomic manifest, not the file, records the user's choice.
+		choices.load(ownDir + ".json")
+		if choices.err != nil || choices.m[key].Path == pic {
 			continue
 		}
 		info, err := os.Stat(it.Path)
@@ -236,10 +256,10 @@ func recoverRetiredCovers(items []download.Item, ownDir, artDir string) bool {
 			continue
 		}
 		song, err := local.Read(it.Path)
-		if err != nil {
+		if err != nil || ctx.Err() != nil {
 			continue
 		}
-		cover := downloadCover(*song, artDir)
+		cover := cacheEmbeddedCover(*song, artDir, true)
 		if cover == "" && len(song.Picture) > 0 {
 			continue // Keep the recovery hint if the artwork cache is unwritable.
 		}

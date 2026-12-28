@@ -2,7 +2,11 @@
 
 package app
 
-import "github.com/ebitengine/purego/objc"
+import (
+	"sync"
+
+	"github.com/ebitengine/purego/objc"
+)
 
 type nsPoint struct{ X, Y float64 }
 type nsSize struct{ W, H float64 }
@@ -60,7 +64,10 @@ func raiseAboveMenuBar(handle uintptr) {
 		const options = 0x01 | 0x02 | 0x04 | 0x80 | 0x200 // entered/exited, moved, cursor, always, visible rect
 		area := objc.ID(objc.GetClass("NSTrackingArea")).Send(objc.RegisterName("alloc"))
 		area = area.Send(objc.RegisterName("initWithRect:options:owner:userInfo:"), nsRect{}, uint(options), view, objc.ID(0))
-		view.Send(objc.RegisterName("addTrackingArea:"), area)
+		if area != 0 {
+			view.Send(objc.RegisterName("addTrackingArea:"), area)
+			area.Send(objc.RegisterName("release")) // retained by the view
+		}
 	}
 }
 
@@ -121,7 +128,7 @@ func watchPointer(fn func()) (stop func(), ok bool) {
 	l := events.Send(objc.RegisterName("addLocalMonitorForEventsMatchingMask:handler:"), mask, local)
 	g.Send(objc.RegisterName("retain"))
 	l.Send(objc.RegisterName("retain"))
-	return func() {
+	stop = sync.OnceFunc(func() {
 		for _, m := range []objc.ID{g, l} {
 			if m != 0 {
 				events.Send(objc.RegisterName("removeMonitor:"), m)
@@ -130,5 +137,12 @@ func watchPointer(fn func()) (stop func(), ok bool) {
 		}
 		global.Release()
 		local.Release()
-	}, g != 0 && l != 0
+	})
+	if g == 0 || l == 0 {
+		// Polling takes over. Do not leave a partial monitor dispatching
+		// on top of the fallback until the next visibility change.
+		stop()
+		return func() {}, false
+	}
+	return stop, true
 }

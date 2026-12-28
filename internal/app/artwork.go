@@ -334,15 +334,19 @@ const artRelease = time.Second
 const artRetry = 30 * time.Second
 
 func loadArtVia(disk *artDisk, url string, backdrop bool) (*artwork, error) {
-	b, kept := disk.read(url)
-	if !kept {
-		var err error
-		if b, err = coverfile.Fetch(url); err != nil {
-			return nil, err
+	if b, kept := disk.read(url); kept {
+		if a, err := artOf(b, url, backdrop); err == nil {
+			return a, nil
 		}
 	}
+	// Retry a damaged disk entry through the configured provider. Replace
+	// it only after a successful full decode.
+	b, err := coverfile.Fetch(url)
+	if err != nil {
+		return nil, err
+	}
 	a, err := artOf(b, url, backdrop)
-	if err == nil && !kept {
+	if err == nil {
 		disk.write(url, b)
 	}
 	return a, err

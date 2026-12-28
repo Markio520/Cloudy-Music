@@ -12,8 +12,7 @@ import (
 )
 
 // cacheFolderName is the folder the songs are kept in, inside one the
-// listener chose: the cache drops what it keeps by itself, every MP3 and
-// FLAC in its folder, which must never be one of the listener's own.
+// listener chose. Pruning is limited to Cloudy's cache file names.
 const cacheFolderName = "Cloudy 歌曲缓存"
 
 // songCacheDir is where the songs played are kept: in the folder the

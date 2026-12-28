@@ -525,7 +525,6 @@ func (a *app) welcomeStepCard(c *ui.Context, key string, icon *ui.SVG, title str
 
 func (a *app) emptyCatalog(c *ui.Context) {
 	p := a.pal
-	top, bottom := a.insets(c)
 	title := "添加你的音乐"
 	sub := "添加本地无损文件夹或导入音源，建立你的私人音乐库"
 	req := a.catalog.listing
@@ -560,75 +559,84 @@ func (a *app) emptyCatalog(c *ui.Context) {
 		sub = ""
 		sourceLabel = "导入音源"
 	}
-	ui.Column(c.Key("library-empty")).Grow(1).Padding(top, 32, bottom, 32).Center().Gap(10).Children(func() {
-		iconSize := float32(84)
+	a.emptyPage(c, func() {
+		w, h := c.Size()
+		// Keep the five-character cloud label between its badge and chevron.
+		side := min(32, max(12, (w-a.sideWidth(w)-204)/2))
+		gap, stepsTop := float32(10), float32(10)
+		iconSize, titleSize := float32(84), float32(26)
 		if welcome {
 			iconSize = 72
 		}
-		ui.Image(c, a.iconBitmap(a.settings.IconLook, c.Theme().Dark)).Size(iconSize, iconSize).Fit(ui.Cover).Margin(0, 0, 6, 0)
-		ui.Text(c, title).FontSize(26).FontWeight(700).LetterSpacing(-0.6)
-		if sub != "" {
-			ui.Text(c, sub).FontSize(13).TextColor(p.muted).TextAlign(ui.Center).MaxWidth(460)
+		if h < 440 {
+			iconSize, titleSize, gap, stepsTop = 32, 21, 6, 0
 		}
-		if welcome {
-			ui.Column(c.Key("welcome-steps")).WidthPercent(100).MaxWidth(460).Gap(8).Margin(10, 0, 4, 0).Children(func() {
-				if a.welcomeStepCard(c, "folders", iconFolder, "添加文件夹", true).Clicked() {
-					a.pickLibraryFolder()
-				}
-				if b := a.welcomeStepCard(c, "sources", iconHeadset, sourceLabel, false); b.Clicked() {
-					a.manageSources(b)
-					// The first import should reveal its switch. Leave an existing
-					// user's collapsed list alone when editing settings directly.
-					a.sources.listOpen = true
-					a.openImportChoice()
-				}
-				if b := a.welcomeStepCard(c, "connect-cloud", iconCloud, "连接私人云", false); b.Clicked() {
-					a.growFrom("settings", b, 14)
-					if a.privateCloud.mode == 0 && !a.privateCloud.busy {
-						a.privateCloud.mode = 1
+		ui.Column(c.Key("library-empty")).Grow(1).Padding(0, side).Center().Gap(gap).Children(func() {
+			ui.Image(c, a.iconBitmap(a.settings.IconLook, c.Theme().Dark)).Size(iconSize, iconSize).Fit(ui.Cover).Margin(0, 0, 6, 0)
+			ui.Text(c, title).FontSize(titleSize).FontWeight(700).LetterSpacing(-0.6).TextAlign(ui.Center)
+			if sub != "" {
+				ui.Text(c, sub).FontSize(13).TextColor(p.muted).TextAlign(ui.Center).MaxWidth(460)
+			}
+			if welcome {
+				ui.Column(c.Key("welcome-steps")).WidthPercent(100).MaxWidth(460).Gap(8).Margin(stepsTop, 0, 4, 0).Children(func() {
+					if a.welcomeStepCard(c, "folders", iconFolder, "添加文件夹", true).Clicked() {
+						a.pickLibraryFolder()
 					}
-					a.openSettingsAt(settingsHome)
+					if b := a.welcomeStepCard(c, "sources", iconHeadset, sourceLabel, false); b.Clicked() {
+						a.manageSources(b)
+						// The first import should reveal its switch. Leave an existing
+						// user's collapsed list alone when editing settings directly.
+						a.sources.listOpen = true
+						a.openImportChoice()
+					}
+					if b := a.welcomeStepCard(c, "connect-cloud", iconCloud, "连接私人云", false); b.Clicked() {
+						a.growFrom("settings", b, 14)
+						if a.privateCloud.mode == 0 && !a.privateCloud.busy {
+							a.privateCloud.mode = 1
+						}
+						a.openSettingsAt(settingsHome)
+					}
+				})
+				skip := actionBase(c.Key("skip-welcome")).Label("跳过").Padding(8, 16, 8, 16).Radius(8)
+				skipBg := ui.Transparent
+				if skip.Hovered() {
+					skipBg = p.hover
+				}
+				skip.Background(skip.AnimateColor("bg", skipBg, motionHover))
+				skip.Children(func() { ui.Text(c, "跳过").FontSize(13).TextColor(p.muted) })
+				if skip.Clicked() {
+					a.settings.SkippedWelcome = true
+					a.changed()
+				}
+				return
+			}
+
+			ui.Row(c).Gap(10).Margin(12, 0, 0, 0).Wrap().Justify(ui.Center).Children(func() {
+				sourcePrimary := (configured && !active) || needsRepair
+				if !sourcePrimary {
+					if pillButton(c.Key("folders"), iconFolder, "添加文件夹", p.accent, p.onAccent).Clicked() {
+						a.pickLibraryFolder()
+					}
+					b := pillButton(c.Key("sources"), iconHeadset, sourceLabel, a.chip(), p.text)
+					if b.Clicked() {
+						a.manageSources(b)
+					}
+				} else {
+					b := pillButton(c.Key("sources"), iconHeadset, sourceLabel, p.accent, p.onAccent)
+					if b.Clicked() {
+						a.manageSources(b)
+						if configured && !active {
+							a.sources.listOpen = true
+						}
+					}
+					if pillButton(c.Key("folders"), iconFolder, "添加文件夹", a.chip(), p.text).Clicked() {
+						a.pickLibraryFolder()
+					}
+				}
+				if active && req.cancel == nil && iconButton(c.Key("refresh"), iconReload, 18, p.muted, "重新加载").Clicked() {
+					a.queryCatalog("")
 				}
 			})
-			skip := actionBase(c.Key("skip-welcome")).Label("跳过").Padding(8, 16, 8, 16).Radius(8)
-			skipBg := ui.Transparent
-			if skip.Hovered() {
-				skipBg = p.hover
-			}
-			skip.Background(skip.AnimateColor("bg", skipBg, motionHover))
-			skip.Children(func() { ui.Text(c, "跳过").FontSize(13).TextColor(p.muted) })
-			if skip.Clicked() {
-				a.settings.SkippedWelcome = true
-				a.changed()
-			}
-			return
-		}
-
-		ui.Row(c).Gap(10).Margin(12, 0, 0, 0).Wrap().Children(func() {
-			sourcePrimary := (configured && !active) || needsRepair
-			if !sourcePrimary {
-				if pillButton(c.Key("folders"), iconFolder, "添加文件夹", p.accent, p.onAccent).Clicked() {
-					a.pickLibraryFolder()
-				}
-				b := pillButton(c.Key("sources"), iconHeadset, sourceLabel, a.chip(), p.text)
-				if b.Clicked() {
-					a.manageSources(b)
-				}
-			} else {
-				b := pillButton(c.Key("sources"), iconHeadset, sourceLabel, p.accent, p.onAccent)
-				if b.Clicked() {
-					a.manageSources(b)
-					if configured && !active {
-						a.sources.listOpen = true
-					}
-				}
-				if pillButton(c.Key("folders"), iconFolder, "添加文件夹", a.chip(), p.text).Clicked() {
-					a.pickLibraryFolder()
-				}
-			}
-			if active && req.cancel == nil && iconButton(c.Key("refresh"), iconReload, 18, p.muted, "重新加载").Clicked() {
-				a.queryCatalog("")
-			}
 		})
 	})
 }

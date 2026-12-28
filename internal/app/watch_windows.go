@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"unsafe"
@@ -60,9 +61,17 @@ func watchFolder(dir string, changed, lost func()) (stop func()) {
 			windows.CloseHandle(quit)
 			windows.CloseHandle(h)
 		}()
+		// ReadDirectoryChangesW retains both addresses after the syscall
+		// returns. A goroutine stack can move while the read is pending.
+		// Keep one pinned request until completion or cancellation is drained.
 		buf := make([]byte, 16<<10)
+		var ov windows.Overlapped
+		var pending runtime.Pinner
+		pending.Pin(&buf[0])
+		pending.Pin(&ov)
+		defer pending.Unpin()
 		for {
-			ov := windows.Overlapped{HEvent: got}
+			ov = windows.Overlapped{HEvent: got}
 			if err := windows.ReadDirectoryChanges(h, &buf[0], uint32(len(buf)), true, mask, nil, &ov, 0); err != nil {
 				if first {
 					ready <- false
@@ -87,8 +96,11 @@ func watchFolder(dir string, changed, lost func()) (stop func()) {
 			if err := windows.GetOverlappedResult(h, &ov, &n, false); err != nil {
 				if err == windows.ERROR_NOTIFY_ENUM_DIR {
 					changed()
+					continue
 				}
-				continue
+				// The handle may belong to a disconnected drive. Reopen it
+				// through the normal lost-watch path instead of spinning.
+				return
 			}
 			// n == 0 signals buffer overflow on Windows: conservatively rescan.
 			if n == 0 || watchNotifyRelevant(dir, buf[:min(int(n), len(buf))]) {

@@ -1,7 +1,9 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -40,10 +42,10 @@ var iconInUse = strokeIcon(`<circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12
 
 // shortcutShown is the key act has, as its row shows it: the one chosen,
 // else the one registered, else its first default; "" for none. held is
-// whether another app holds it, all of its defaults for a default.
+// whether the desktop could not register any of the action's keys.
 func (a *app) shortcutShown(act shortcutAction) (key string, held bool) {
 	custom, _ := a.shortcutSetting(act.id)
-	held = a.keys.taken[act.id]
+	held = a.keys.taken[act.id] || a.keys.unavailable[act.id]
 	switch {
 	case custom != "":
 		return custom, held
@@ -53,6 +55,13 @@ func (a *app) shortcutShown(act shortcutAction) (key string, held bool) {
 		return act.keys[0], held
 	}
 	return "", false
+}
+
+func shortcutUnavailableHint(system string) string {
+	if system == "linux" {
+		return "请在 X11 下使用，或检查桌面的 GlobalShortcuts 门户后重新开启全局快捷键"
+	}
+	return "当前系统不支持此全局快捷键，可在窗口内操作"
 }
 
 // keysHolder says who holds the keys Cloudy could not register, ready for
@@ -87,11 +96,15 @@ func (a *app) shortcutsGroup(k *settingsKit) {
 	s := &a.settings
 	k.group("快捷键", func() {
 		k.row("全局快捷键", "在其他软件里也能用", func() {
-			if n := len(a.keys.taken); s.GlobalKeys && n > 0 {
+			if n := len(a.keys.taken) + len(a.keys.unavailable); s.GlobalKeys && n > 0 {
 				color := a.holderColor(k.ink)
+				status := fmt.Sprintf("%s正在用其中 %d 个", a.keysHolder(), n)
+				if len(a.keys.unavailable) != 0 {
+					status = fmt.Sprintf("%d 个未注册，请查看各项提示", n)
+				}
 				ui.Row(k.context()).Gap(5).AlignItems(ui.Center).Shrink(1).MinWidth(0).Margin(0, 6, 0, 0).Children(func() {
 					ui.Icon(k.context(), iconInUse).Size(15, 15).Shrink(0).TextColor(color)
-					ui.Text(k.context(), fmt.Sprintf("%s正在用其中 %d 个", a.keysHolder(), n)).FontSize(14).TextColor(color).SingleLine().Shrink(1).MinWidth(0)
+					ui.Text(k.context(), status).FontSize(14).TextColor(color).SingleLine().Shrink(1).MinWidth(0)
 				})
 			}
 			k.toggle("global-keys", "全局快捷键", &s.GlobalKeys, false, a.applyGlobalKeys)
@@ -174,6 +187,9 @@ func (a *app) shortcutRow(k *settingsKit, act shortcutAction) {
 			ui.Box(c).Size(room, 20).Shrink(0).AlignItems(ui.Center).Children(func() {
 				if held {
 					why := a.keysHolder() + "正在用这个组合键，点它换一个"
+					if a.keys.unavailable[act.id] {
+						why = shortcutUnavailableHint(runtime.GOOS)
+					}
 					ui.Box(c.Key("in-use-"+act.id)).Size(20, 20).Center().Tooltip(why).Label(why).Children(func() {
 						ui.Icon(c, iconInUse).Size(16, 16).TextColor(a.holderColor(ink))
 					})
@@ -242,7 +258,9 @@ func (a *app) shortcutRow(k *settingsKit, act shortcutAction) {
 // does, then recording a new one and its default back.
 func (a *app) shortcutMenu(act shortcutAction, held bool) [][]menuAction {
 	var groups [][]menuAction
-	if held {
+	if held && a.keys.unavailable[act.id] {
+		groups = append(groups, []menuAction{{label: "桌面不支持此快捷键", icon: iconInUse, locked: shortcutUnavailableHint(runtime.GOOS)}})
+	} else if held {
 		who := a.keysHolder() + "正在用"
 		groups = append(groups, []menuAction{{label: who, icon: iconInUse, locked: who + "这个组合键，录一个别的吧"}})
 	}
@@ -325,6 +343,9 @@ func (a *app) recordShortcut(ev ui.InputEvent) bool {
 	// not work: the listener learns it now, not after saving.
 	if a.settings.GlobalKeys && !strings.EqualFold(a.keys.bound[act.id], keys) {
 		if err := registerShortcut(keys, func() {}); err != nil {
+			if errors.Is(err, errors.ErrUnsupported) {
+				return wrong("桌面暂不支持，请检查全局快捷键设置")
+			}
 			return wrong(holderWords(keyHolder()) + "正在用，换一个")
 		}
 		unregisterShortcut(keys)

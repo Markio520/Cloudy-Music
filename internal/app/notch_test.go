@@ -16,6 +16,25 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
+func TestNotchLateCallbacksAfterQuit(t *testing.T) {
+	a := &app{quitting: true}
+	a.settings.Notch = true
+	released := 0
+	n := &notch{a: a, hello: true, watched: true, unwatch: func() { released++ }}
+	n.watch()
+	n.watch()
+	if released != 1 || n.unwatch != nil || n.watched {
+		t.Fatal("repeated or retained pointer subscription after shutdown")
+	}
+	// The window has been dropped. Neither a queued greeting nor a poll
+	// should use the screen or window, or arm another timer.
+	n.bye()
+	n.poll()
+	if !n.hello || n.polling {
+		t.Fatal("late callback updated the closed panel")
+	}
+}
+
 // The notch, turned off, shows itself as the first song plays, and only
 // then; its button keeps it on.
 func TestNotchGreetsOnce(t *testing.T) {

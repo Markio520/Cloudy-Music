@@ -21,6 +21,7 @@ type downloadState struct {
 	loaded    bool
 	err       string
 	queue     jobQueue[model.Track, songKey]
+	fetch     downloadFetcher
 	artDir    string // where covers found in the folder are kept
 	index     string // where the index of downloaded songs is kept
 	box       ui.Handle
@@ -61,13 +62,14 @@ type sleepState struct {
 
 // shortcutState is the global keys and the menu keys.
 type shortcutState struct {
-	bound  map[string]string // the global key registered for each action
-	held   []string          // the global keys held, to let them go
-	taken  map[string]bool   // the actions all of whose keys other apps hold
-	holder string            // who holds them, as said to the listener, or "" when it is not known
-	setup  shortcutEditor
-	paused bool             // the global keys and menu keys are let go, for a recording
-	items  []*mygo.MenuItem // the menu items with keys of their own
+	bound       map[string]string // the global key registered for each action
+	held        []string          // the global keys held, to let them go
+	taken       map[string]bool   // the actions all of whose keys other apps hold
+	unavailable map[string]bool   // actions the desktop cannot register
+	holder      string            // who holds them, as said to the listener, or "" when it is not known
+	setup       shortcutEditor
+	paused      bool             // the global keys and menu keys are let go, for a recording
+	items       []*mygo.MenuItem // the menu items with keys of their own
 }
 
 // settingsView is the state of the settings panel, apart from the settings.

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -49,6 +50,7 @@ func (a *app) releaseGlobalKeys() {
 	}
 	a.keys.held, a.keys.taken, a.keys.holder = nil, map[string]bool{}, ""
 	a.keys.bound = map[string]string{}
+	a.keys.unavailable = nil
 }
 
 // applyGlobalKeys registers the keys that work from any app, or lets them go.
@@ -71,7 +73,7 @@ func (a *app) applyGlobalKeys() {
 		if len(keys) == 0 {
 			continue // none chosen, none held
 		}
-		do, taken := k.do, true
+		do, taken, unavailable := k.do, true, false
 		for _, key := range keys {
 			err := registerShortcut(key, func() {
 				do(a)
@@ -84,9 +86,15 @@ func (a *app) applyGlobalKeys() {
 				a.keys.bound[k.id] = key
 				break
 			}
+			unavailable = unavailable || errors.Is(err, errors.ErrUnsupported)
 			log.Printf("shortcut %s: %v", key, err)
 		}
-		if taken {
+		if taken && unavailable {
+			if a.keys.unavailable == nil {
+				a.keys.unavailable = map[string]bool{}
+			}
+			a.keys.unavailable[k.id] = true
+		} else if taken {
 			a.keys.taken[k.id] = true
 		}
 	}

@@ -190,8 +190,7 @@ func (a *app) downloadProgress(c *ui.Context) {
 // how to start one.
 func (a *app) downloadsEmpty(c *ui.Context) {
 	p := a.pal
-	top, bottom := a.insets(c)
-	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Children(func() {
+	a.emptyPage(c, func() {
 		a.emptyState(c, iconDownload, "还没有下载歌曲", "", func() {
 			if pillButton(c.Key("go-home"), iconHome, "去音乐库", p.accent, p.onAccent).Clicked() {
 				a.open(route{page: pageHome})

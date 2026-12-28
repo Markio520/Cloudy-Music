@@ -83,7 +83,11 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 	if st == &a.barScrub || st == &a.miniScrub {
 		touch = 0
 	}
-	s := ui.SliderBase(c, &st.v, 0, max(dur, 1)).Cursor(ui.CursorPointer).Height(height+2*touch).Margin(-touch, 0, -touch, 0).
+	span := dur
+	if span <= 0 {
+		span = 1 // SliderBase requires a nonempty range while metadata loads.
+	}
+	s := ui.SliderBase(c, &st.v, 0, span).Cursor(ui.CursorPointer).Height(height+2*touch).Margin(-touch, 0, -touch, 0).
 		Label("播放进度").Cursor(ui.CursorPointer)
 	// The press and its release come to the bar wherever the pointer is,
 	// and go on to the slider, which follows the pointer.
@@ -100,13 +104,12 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 	switch {
 	case pressed:
 		st.active = true
-	case st.active:
+	case st.active || s.Changed():
 		// Let go: there, but not right at the end, which would end the
 		// song as it begins to play.
 		st.active = false
-		pl.Seek(secs(min(st.v, max(0, dur-1))))
-	case s.Changed():
-		pl.Seek(secs(min(st.v, max(0, dur-1))))
+		// Leave room before EOF, without swallowing an entire short clip.
+		pl.Seek(secs(max(0, min(st.v, dur-min(1, dur/100)))))
 	}
 	hot := s.Hovered() || pressed
 	thick := float32(4)
@@ -596,23 +599,23 @@ func (a *app) transport(c *ui.Context, color, dim, on ui.Color, size float32) {
 	a.transportRow(c, color, dim, on, size, false)
 }
 
-// transportRow keeps only previous/play/next in a bar too narrow for the
-// play mode (noMode): it moves to the details menu then, instead of
-// squeezing the song's title. A compact bar keeps it: listeners missed
-// 单曲循环 most of what a compact bar puts away.
-func (a *app) transportRow(c *ui.Context, color, dim, on ui.Color, size float32, noMode bool) {
+// With no room for a tools column, use the spacer opposite the mode
+// button for the queue. The entire transport must fit in 160 points.
+func (a *app) transportRow(c *ui.Context, color, dim, on ui.Color, size float32, inlineQueue bool) {
 	pl := a.pl
-	ui.Row(c).Gap(size * 0.5).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+	gap := size * 0.5
+	if inlineQueue {
+		size, gap = 16, 2
+	}
+	ui.Row(c).Gap(gap).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 		// One button goes through the modes, lit but in order.
 		mode := pl.Mode()
 		tint := on
 		if mode == player.ModeOrder {
 			tint = dim
 		}
-		if !noMode {
-			if iconButton(c.Key("mode"), modeIcon(mode), size*0.62, tint, mode.Name()).Clicked() {
-				a.say("mode", pl.CycleMode().Name())
-			}
+		if iconButton(c.Key("mode"), modeIcon(mode), size*0.62, tint, mode.Name()).Clicked() {
+			a.say("mode", pl.CycleMode().Name())
 		}
 		if iconButton(c.Key("prev"), iconPrev, size*0.85, color, "上一首").Clicked() {
 			pl.Prev()
@@ -629,7 +632,9 @@ func (a *app) transportRow(c *ui.Context, color, dim, on ui.Color, size float32,
 			pl.Next()
 		}
 		// As wide as the mode's button, for play to stay in the middle.
-		if !noMode {
+		if inlineQueue {
+			a.queueButton(c, dim, 12)
+		} else {
 			ui.Box(c).Width(size*0.62 + 16).Height(1)
 		}
 	})
@@ -838,6 +843,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 					}
 					// What it is waiting on shows in place of the artists.
 					var sub string
+					var tip string
 					color := muted
 					switch {
 					case pl.Loading():
@@ -845,10 +851,14 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 					case pl.Err() != "":
 						sub, color = pl.Err(), p.accent
 					case pl.OutputErr() != nil:
-						sub, color = "没有可用的输出设备", p.accent
+						sub, color = "请重连输出设备", p.accent
+						tip = "没有可用的输出设备。请重新连接耳机或音箱，或切换系统音频输出。"
 					}
 					if sub != "" {
-						ui.Text(c, sub).FontSize(12).TextColor(color).SingleLine().Tooltip(sub)
+						if tip == "" {
+							tip = sub
+						}
+						ui.Text(c, sub).FontSize(12).TextColor(color).SingleLine().Label(tip).Tooltip(tip)
 						return
 					}
 					artistTip := tr.ArtistNames()
@@ -894,7 +904,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 		// Controls over the progress.
 		ui.Column(c.Key("transport")).Width(middle).Grow(1 - sideGrow).Shrink(0).Gap(0).AlignItems(ui.Stretch).Opacity(foreground).Children(func() {
 			a.playFlies = a.lifted
-			a.transportRow(c, p.text, muted, p.accent, 21, false)
+			a.transportRow(c, p.text, muted, p.accent, 21, !showTools)
 			a.playFlies = nil
 			a.barSpot.play = a.playSpot
 			if tr == nil {

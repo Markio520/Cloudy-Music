@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -45,6 +46,54 @@ func barElement(t *testing.T, tt *ui.Tester, name string) ui.Rect {
 		t.Fatalf("%q has no usable bounds: %+v", name, r)
 	}
 	return r
+}
+
+func TestPlayerBarQueueAtMaximumZoom(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		a := playerBarLayoutApp()
+		a.settings.UIZoom = 2
+		w, h := mainMinSize(a.uiZoom(), mygo.Rectangle{Width: 880, Height: 580})
+		tt := ui.NewTester(a.view, w, h)
+		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+		tt.SetDark(dark)
+		settle(tt)
+		var right float32
+		for _, name := range []string{a.pl.Mode().Name(), "上一首", "播放/暂停", "下一首", "播放队列"} {
+			r := barElement(t, tt, name)
+			if r.X < right-0.5 || r.X+r.W > float32(w) || r.Y+r.H > float32(h) {
+				t.Fatalf("overlapping or clipped %s: %+v previous right %.1f", name, r, right)
+			}
+			right = r.X + r.W
+		}
+		if err := tt.Click("播放队列"); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		for _, name := range []string{"关闭", "停止并清空队列", "Only Love"} {
+			r := barElement(t, tt, name)
+			if r.X < 0 || r.Y < 0 || r.X+r.W > float32(w) || r.Y+r.H > float32(h) {
+				t.Fatalf("queue %s clipped: %+v", name, r)
+			}
+		}
+		if dir := os.Getenv("NM_FRAMES"); dir != "" {
+			f, err := os.Create(filepath.Join(dir, fmt.Sprintf("queue-880-zoom200-dark%v.png", dark)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = png.Encode(f, tt.Image())
+			f.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tt.Click("关闭"); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		if a.more.queue.open {
+			t.Fatal("queue cannot close")
+		}
+	}
 }
 
 // The old equal-sided layout squeezed song text to zero width. Covers,
@@ -231,5 +280,56 @@ func TestPlayerBarEvenSteps(t *testing.T) {
 	trans, queue, volume := barElement(t, tt, a.pl.Mode().Name()), barElement(t, tt, "播放队列"), barElement(t, tt, "音量")
 	if queue.X < trans.X+trans.W || queue.X+queue.W > volume.X {
 		t.Fatalf("compact queue is no longer with the tools: %+v %+v %+v", trans, queue, volume)
+	}
+}
+
+// Short work areas can cap the physical window before it reaches the
+// requested zoom. A visible label is not enough if the player owns the hit.
+func TestEmptyActionsClearPlayerBar(t *testing.T) {
+	for _, tc := range []struct {
+		name, action string
+		route        route
+	}{
+		{"recent", "去音乐库", route{page: pageRecent}},
+		{"daily", "去音乐库", route{page: pageDaily}},
+		{"likes", "去私人 FM", route{page: pagePlaylist, id: likedCollection}},
+		{"welcome", "跳过", route{page: pageHome}},
+		{"home", "管理音源", route{page: pageHome}},
+		{"search", "刷新", route{page: pageSearch, query: "long search · 很长很长的查询"}},
+		{"downloads", "下载文件夹", route{page: pageDownloads}},
+		{"local", "添加文件夹", route{page: pageLocal}},
+	} {
+		for _, zoom := range []float64{1, 1.5, 2} {
+			t.Run(fmt.Sprintf("%s-%.1f", tc.name, zoom), func(t *testing.T) {
+				a := playerBarLayoutApp()
+				a.route = tc.route
+				a.lib.loaded = true
+				a.settings.SkippedWelcome = tc.name == "home"
+				a.settings.UIZoom = zoom
+				const w, h = 880, 580
+				tt := ui.NewTester(a.view, w, h)
+				tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+				settle(tt)
+				if zoom > 1 {
+					tt.Wheel(660, 275, 0, 960)
+					settle(tt)
+				}
+				z := float32(zoom)
+				button := barElement(t, tt, tc.action)
+				if button.X < 0 || button.X+button.W > w || button.Y < topBarHeight*z ||
+					button.Y+button.H > h-playerBarHeight*z {
+					t.Fatalf("%s outside usable area at zoom %.1f: %+v", tc.action, zoom, button)
+				}
+				if tc.name == "recent" {
+					if err := tt.Click(tc.action); err != nil {
+						t.Fatal(err)
+					}
+					settle(tt)
+					if a.route.page != pageHome {
+						t.Fatal("player intercepted the empty page action")
+					}
+				}
+			})
+		}
 	}
 }

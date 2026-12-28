@@ -94,7 +94,7 @@ type app struct {
 	songDrag       songDrag
 	orderGlide     int                    // frames until the list glides to its songs, to be ordered
 	leaves         map[string][]*rowLeave // rows on their way out of lists (list_leave.go)
-	queueTakeOut   []model.Track          // songs to take out of the queue as it is built next
+	queueTakeOut   []queueSlot            // songs to take out of the queue as it is built next
 	queueRowsBuilt bool                   // a queue's rows were built this frame, to take them out with
 	queueClearFor  *ui.ListState          // queue pane awaiting confirmation
 	queueClearAt   time.Time              // when it asked (confirmGuard)
@@ -436,6 +436,9 @@ func (a *app) showMain() {
 
 // Run runs the app until it quits.
 func Run() error {
+	if runtime.GOOS == "linux" {
+		prepareLinuxDesktop()
+	}
 	independent = true
 	// MyGo uses this technical name for PathUserData, updates and single-instance identity.
 	if !isTestName(mygo.App.Name()) {

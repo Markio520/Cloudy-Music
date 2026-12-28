@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"github.com/Markio520/Cloudy-Music/internal/atomicfile"
 )
 
 // The covers and avatars fetched from NetEase are kept on disk as well, in
@@ -109,9 +111,9 @@ func (d *artDisk) read(url string) ([]byte, bool) {
 		return nil, false
 	}
 	d.mu.Lock()
-	dir, on := d.dir, d.limit > 0
+	dir, limit := d.dir, d.limit
 	d.mu.Unlock()
-	if dir == "" || !on {
+	if dir == "" || limit <= 0 {
 		return nil, false
 	}
 	p := d.path(dir, url)
@@ -120,12 +122,16 @@ func (d *artDisk) read(url string) ([]byte, bool) {
 		return nil, false
 	}
 	info, statErr := f.Stat()
-	b, err := io.ReadAll(f)
+	if statErr != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		f.Close()
+		return nil, false
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit))
 	f.Close()
 	if err != nil || len(b) == 0 {
 		return nil, false
 	}
-	if statErr == nil && time.Since(info.ModTime()) > artDiskTouchAge {
+	if time.Since(info.ModTime()) > artDiskTouchAge {
 		now := time.Now()
 		os.Chtimes(p, now, now)
 	}
@@ -148,7 +154,7 @@ func (d *artDisk) write(url string, b []byte) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return
 	}
-	if writeFileAtomic(p, b, 0o600) != nil {
+	if atomicfile.WriteFile(p, b, 0o600) != nil {
 		return
 	}
 	d.mu.Lock()
@@ -191,26 +197,16 @@ func (d *artDisk) prune() {
 	}
 	var files []file
 	var total int64
-	if dir != "" {
-		filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
-			if err != nil || e.IsDir() {
-				return nil
+	visitArtFiles(dir, func(path string, info fs.FileInfo) {
+		if strings.HasSuffix(path, ".part") {
+			if time.Since(info.ModTime()) > time.Minute {
+				os.Remove(path) // left by a legacy write cut short
 			}
-			info, err := e.Info()
-			if err != nil {
-				return nil
-			}
-			if strings.HasSuffix(e.Name(), ".part") {
-				if time.Since(info.ModTime()) > time.Minute {
-					os.Remove(path) // left by a write cut short
-				}
-				return nil
-			}
-			files = append(files, file{path, info.Size(), info.ModTime()})
-			total += info.Size()
-			return nil
-		})
-	}
+			return
+		}
+		files = append(files, file{path, info.Size(), info.ModTime()})
+		total += info.Size()
+	})
 	if total > limit {
 		slices.SortFunc(files, func(x, y file) int { return x.used.Compare(y.used) })
 		keep := limit * 9 / 10
@@ -283,20 +279,45 @@ func (d *artDisk) Clear() {
 	d.mu.Unlock()
 }
 
-// removeOtherCache deletes the pool's files in dir: its 256 folders of
-// hashes and what they hold, nothing else, should the folder be one the
-// listener put other things in.
-func removeOtherCache(dir string) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+// A bucket is not owned wholesale. Accept only regular files directly
+// inside the matching two-digit bucket, including legacy partial writes.
+func visitArtFiles(dir string, visit func(string, fs.FileInfo)) {
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 		return
 	}
+	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
-		if n := e.Name(); e.IsDir() && len(n) == 2 && isHex(n) {
-			os.RemoveAll(filepath.Join(dir, n))
+		n := e.Name()
+		if !e.IsDir() || len(n) != 2 || !isHex(n) {
+			continue
+		}
+		bucket := filepath.Join(dir, n)
+		files, _ := os.ReadDir(bucket)
+		for _, file := range files {
+			name := strings.TrimSuffix(file.Name(), ".part")
+			if len(name) != sha1.Size*2 || !strings.HasPrefix(name, n) || !isHex(name) {
+				continue
+			}
+			if info, err := file.Info(); err == nil && info.Mode().IsRegular() {
+				visit(filepath.Join(bucket, file.Name()), info)
+			}
 		}
 	}
-	os.Remove(dir) // if it is empty now
+}
+
+func removeOtherCache(dir string) {
+	buckets := map[string]bool{}
+	visitArtFiles(dir, func(path string, _ fs.FileInfo) {
+		if os.Remove(path) == nil {
+			buckets[filepath.Dir(path)] = true
+		}
+	})
+	for bucket := range buckets {
+		os.Remove(bucket) // only if empty
+	}
+	if len(buckets) > 0 {
+		os.Remove(dir)
+	}
 }
 
 func isHex(s string) bool {

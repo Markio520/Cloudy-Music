@@ -26,11 +26,25 @@ import (
 // temporary library, with every posted callback executed inline under mu so
 // tests can observe state without a window loop.
 type autoSyncHarness struct {
-	t    *testing.T
-	a    *app
-	dir  string
-	mu   sync.Mutex
-	stop chan struct{}
+	t      *testing.T
+	a      *app
+	dir    string
+	mu     sync.Mutex
+	closed bool
+}
+
+// In the window, user actions and posted callbacks run on the same thread.
+// Serialize both here, including the initial writes that install timers.
+func (h *autoSyncHarness) post(fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.closed {
+		fn()
+	}
+}
+
+func (h *autoSyncHarness) startSync() {
+	h.post(func() { h.a.startLibrarySync(h.dir, false) })
 }
 
 func newAutoSyncHarness(t *testing.T, dir string, s settings, dev cloud.Device, pendingBind bool) *autoSyncHarness {
@@ -42,26 +56,13 @@ func newAutoSyncHarness(t *testing.T, dir string, s settings, dev cloud.Device, 
 	a.privateCloud.mode = 1
 	a.privateCloud.pendingBind = pendingBind
 	a.privateCloud.dataDirOverride = dir
-	h := &autoSyncHarness{t: t, a: a, dir: dir, stop: make(chan struct{})}
-	a.privateCloud.postOverride = func(fn func()) {
-		h.mu.Lock()
-		fn()
-		h.mu.Unlock()
-	}
-	a.startLibrary(filepath.Join(dir, "library.sqlite"), func(fn func()) {
-		h.mu.Lock()
-		fn()
-		h.mu.Unlock()
-	})
+	h := &autoSyncHarness{t: t, a: a, dir: dir}
+	a.privateCloud.postOverride = h.post
+	a.startLibrary(filepath.Join(dir, "library.sqlite"), h.post)
+	t.Cleanup(h.close)
 	// Wait for the initial load to commit before a test starts a sync, the
 	// same order a listener's clicks have after the window has drawn.
 	h.wait("initial library load", func(a *app) bool { return a.library.commands != nil && a.library.revision > 0 })
-	t.Cleanup(func() {
-		h.mu.Lock()
-		a.privateCloud.cancelPending()
-		h.mu.Unlock()
-		a.flushLibrary()
-	})
 	return h
 }
 
@@ -92,8 +93,15 @@ func (h *autoSyncHarness) wait(what string, fn func(a *app) bool) {
 
 func (h *autoSyncHarness) close() {
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	h.closed = true
 	h.a.privateCloud.cancelPending()
 	h.mu.Unlock()
+	// The library writer may be waiting to post its final callback. Let it
+	// observe closed without holding the mutex while we wait for it.
 	h.a.flushLibrary()
 }
 
@@ -155,14 +163,14 @@ func TestAutoSyncDefaultOnAfterFirstBind(t *testing.T) {
 	}
 
 	// The listener confirms the first bind (the UI's "备份并同步").
-	h.a.startLibrarySync(dir, false)
+	h.startSync()
 	h.wait("first bind sync", func(a *app) bool {
 		return !a.privateCloud.pendingBind && !a.privateCloud.busy && !a.privateCloud.lastSuccess.IsZero()
 	})
 	h.mu.Lock()
-	if !h.a.settings.CloudAutoSync || h.a.settings.autoSyncChoice() != "on" {
+	if auto := h.a.settings.CloudAutoSync; !auto || h.a.settings.autoSyncChoice() != "on" {
 		h.mu.Unlock()
-		t.Fatalf("first bind should turn auto sync on by default: %+v", h.a.settings.CloudAutoSync)
+		t.Fatalf("first bind should turn auto sync on by default: %+v", auto)
 	}
 	extras := []bool{h.a.settings.CloudSyncHistory, h.a.settings.CloudSyncProgress, h.a.settings.CloudSyncQueue, h.a.settings.CloudSyncLyricOffset}
 	pollScheduled := h.a.privateCloud.autoPullTimer != nil
@@ -198,14 +206,14 @@ func TestAutoSyncManualOffIsKept(t *testing.T) {
 	h := newAutoSyncHarness(t, dir, s, dev, true)
 
 	// Confirm the first bind: an explicit off is never overridden.
-	h.a.startLibrarySync(dir, false)
+	h.startSync()
 	h.wait("first bind sync", func(a *app) bool {
 		return !a.privateCloud.pendingBind && !a.privateCloud.busy && !a.privateCloud.lastSuccess.IsZero()
 	})
 	h.mu.Lock()
-	if h.a.settings.CloudAutoSync || h.a.settings.autoSyncChoice() != "off" {
+	if auto, choice := h.a.settings.CloudAutoSync, h.a.settings.autoSyncChoice(); auto || choice != "off" {
 		h.mu.Unlock()
-		t.Fatalf("manual off was overridden: auto=%v choice=%q", h.a.settings.CloudAutoSync, h.a.settings.CloudAutoSyncChoice)
+		t.Fatalf("manual off was overridden: auto=%v choice=%q", auto, choice)
 	}
 	if h.a.privateCloud.autoPullTimer != nil {
 		h.mu.Unlock()
@@ -229,7 +237,7 @@ func TestAutoSyncManualOffIsKept(t *testing.T) {
 
 	// Re-pairing after an explicit off keeps it off.
 	h2 := newAutoSyncHarness(t, t.TempDir(), reloaded, dev, true)
-	h2.a.startLibrarySync(h2.dir, false)
+	h2.startSync()
 	h2.wait("re-pair bind sync", func(a *app) bool {
 		return !a.privateCloud.pendingBind && !a.privateCloud.busy && !a.privateCloud.lastSuccess.IsZero()
 	})
@@ -305,39 +313,31 @@ func TestAutoSyncRestartRestoresDeviceAndPulls(t *testing.T) {
 	a.pl.SetVolume(0)
 	a.settings = loadSettingsFrom(settingsFile)
 	a.privateCloud.dataDirOverride = dirB
-	var mu sync.Mutex
-	a.privateCloud.postOverride = func(fn func()) {
-		mu.Lock()
-		fn()
-		mu.Unlock()
-	}
+	h := &autoSyncHarness{t: t, a: a, dir: dirB}
+	a.privateCloud.postOverride = h.post
 	got := make(chan struct{}, 1)
 	a.startLibrary(filepath.Join(dirB, "library.sqlite"), func(fn func()) {
-		mu.Lock()
-		fn()
-		found := false
-		for _, tr := range a.localLikes() {
-			if tr.SourceKey == "from-A-restart" {
-				found = true
+		h.post(func() {
+			fn()
+			for _, tr := range a.localLikes() {
+				if tr.SourceKey == "from-A-restart" {
+					select {
+					case got <- struct{}{}:
+					default:
+					}
+					break
+				}
 			}
-		}
-		mu.Unlock()
-		if found {
-			select {
-			case got <- struct{}{}:
-			default:
-			}
-		}
+		})
 	})
-	defer func() {
-		a.privateCloud.cancelPending()
-		a.flushLibrary()
-	}()
+	defer h.close()
 
 	// No click on "恢复上次连接" and no manual sync: the restart restores the
 	// device and the poll pulls A's change.
-	a.autoRestoreCloudDevice()
-	if a.privateCloud.device.Token != devB.Token || a.privateCloud.pendingBind {
+	if !h.read(func(a *app) bool {
+		a.autoRestoreCloudDevice()
+		return a.privateCloud.device.Token == devB.Token && !a.privateCloud.pendingBind
+	}) {
 		t.Fatal("confirmed device was not restored for automatic pull")
 	}
 	select {
@@ -345,7 +345,9 @@ func TestAutoSyncRestartRestoresDeviceAndPulls(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("restart did not automatically pull the peer change")
 	}
-	if a.settings.CloudSyncHistory || a.settings.CloudSyncProgress || a.settings.CloudSyncQueue || a.settings.CloudSyncLyricOffset {
+	if h.read(func(a *app) bool {
+		return a.settings.CloudSyncHistory || a.settings.CloudSyncProgress || a.settings.CloudSyncQueue || a.settings.CloudSyncLyricOffset
+	}) {
 		t.Fatal("restart must not turn on optional sync ranges")
 	}
 }
@@ -420,7 +422,8 @@ func TestAutoSyncOfflineEditRecoversAndRevocationStops(t *testing.T) {
 	s.setAutoSyncChoice(true)
 	s.CloudBoundLibraries = []string{dev.Library}
 	h := newAutoSyncHarness(t, dir, s, dev, false)
-	h.a.scheduleAutoSyncPoll()
+	defer h.close()
+	h.post(h.a.scheduleAutoSyncPoll)
 
 	// Initial automatic pull succeeds.
 	h.wait("first auto poll", func(a *app) bool { return !a.privateCloud.lastSuccess.IsZero() })
@@ -526,9 +529,10 @@ func TestAutoSyncIdlePollPreservesManualBackupsAndAvoidsSpam(t *testing.T) {
 	s := loadSettingsFrom(filepath.Join(dir, "settings.json"))
 	s.setAutoSyncChoice(true)
 	h := newAutoSyncHarness(t, dir, s, dev, true)
+	defer h.close()
 
 	// Confirm initial bind first.
-	h.a.startLibrarySync(dir, false)
+	h.startSync()
 	h.wait("initial bind", func(a *app) bool {
 		return !a.privateCloud.pendingBind && !a.privateCloud.busy && !a.privateCloud.lastSuccess.IsZero()
 	})
@@ -536,9 +540,7 @@ func TestAutoSyncIdlePollPreservesManualBackupsAndAvoidsSpam(t *testing.T) {
 	rawPayload, _ := json.Marshal(cloud.HistoryExtra{UpdatedAt: time.Now().Unix()})
 	_, _, _ = devA.ExchangeExtras(t.Context(), cloud.ExtrasBatch{Items: []cloud.ExtraItem{{Kind: "history", UpdatedAt: time.Now().Unix(), Payload: rawPayload}}})
 	// Run one sync to advance pi_cursor_after > 0.
-	h.mu.Lock()
-	h.a.startLibrarySync(dir, false)
-	h.mu.Unlock()
+	h.startSync()
 	h.wait("cursor sync", func(a *app) bool { return !a.privateCloud.busy })
 
 	// Create 10 manual backups to ensure idle polls never delete or crowd them out.

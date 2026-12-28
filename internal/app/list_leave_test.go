@@ -119,13 +119,18 @@ func TestQueueRowLeaveFrames(t *testing.T) {
 	r, _ := tt.Find("第 3 首")
 	tt.Move(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
-	tt.Click("从播放队列移除")
+	// All rows share the same remove label. Click this row's button,
+	// not the first matching (possibly invisible) control.
+	tt.ClickAt(r.X+r.W-23, r.Y+r.H/2)
 	for i := range 12 {
 		tt.Frame()
 		f, _ := os.Create(filepath.Join(dir, fmt.Sprintf("queue-%02d.png", i)))
 		png.Encode(f, tt.Image())
 		f.Close()
 		tt.Advance(30 * time.Millisecond)
+	}
+	if q := a.pl.Queue(); len(q) != 6 || q[1].ID != 101 || q[2].ID != 103 {
+		t.Fatal("preview removed the wrong row")
 	}
 }
 
@@ -261,6 +266,22 @@ func TestQueuePaneMenuRemoves(t *testing.T) {
 	}
 }
 
+func TestQueueRemoveRepeatedSong(t *testing.T) {
+	a, tt := queueApp(4)
+	// A playlist repeats the current song farther down the queue.
+	a.pl.Queue()[2].ID = a.pl.Queue()[0].ID
+	tt.Frame()
+	r := barElement(t, tt, "第 3 首")
+	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.Frame()
+	tt.ClickAt(r.X+r.W-23, r.Y+r.H/2)
+	tt.Frame()
+	q := a.pl.Queue()
+	if len(q) != 3 || q[0].Name != "第 1 首" || q[1].Name != "第 2 首" || q[2].Name != "第 4 首" || a.pl.Current().Name != "第 1 首" {
+		t.Fatalf("did not remove the selected occurrence, length %d", len(q))
+	}
+}
+
 func TestQueueTakeOutSameID(t *testing.T) {
 	a := newTestApp()
 	a.pl.Cue([]model.Track{
@@ -270,12 +291,12 @@ func TestQueueTakeOutSameID(t *testing.T) {
 		{ID: 7, LocalPath: "x.flac"},
 		{ID: 7, LocalPath: "y.flac"},
 	})
-	a.queueTakeOut = append(a.queueTakeOut, a.pl.Queue()[2])
+	a.queueTakeOut = append(a.queueTakeOut, queueSlotAt(a.pl.Queue(), 2))
 	a.takeOutOfQueue(time.Now(), 44, queueLook{}, 32)
 	if q := a.pl.Queue(); len(q) != 4 || q[1].SourceID != "one" || q[2].LocalPath != "x.flac" {
 		t.Fatalf("removed wrong source recording: %+v", q)
 	}
-	a.queueTakeOut = append(a.queueTakeOut, a.pl.Queue()[3])
+	a.queueTakeOut = append(a.queueTakeOut, queueSlotAt(a.pl.Queue(), 3))
 	a.settleQueueTakeOut()
 	if q := a.pl.Queue(); len(q) != 3 || q[2].LocalPath != "x.flac" {
 		t.Fatalf("removed wrong file: %+v", q)
@@ -291,7 +312,7 @@ func TestQueueTakeOutWithoutRows(t *testing.T) {
 		songs = append(songs, model.Track{ID: int64(100 + i), Duration: 200000})
 	}
 	a.pl.PlayQueue(songs, 0)
-	a.queueTakeOut = append(a.queueTakeOut, songs[2])
+	a.queueTakeOut = append(a.queueTakeOut, queueSlotAt(songs, 2))
 	a.settleQueueTakeOut()
 	if n := len(a.pl.Queue()); n != 3 || len(a.queueTakeOut) != 0 {
 		t.Fatalf("%d songs, %d waiting", n, len(a.queueTakeOut))

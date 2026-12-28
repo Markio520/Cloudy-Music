@@ -3,11 +3,60 @@
 package app
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo"
 )
+
+func TestMacFileHintLifecycle(t *testing.T) {
+	hint := mygo.FileEvent{Op: mygo.FileHint, Path: "曲库 #1"}
+	root := mygo.FileEvent{Op: mygo.FileRemove, Path: "."}
+	for _, tc := range []struct {
+		name   string
+		events []mygo.FileEvent
+		err    error
+		cancel bool
+		want   string
+	}{
+		{"rename", []mygo.FileEvent{hint, root, root}, nil, false, "CLC"},
+		{"unmounted", nil, io.EOF, false, "CLC"},
+		{"denied", nil, os.ErrPermission, false, "CLC"},
+		{"superseded", []mygo.FileEvent{root}, io.EOF, true, "C"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var got string
+			calls := 0
+			next := func(context.Context) ([]mygo.FileEvent, error) {
+				calls++
+				switch calls {
+				case 1:
+					return nil, nil
+				case 2:
+					return []mygo.FileEvent{hint, hint}, nil
+				case 3:
+					if tc.cancel {
+						cancel()
+					}
+					return tc.events, tc.err
+				default:
+					t.Fatal("read after end of subscription")
+					return nil, io.EOF
+				}
+			}
+			consumeMacFileHints(ctx, next, func() { got += "C" }, func() { got += "L" })
+			if got != tc.want || calls != 3 {
+				t.Fatalf("callbacks %q, reads %d", got, calls)
+			}
+		})
+	}
+}
 
 func TestDarwinLibraryWatch(t *testing.T) {
 	dir := t.TempDir()

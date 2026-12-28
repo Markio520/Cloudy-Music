@@ -59,8 +59,7 @@ func (a *app) libraryScanText(c *ui.Context) string {
 }
 
 func (a *app) libraryLoading(c *ui.Context) {
-	top, bottom := a.insets(c)
-	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Children(func() {
+	a.emptyPage(c, func() {
 		a.emptyState(c, iconFolder, a.libraryScanText(c), "", func() {
 			if a.lib.scanning != 0 {
 				a.libraryScanButton(c, true)
@@ -94,8 +93,7 @@ func (a *app) localEmpty(c *ui.Context, title, body string) {
 		title = "本地音乐暂时不可用"
 	}
 	p := a.pal
-	top, bottom := a.insets(c)
-	ui.Column(c).Grow(1).Padding(top, 0, bottom, 0).Children(func() {
+	a.emptyPage(c, func() {
 		a.emptyState(c, iconFolder, title, body, func() {
 			if pillButton(c.Key("add"), iconPlus, "添加文件夹", p.accent, p.onAccent).Clicked() {
 				a.pickLibraryFolder()

@@ -59,6 +59,9 @@ func (a *app) applyTray() {
 		t, err := mygo.NewTray(mygo.TrayOptions{ID: "cloudy-music", Icon: icon, IconIsTemplate: template, ToolTip: playerName(), Menu: menu})
 		if err != nil {
 			log.Println("tray:", err)
+			if runtime.GOOS == "linux" {
+				a.toast = "系统托盘不可用，关闭窗口将退出。请检查面板指示器后重新打开 Cloudy"
+			}
 			return
 		}
 		// Windows' left click, where the right one opens the menu.

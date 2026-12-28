@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -76,7 +77,8 @@ type localLibrary struct {
 	index             string            // where the index is kept
 	artDir            string            // where the covers of the files are kept
 	watchers          map[string]func() // active folder watchers keyed by downloadPathKey
-	watchGen          int               // invalidates stale async watch registrations
+	watchRetry        *time.Timer
+	watchDelay        time.Duration
 	writes            *libraryWrites
 	changed           *time.Timer // a change in a folder, waiting for the rest
 }
@@ -169,55 +171,104 @@ func (a *app) syncLibraryWatchers(dirs []string) {
 			delete(a.lib.watchers, key)
 		}
 	}
-	var missing []string
+	var missing []func()
+	if a.lib.watchers == nil {
+		a.lib.watchers = make(map[string]func())
+	}
+	reconnecting := a.lib.watchDelay != 0
 	for key, dir := range want {
 		if a.lib.watchers[key] == nil {
-			missing = append(missing, dir)
+			// Reserve the slot before starting I/O. Removing the directory or
+			// quitting invalidates callbacks even if registration is still busy.
+			ctx, cancel := context.WithCancel(context.Background())
+			a.lib.watchers[key] = cancel
+			missing = append(missing, func() {
+				a.armLibraryWatch(ctx, dir, reconnecting, watchFolder, a.post)
+			})
 		}
 	}
+	a.cancelWatchRetry()
 	if len(missing) == 0 {
+		a.lib.watchDelay = 0
 		return
 	}
-	a.lib.watchGen++
-	gen := a.lib.watchGen
 	go func() {
-		added := make(map[string]func(), len(missing))
-		gone := make(map[string]*atomic.Bool, len(missing))
-		for _, dir := range missing {
-			key, lost := downloadPathKey(dir), new(atomic.Bool)
-			if off := watchFolder(dir, func() { a.post(a.libraryChanged) }, func() {
-				lost.Store(true)
-				a.post(func() { a.dropLibraryWatch(key) })
-			}); off != nil {
-				added[key], gone[key] = off, lost
-			}
+		for _, arm := range missing {
+			arm()
 		}
-		if len(added) == 0 {
-			return
-		}
-		a.post(func() {
-			if a.quitting || gen != a.lib.watchGen {
-				for _, stop := range added {
-					stop()
-				}
-				return
-			}
-			curWant := make(map[string]bool, len(a.settings.LocalFolders))
-			for _, dir := range a.settings.LocalFolders {
-				curWant[downloadPathKey(dir)] = true
-			}
-			if a.lib.watchers == nil {
-				a.lib.watchers = make(map[string]func(), len(added))
-			}
-			for key, stop := range added {
-				if !curWant[key] || a.lib.watchers[key] != nil || gone[key].Load() {
-					stop()
-					continue
-				}
-				a.lib.watchers[key] = stop
+	}()
+}
+
+// A fresh context belongs to one registration, not to the path. Old loss
+// notifications must not remove a replacement watching the same folder.
+func (a *app) armLibraryWatch(ctx context.Context, dir string, reconnecting bool,
+	start func(string, func(), func()) func(), post func(func())) {
+	if ctx.Err() != nil {
+		return
+	}
+	key := downloadPathKey(dir)
+	changed := func() {
+		post(func() {
+			if ctx.Err() == nil {
+				a.libraryChanged()
 			}
 		})
-	}()
+	}
+	lost := func(wasWatching bool) {
+		post(func() {
+			if ctx.Err() != nil || a.quitting {
+				return
+			}
+			a.dropLibraryWatch(key)
+			a.retryLibraryWatch()
+			if wasWatching {
+				a.libraryChanged() // mark disconnected folders offline once
+			}
+		})
+	}
+	stop := start(dir, changed, func() { lost(true) })
+	if stop == nil {
+		lost(false)
+		return
+	}
+	// Cover quit during registration, even when the window no longer
+	// accepts callbacks.
+	context.AfterFunc(ctx, stop)
+	if reconnecting {
+		changed() // pick up edits made while the folder was offline
+	}
+}
+
+func (a *app) cancelWatchRetry() {
+	if t := a.lib.watchRetry; t != nil {
+		t.Stop()
+		a.lib.watchRetry = nil
+	}
+}
+
+func (a *app) retryLibraryWatch() {
+	if a.quitting || a.lib.watchRetry != nil {
+		return
+	}
+	switch runtime.GOOS {
+	case "windows", "linux", "darwin":
+	default:
+		return
+	}
+	// Retry registrations only. An unavailable drive must not repeatedly
+	// rescan thousands of healthy tracks.
+	a.lib.watchDelay = min(time.Minute, max(5*time.Second, a.lib.watchDelay*2))
+	var retry *time.Timer
+	retry = time.AfterFunc(a.lib.watchDelay, func() {
+		a.post(func() {
+			if a.lib.watchRetry != retry || a.quitting {
+				return
+			}
+			a.lib.watchRetry = nil
+			a.syncLibraryWatchers(a.settings.LocalFolders)
+		})
+	})
+	a.lib.watchRetry = retry
 }
 
 // dropLibraryWatch forgets a watcher that ended by itself, its drive or
@@ -233,7 +284,8 @@ func (a *app) dropLibraryWatch(key string) {
 // pending watcher registrations.
 func (a *app) stopLibraryWatch() {
 	a.cancelLibraryScan()
-	a.lib.watchGen++
+	a.cancelWatchRetry()
+	a.lib.watchDelay = 0
 	if a.lib.changed != nil {
 		a.lib.changed.Stop()
 		a.lib.changed = nil
@@ -283,7 +335,7 @@ func (a *app) scanLibraryLater() {
 		if loadIndex {
 			indexed, loadErr = store.LoadContext(ctx)
 			if loadErr == nil && ctx.Err() == nil {
-				recovered = recoverRetiredCovers(indexed, ownDir, art)
+				recovered = recoverRetiredCovers(ctx, indexed, ownDir, art)
 			}
 		}
 		items, err := scanLibraryWithStats(ctx, dirs, indexed, art, &offline, &stats, func(n, all int) {

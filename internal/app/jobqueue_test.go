@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/model"
@@ -31,23 +32,70 @@ func dlFailed(a *app) map[int64]string {
 	return out
 }
 
-// queueDownloadApp is an app whose downloads wait until cancelled, with its
-// queue kept in a file.
-func queueDownloadApp(t *testing.T) *app {
+// Each instance waits for cancellation independently. A MyGo tester may
+// start long-lived raster workers, so its lifetime is not the queue's.
+func pendingDownloadApp(t *testing.T) *app {
 	t.Helper()
 	a := testDownloadApp(t)
-	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
-	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr model.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
+	a.dl.fetch = func(ctx context.Context, tr model.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
 		<-ctx.Done()
 		return download.Item{}, ctx.Err()
 	}
-	t.Cleanup(func() { fetchDownload = old })
+	t.Cleanup(a.dl.queue.reset)
+	return a
+}
+
+// queueDownloadApp keeps its queue in an isolated file.
+func queueDownloadApp(t *testing.T) *app {
+	t.Helper()
+	a := pendingDownloadApp(t)
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
 	return a
 }
 
 func qsong(id int64, name string) model.Track {
 	return model.Track{ID: id, Name: name, Duration: 200000}
+}
+
+func TestDownloadQueueBindsFetcherAtDispatch(t *testing.T) {
+	started := make(chan string, 2)
+	done := make(chan struct{}, 2)
+	worker := func(label string) downloadFetcher {
+		return func(ctx context.Context, _ model.Track, _, _ string, _ download.Layout, _ download.Progress) (download.Item, error) {
+			started <- label
+			<-ctx.Done()
+			done <- struct{}{}
+			return download.Item{}, ctx.Err()
+		}
+	}
+	first, second := queueDownloadApp(t), queueDownloadApp(t)
+	first.dl.fetch, second.dl.fetch = worker("first"), worker("second")
+	first.startDownload(qsong(1, "one"))
+	second.startDownload(qsong(1, "one"))
+	// Changing a future job's fetcher cannot redirect an already dispatched job.
+	first.dl.fetch, second.dl.fetch = worker("late"), worker("late")
+	seen := make(map[string]bool)
+	timeout := time.After(3 * time.Second)
+	for range 2 {
+		select {
+		case label := <-started:
+			seen[label] = true
+		case <-timeout:
+			t.Fatal("queued worker did not start")
+		}
+	}
+	if !seen["first"] || !seen["second"] {
+		t.Fatalf("wrong fetchers: %v", seen)
+	}
+	first.dl.queue.reset()
+	second.dl.queue.reset()
+	for range 2 {
+		select {
+		case <-done:
+		case <-timeout:
+			t.Fatal("queued worker was not cancelled")
+		}
+	}
 }
 
 func sameIDs(a, b []int64) bool {

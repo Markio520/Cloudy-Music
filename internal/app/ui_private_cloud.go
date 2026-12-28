@@ -1805,22 +1805,17 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 			}
 		}
 		if a.settings.CloudSyncQueue {
-			var songs []cloud.Song
-			for _, tr := range a.pl.Queue() {
-				if sg, ok := buildSafeExtraSong(a.onlineSong(tr)); ok {
-					songs = append(songs, sg)
-					if len(songs) >= 500 {
-						break
-					}
-				}
-			}
-			queueAt := -1
-			if sess, ok := a.pl.Session(); ok {
-				queueAt = sess.At
-			}
-			h := extraPayloadHash(cloud.QueueExtra{Songs: songs, Index: queueAt})
-			if send, clr := shouldSend("queue", h, len(songs) > 0); send {
-				if raw, err := json.Marshal(cloud.QueueExtra{Songs: songs, Index: queueAt, PositionMS: a.pl.Position().Milliseconds(), UpdatedAt: now}); err == nil {
+			queue := a.pl.Queue()
+			order, at := a.pl.PlayOrder()
+			q, ok := syncclient.PlaybackQueue(len(queue), at, func(i int) (cloud.Song, bool) {
+				return buildSafeExtraSong(a.onlineSong(queue[order[i]]))
+			})
+			h := extraPayloadHash(q)
+			if !ok {
+				extraErrors["queue"] = "当前歌曲无法同步，已保留本机队列"
+			} else if send, clr := shouldSend("queue", h, len(q.Songs) > 0); send {
+				q.PositionMS, q.UpdatedAt = a.pl.Position().Milliseconds(), now
+				if raw, err := json.Marshal(q); err == nil {
 					add(cloud.ExtraItem{Kind: "queue", UpdatedAt: now, Clear: clr, Payload: raw}, h)
 				}
 			}
@@ -1894,6 +1889,41 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 			// those only this device has are kept and go up next.
 			keepOffsets := res.LyricOffset != nil && (s.extraSyncedHash["lyric_offset"] == "" ||
 				sentHashes["lyric_offset"] != "" && sentHashes["lyric_offset"] != extraPayloadHash(cloud.LyricOffsetExtra{Offsets: res.LyricOffset.Offsets}))
+			// A lost reply can leave the server one write ahead. It will
+			// return our previous value instead of accepting a new edit.
+			// Keep that edit pending until the next exchange with a fresh
+			// cursor. Never restore a portable projection over local files.
+			ownReply := func(kind, hash string) {
+				if !a.cloudExtraEnabled(kind) {
+					return
+				}
+				s.extraSyncedHash[kind] = hash
+				if h := sentHashes[kind]; h != "" && h != hash {
+					delete(sentHashes, kind)
+					if s.extraDirty == nil {
+						s.extraDirty = make(map[string]bool)
+					}
+					s.extraDirty[kind] = true
+				}
+			}
+			if q := res.Queue; q != nil && !pushProgressOnly {
+				hash := extraPayloadHash(cloud.QueueExtra{Songs: q.Songs, Index: q.Index})
+				if res.Origin["queue"].Own || hash == sentHashes["queue"] {
+					ownReply("queue", hash)
+					res.Queue = nil
+				}
+			}
+			if h := res.History; h != nil && !pushProgressOnly && res.Origin["history"].Own {
+				ownReply("history", extraPayloadHash(cloud.HistoryExtra{Songs: h.Songs}))
+				res.History = nil
+			}
+			if p := res.Progress; p != nil {
+				hash := extraPayloadHash(cloud.ProgressExtra{Song: p.Song, PositionMS: p.PositionMS})
+				if res.Origin["progress"].Own || hash == sentHashes["progress"] {
+					ownReply("progress", hash)
+					res.Progress = nil
+				}
+			}
 			for k, h := range sentHashes {
 				if !a.cloudExtraEnabled(k) {
 					continue
@@ -1919,6 +1949,9 @@ func (a *app) syncCloudExtras(pushProgressOnly bool) {
 					s.extraDirty = make(map[string]bool)
 				}
 				s.extraDirty["lyric_offset"] = true
+			}
+			if extraErrors["queue"] != "" && s.extraDirty["queue"] {
+				res.Queue = nil
 			}
 			a.applyCloudExtrasResultWithGen(res, sentDirtyGen, pushProgressOnly)
 		})
@@ -2036,6 +2069,23 @@ func (a *app) cloudPlaybackTracks(songs []cloud.Song) ([]model.Track, bool) {
 	return nil, false
 }
 
+// Compare the portable identity, never a title or a numeric ID. A device-file
+// placeholder has no recording of its own and cannot supply a pause position.
+func (a *app) currentCloudSongIs(song cloud.Song) bool {
+	cur := a.pl.Current()
+	if cur == nil || song.Source == "" || song.Key == "" {
+		return false
+	}
+	if song.Source == "device-file" {
+		return cur.LocalPath != "" && syncclient.SameSharedSong(syncclient.ShareSong(*cur), song)
+	}
+	if song.Source == "local" || song.Source == "legacy-id" {
+		return false
+	}
+	tr := a.onlineSong(*cur)
+	return tr.LocalPath == "" && tr.SourceID == song.Source && tr.SourceKey == song.Key
+}
+
 func (a *app) applyRemoteQueue(q cloud.QueueExtra) {
 	if a.privateCloud.extraSyncedHash == nil {
 		a.privateCloud.extraSyncedHash = make(map[string]string)
@@ -2062,9 +2112,10 @@ func (a *app) applyRemoteQueue(q cloud.QueueExtra) {
 		at = 0
 	}
 	session := player.Session{Queue: tracks, Order: order, At: at}
-	if cur := a.pl.Current(); cur != nil && cur.LocalPath != "" && cur.LocalPath == tracks[at].LocalPath {
+	if a.currentCloudSongIs(q.Songs[at]) {
 		// The remote position only applies after the listener confirms.
 		session.Position = a.pl.Position().Milliseconds()
+		tracks[at] = *a.pl.Current()
 	}
 	if a.pl.Restore(session) {
 		a.saveSession()
@@ -2105,11 +2156,13 @@ func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen m
 		}
 		return a.privateCloud.extraDirtyGen[kind] == sentDirtyGen[kind]
 	}
-	if a.settings.CloudSyncProgress && res.Progress != nil && unchangedDuringSync("progress") {
+	if a.settings.CloudSyncProgress && res.Progress != nil && !res.Origin["progress"].Own && unchangedDuringSync("progress") {
 		markKindAfter("progress")
 		a.privateCloud.extraSyncedHash["progress"] = extraPayloadHash(cloud.ProgressExtra{Song: res.Progress.Song, PositionMS: res.Progress.PositionMS})
-		cur := a.pl.Current()
-		if cur == nil || cur.SourceID != res.Progress.Song.Source || cur.SourceKey != res.Progress.Song.Key {
+		// A newer progress event supersedes the old offer even when there
+		// is nothing left to confirm on the current recording.
+		a.privateCloud.pendingResume = nil
+		if !a.currentCloudSongIs(res.Progress.Song) || a.pl.Position().Milliseconds() != res.Progress.PositionMS {
 			a.privateCloud.pendingResume = res.Progress
 		}
 	}
@@ -2229,10 +2282,7 @@ func (a *app) confirmRemoteResume(p cloud.ProgressExtra) bool {
 		return false
 	}
 	a.markCloudExtraDirty("queue")
-	a.pl.PlayNow(tracks[0])
-	if p.PositionMS > 0 {
-		a.pl.Seek(time.Duration(p.PositionMS) * time.Millisecond)
-	}
+	a.pl.PlayNowAt(tracks[0], time.Duration(p.PositionMS)*time.Millisecond)
 	a.say("cloud", "已按确认位置续播")
 	return true
 }

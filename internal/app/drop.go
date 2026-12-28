@@ -1,8 +1,8 @@
 package app
 
 import (
+	"context"
 	"fmt"
-	"github.com/Markio520/Cloudy-Music/internal/model"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/Markio520/Cloudy-Music/internal/local"
+	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
 // mostDropped is the most songs a drop plays: a whole disk dropped by
@@ -19,7 +20,11 @@ const mostDropped = 2000
 
 // listenForDrops plays supported audio files and folders dropped on the window.
 func (a *app) listenForDrops() {
+	ctx := a.opened.ctx
 	a.win.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if ctx.Err() != nil {
+			return
+		}
 		paths := slices.Clone(e.Paths)
 		if len(paths) == 1 {
 			ext := strings.ToLower(filepath.Ext(paths[0]))
@@ -35,8 +40,10 @@ func (a *app) listenForDrops() {
 			}
 		}
 		go func() {
-			tracks, other := droppedTracks(paths, art)
-			a.post(func() { a.playDropped(tracks, other) })
+			tracks, other := droppedTracksContext(ctx, paths, art)
+			if ctx.Err() == nil {
+				a.post(func() { a.playDropped(tracks, other) })
+			}
 		}()
 	})
 }
@@ -44,6 +51,9 @@ func (a *app) listenForDrops() {
 // Route a single explicitly dropped source through the normal preview.
 // Folders and mixed music drops never trigger an import.
 func (a *app) dropSource(path string) {
+	if a.quitting {
+		return
+	}
 	s := &a.sources
 	if s.open || s.saving || s.loading || s.invalid || s.packs.invalid || a.library.edit.open || a.playlistImport.open {
 		a.say("sources", "请先完成当前操作或检查音源配置")
@@ -69,6 +79,10 @@ func (a *app) dropSource(path string) {
 // droppedTracks reads the songs at paths, files or folders, in the order
 // they were dropped, and counts the files that are no songs it plays.
 func droppedTracks(paths []string, artDir string) (tracks []model.Track, other int) {
+	return droppedTracksContext(context.Background(), paths, artDir)
+}
+
+func droppedTracksContext(ctx context.Context, paths []string, artDir string) (tracks []model.Track, other int) {
 	add := func(path string) {
 		if independent && !losslessPath(path) {
 			other++
@@ -77,7 +91,7 @@ func droppedTracks(paths []string, artDir string) (tracks []model.Track, other i
 		if len(tracks) >= mostDropped {
 			return
 		}
-		s, err := local.Read(path)
+		s, err := local.ReadContext(ctx, path)
 		if err != nil {
 			other++
 			return
@@ -85,6 +99,12 @@ func droppedTracks(paths []string, artDir string) (tracks []model.Track, other i
 		tracks = append(tracks, downloadFileTrack(*s, artDir))
 	}
 	for _, path := range paths {
+		if ctx.Err() != nil {
+			return nil, 0
+		}
+		if len(tracks) >= mostDropped {
+			break
+		}
 		info, err := os.Stat(path)
 		if err != nil {
 			other++
@@ -98,14 +118,23 @@ func droppedTracks(paths []string, artDir string) (tracks []model.Track, other i
 			}
 			continue
 		}
-		inside, err := local.Paths(path)
+		inside, err := local.PathsContext(ctx, path, nil)
 		if err != nil {
 			other++
 			continue
 		}
 		for _, p := range inside {
+			if ctx.Err() != nil {
+				return nil, 0
+			}
+			if len(tracks) >= mostDropped {
+				break
+			}
 			add(p)
 		}
+	}
+	if ctx.Err() != nil {
+		return nil, 0
 	}
 	return tracks, other
 }
@@ -114,6 +143,10 @@ func droppedTracks(paths []string, artDir string) (tracks []model.Track, other i
 // and keeps what was queued after them: in place of the queue, a song
 // dropped alone was all there was to skip to, and played again.
 func (a *app) playDropped(tracks []model.Track, other int) {
+	// Reading a dropped folder can finish after cleanupOnQuit has closed the player.
+	if a.quitting {
+		return
+	}
 	if len(tracks) == 0 {
 		a.toast = "请选择 FLAC 或 WAV 无损音乐"
 		a.redraw()

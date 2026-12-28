@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
@@ -151,11 +152,25 @@ func TestScopeIntegrationPagedCatchup(t *testing.T) {
 func TestScopeIntegrationManifestIsolation(t *testing.T) {
 	f := newPlaylistImportSyncFixture(t, "repeat")
 	repairSync(t, f.a, f.devA)
+	asOf := time.Now().Unix()
 	snapshot := func() cloud.ExtrasBatch {
+		t.Helper()
+		start := time.Now().Unix()
 		out, ok, err := f.devA.ExchangeExtras(t.Context(), cloud.ExtrasBatch{})
+		end := time.Now().Unix()
 		repairCheck(t, err)
 		if !ok || playlistImportExtraFromItems(out.Items) == nil {
 			t.Fatal("missing import manifest")
+		}
+		// The loopback server calculates Age at read time, in whole seconds.
+		// Check each response against its request window, then compare both
+		// snapshots at the same instant, including the original UpdatedAt.
+		for i, item := range out.Items {
+			lo, hi := max(0, start-item.UpdatedAt), max(0, end-item.UpdatedAt)
+			if item.Age < lo || item.Age > hi {
+				t.Fatalf("%s age %d outside request window [%d, %d]", item.Kind, item.Age, lo, hi)
+			}
+			out.Items[i].Age = max(0, asOf-item.UpdatedAt)
 		}
 		return out
 	}

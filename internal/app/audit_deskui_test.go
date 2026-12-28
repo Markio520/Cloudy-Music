@@ -454,8 +454,9 @@ func TestCoversLoadNewestFirst(t *testing.T) {
 	var loaded []string
 	hold, started := make(chan struct{}), make(chan struct{}, 1000)
 	c.load = func(_ *artDisk, url string, _ bool) (*artwork, error) {
+		turn := hold
 		started <- struct{}{}
-		<-hold
+		<-turn
 		mu.Lock()
 		loaded = append(loaded, url)
 		mu.Unlock()
@@ -478,10 +479,38 @@ func TestCoversLoadNewestFirst(t *testing.T) {
 	}
 	screen(480) // looked at again, still waiting: now the newest
 	if n := len(c.queue.waiting); n > artWaiting || c.busy["u0000"] || !c.busy["u0499"] {
+		close(hold)
 		t.Fatalf("%d covers wait, the first page's still among them %v", n, c.busy["u0000"])
 	}
-	close(hold)
+	// Check the exact dispatch order while all workers are parked. The
+	// order in which concurrent calls finish cannot establish this.
+	q := artQueue{waiting: slices.Clone(c.queue.waiting)}
+	for i := range 10 {
+		ask, ok := q.next()
+		if want := fmt.Sprintf("u%04d", 480+i); !ok || ask.key != want {
+			t.Errorf("dispatch %d: got %q, want %q", i, ask.key, want)
+		}
+	}
 	deadline := time.Now().Add(10 * time.Second)
+	// An instantaneous fake can drain the queue on one worker before a
+	// peer records its first completion. Give each worker one turn at a
+	// time until the busy batch and both batches of visible covers finish.
+	// Every worker reads hold before sending started and waits on that
+	// channel until the next turn has been installed.
+	for range 1 + (10+artWorkers-1)/artWorkers {
+		prev := hold
+		hold = make(chan struct{})
+		close(prev)
+		for range artWorkers {
+			select {
+			case <-started:
+			case <-time.After(time.Until(deadline)):
+				close(hold)
+				t.Fatal("cover workers did not reach the next batch")
+			}
+		}
+	}
+	close(hold)
 	for {
 		mu.Lock()
 		n := len(loaded)

@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"os"
+	"slices"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -26,27 +27,28 @@ func watchFolder(dir string, changed, lost func()) func() {
 	go func() {
 		defer cancel()
 		defer w.Close()
-		for {
-			events, err := w.Next(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				lost()
-				changed()
-				return
-			}
-			for _, event := range events {
-				if event.Op == mygo.FileRemove && event.Path == "." {
-					lost()
-					changed()
-					return
-				}
-			}
-			if len(events) > 0 {
-				changed()
-			}
-		}
+		consumeMacFileHints(ctx, w.Next, changed, lost)
 	}()
 	return sync.OnceFunc(cancel)
+}
+
+// Root loss and terminal errors each invalidate the whole subscription.
+// A cancelled registration must not notify its replacement.
+func consumeMacFileHints(ctx context.Context, next func(context.Context) ([]mygo.FileEvent, error), changed, lost func()) {
+	for ctx.Err() == nil {
+		events, err := next(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil || slices.ContainsFunc(events, func(event mygo.FileEvent) bool {
+			return event.Op == mygo.FileRemove && event.Path == "."
+		}) {
+			lost()
+			changed()
+			return
+		}
+		if len(events) > 0 {
+			changed()
+		}
+	}
 }

@@ -80,6 +80,9 @@ func newNotch(a *app) *notch {
 		pinToTop(n.win.NativeHandle(), float64(n.winW), float64(n.winH))
 	}
 	mygo.Screen.OnDisplaysChanged(func() {
+		if a.quitting || n.win == nil {
+			return
+		}
 		n.measure()
 		n.place()
 		pinToTop(n.win.NativeHandle(), float64(n.winW), float64(n.winH))
@@ -98,7 +101,7 @@ func newNotch(a *app) *notch {
 // greeting. Otherwise it lets them be: each, anywhere on the screen, would
 // wake the app for nothing.
 func (n *notch) watch() {
-	on := n.a.settings.Notch || n.hello
+	on := !n.a.quitting && (n.a.settings.Notch || n.hello)
 	switch {
 	case on && n.unwatch == nil:
 		n.unwatch, n.watched = watchPointer(n.poll)
@@ -181,7 +184,7 @@ func (n *notch) byeSoon(d time.Duration) {
 	time.AfterFunc(d, func() {
 		mygo.RunOnMain(func() {
 			switch {
-			case !n.hello:
+			case n.a.quitting || n.win == nil || !n.hello:
 			case n.open || !n.passing:
 				n.byeSoon(2 * time.Second)
 			default:
@@ -194,6 +197,9 @@ func (n *notch) byeSoon(d time.Duration) {
 // bye ends the greeting: the notch goes back into the housing and, still
 // turned off, hides there.
 func (n *notch) bye() {
+	if n.a.quitting || n.win == nil {
+		return
+	}
 	n.hello = false
 	n.win.Invalidate()
 	if n.a.settings.Notch {
@@ -204,7 +210,7 @@ func (n *notch) bye() {
 	n.win.SetIgnoreMouseEvents(true)
 	time.AfterFunc(time.Second, func() {
 		mygo.RunOnMain(func() {
-			if !n.hello && !n.a.settings.Notch {
+			if !n.a.quitting && n.win != nil && !n.hello && !n.a.settings.Notch {
 				n.win.Hide()
 				n.watch()
 			}
@@ -250,7 +256,7 @@ var cursorPoint = func() mygo.Point { return mygo.Screen.CursorScreenPoint() }
 // poll follows the pointer, which the window cannot always see: it lets
 // clicks through where it draws nothing, and opens while over it.
 func (n *notch) poll() {
-	if !n.a.settings.Notch && !n.hello {
+	if n.a.quitting || (!n.a.settings.Notch && !n.hello) {
 		return
 	}
 	pt := cursorPoint()

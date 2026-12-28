@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"path/filepath"
 	"sync"
 	"time"
@@ -14,6 +15,8 @@ import (
 // they come: one at a time, a launch each, which the single instance hands
 // on. Those that come together play together.
 type openedFiles struct {
+	ctx             context.Context
+	cancel          context.CancelFunc
 	mu              sync.Mutex
 	paths           []string
 	timer           *time.Timer
@@ -29,8 +32,14 @@ const openedTogether = 400 * time.Millisecond
 // listenForOpenedFiles plays the songs opened with Cloudy. Registered before
 // the app runs, it hears those it was launched with too.
 func (a *app) listenForOpenedFiles() {
-	a.opened = &openedFiles{}
+	a.opened = newOpenedFiles()
 	mygo.App.OnOpenFile(a.opened.add)
+}
+
+// File-manager and drag-and-drop workers share the window's lifetime.
+func newOpenedFiles() *openedFiles {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &openedFiles{ctx: ctx, cancel: cancel}
 }
 
 func (o *openedFiles) add(path string) {
@@ -92,14 +101,24 @@ func (o *openedFiles) stop() {
 		o.timer.Stop()
 	}
 	o.closed, o.timer, o.paths, o.deliver = true, nil, nil, nil
+	if o.cancel != nil {
+		o.cancel()
+	}
 }
 
 func (a *app) playOpenedFiles(paths []string) {
+	ctx := a.opened.ctx
+	if ctx.Err() != nil {
+		return
+	}
 	art := ""
 	if cache, err := mygo.App.Path(mygo.PathCache); err == nil {
 		art = filepath.Join(cache, "local-covers")
 	}
-	tracks, other := droppedTracks(paths, art)
+	tracks, other := droppedTracksContext(ctx, paths, art)
+	if ctx.Err() != nil {
+		return
+	}
 	a.post(func() {
 		if !a.quitting {
 			a.playOpened(tracks, other)

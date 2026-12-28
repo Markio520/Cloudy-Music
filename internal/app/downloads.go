@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,14 +17,14 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/Markio520/Cloudy-Music/internal/atomicfile"
 	"github.com/Markio520/Cloudy-Music/internal/download"
 	"github.com/Markio520/Cloudy-Music/internal/local"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/player"
 )
 
-// fetchDownload saves a song; tests replace it.
-var fetchDownload = download.FetchAs
+type downloadFetcher func(context.Context, model.Track, string, string, download.Layout, download.Progress) (download.Item, error)
 
 // downloadLayout is how downloads go in the download folder, as the
 // settings say (#83).
@@ -182,7 +183,7 @@ func (a *app) loadDownloads(scan bool) {
 	if a.win == nil {
 		// Deterministic synchronous pruning in headless tests.
 		items = existingDownloads(items)
-		recoverRetiredCovers(items, a.ownCoversDir(), a.libraryArt())
+		recoverRetiredCovers(context.Background(), items, a.ownCoversDir(), a.libraryArt())
 		sortDownloads(items)
 		a.dl.items = items
 		a.noteDownloads()
@@ -208,7 +209,7 @@ func (a *app) pruneDownloadsLater(snapshot []download.Item) {
 	gen, revision := a.dl.scanGen, a.dl.rev
 	ownDir, artDir := a.ownCoversDir(), a.libraryArt()
 	go func() {
-		recovered := recoverRetiredCovers(snapshot, ownDir, artDir)
+		recovered := recoverRetiredCovers(context.Background(), snapshot, ownDir, artDir)
 		var missing map[string]bool
 		for _, it := range snapshot {
 			if _, err := os.Stat(it.Path); err != nil {
@@ -274,11 +275,15 @@ func (a *app) scanDownloadsLater(dir string, indexed []download.Item) {
 	count := &scanCount{}
 	a.dl.scanned = count
 	artDir := a.dl.artDir
+	ownDir, recoveryDir := a.ownCoversDir(), a.libraryArt()
 	run := func() ([]download.Item, error) {
-		return scanDownloadFolder(dir, indexed, artDir, func(n, all int) {
+		items, err := scanDownloadFolder(dir, indexed, artDir, func(n, all int) {
 			count.all.Store(int64(all))
 			count.done.Store(int64(n))
 		})
+		// A manual rescan can reuse the same legacy records as startup.
+		recoverRetiredCovers(context.Background(), items, ownDir, recoveryDir)
+		return items, err
 	}
 	finish := func(items []download.Item, err error) {
 		if gen != a.dl.scanGen {
@@ -699,8 +704,14 @@ func (a *app) pumpDownload() {
 	}
 	tr, _ := q.next()
 	level, layout := a.downloadLevel(), a.downloadLayout()
+	// Capture the same instance's fetcher with the job. No background read
+	// of a shared setting after the queue has been stopped or replaced.
+	fetch := a.dl.fetch
+	if fetch == nil {
+		fetch = download.FetchAs
+	}
 	q.run(tr, a.post, a.postQuiet(a.downloadProgressShown), func(ctx context.Context, progress func(done, size int64)) func() {
-		item, err := fetchDownload(ctx, tr, level, dir, layout, progress)
+		item, err := fetch(ctx, tr, level, dir, layout, progress)
 		if err == nil {
 			item.Tagged = tagDownload(item)
 		}
@@ -847,6 +858,10 @@ func downloadFileID(path string) int64 {
 // downloadCover keeps s's embedded cover in dir, or the cache's folder for
 // them when dir is empty, and returns its path.
 func downloadCover(s local.Song, dir string) string {
+	return cacheEmbeddedCover(s, dir, false)
+}
+
+func cacheEmbeddedCover(s local.Song, dir string, verify bool) string {
 	if len(s.Picture) == 0 {
 		return ""
 	}
@@ -871,10 +886,24 @@ func downloadCover(s local.Song, dir string) string {
 		ext = ".webp"
 	}
 	path := filepath.Join(dir, fmt.Sprintf("%x%s", h.Sum64(), ext))
-	if _, err := os.Stat(path); err == nil {
-		return path
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return ""
+		}
+		if info.Size() == int64(len(s.Picture)) {
+			// Only legacy recovery needs a byte check before discarding the
+			// recovery hint. Avoid rereading every album on ordinary scans.
+			if !verify {
+				return path
+			}
+			if data, err := os.ReadFile(path); err == nil && bytes.Equal(data, s.Picture) {
+				return path
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return ""
 	}
-	if err := os.WriteFile(path, s.Picture, 0o600); err != nil {
+	if err := atomicfile.WriteFile(path, s.Picture, 0o600); err != nil {
 		return ""
 	}
 	return path

@@ -19,6 +19,17 @@ type queueLook struct {
 	dark                     bool // its menus go over dark
 }
 
+// Keep the underlying queue slot across a play-order change. A playlist
+// may contain several occurrences of the very same track.
+type queueSlot struct {
+	key   player.QueueKey
+	index int
+}
+
+func queueSlotAt(queue []model.Track, i int) queueSlot {
+	return queueSlot{player.QueueIdentity(&queue[i]), i}
+}
+
 // queueRows lists the songs to play, in the order they will, the one
 // playing lit: a click plays one, a drag moves it, and the ✕ takes it out.
 // list scrolls them; at is the row it last brought into view, -1 while
@@ -39,8 +50,8 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		*at = cur
 	}
 	queue := pl.Queue()
-	// Keyed by the song: removing one shifts the indices of those after it.
-	list.Key = func(row int) any { return player.QueueIdentity(&queue[order[row]]) }
+	slot := func(row int) any { return queueSlotAt(queue, order[row]) }
+	list.Key = slot
 	// Dragged, the rows move in the play order; the song playing plays on.
 	list.Reorder = func(rows []int, to int) {
 		pl.Reorder(rows, to)
@@ -51,7 +62,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 	leaving := a.leavingRows(c, "queue")
 	if len(leaving) > 0 {
 		list.Key = func(row int) any {
-			return leaveKeyOf(leaving, row, func(r int) any { return player.QueueIdentity(&queue[order[r]]) })
+			return leaveKeyOf(leaving, row, slot)
 		}
 		list.Reorder = func(rows []int, to int) {
 			var songs []int
@@ -71,8 +82,8 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 	now := c.Now()
 	// Taken out as the queue is built next: the player changes the order
 	// in place, which the rows after it read still as this one is.
-	remove := func(track model.Track) {
-		a.queueTakeOut = append(a.queueTakeOut, track)
+	remove := func(item queueSlot) {
+		a.queueTakeOut = append(a.queueTakeOut, item)
 		a.queueClearFor = nil
 		a.redraw()
 	}
@@ -124,15 +135,15 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		i := order[r]
 		tr := &queue[i]
 		playing := r == cur
-		row := actionBase(c.Key(player.QueueIdentity(tr))).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).Label(tr.Name)
+		item := queueSlotAt(queue, i)
+		row := actionBase(c.Key(item)).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).Label(tr.Name)
 		if y := a.leaveShift(leaving, r, 2, now); y > 0 {
 			row.Translate(0, y)
 		}
 		a.contextMenu(row, look.dark, func() [][]menuAction {
 			acts := a.songActions(tr, 0)
 			if !playing {
-				song := *tr
-				acts = append([][]menuAction{{{label: "从播放队列移除", icon: iconX, do: func() { remove(song) }}}}, acts...)
+				acts = append([][]menuAction{{{label: "从播放队列移除", icon: iconX, do: func() { remove(item) }}}}, acts...)
 			}
 			return acts
 		}, a.songHead(tr))
@@ -150,7 +161,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 		row.Children(func() {
 			a.coverBox(c, nil, tr.Album.PicURL, 96, coverSize, 8, look.hover, look.artist)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				name := ui.Text(c, tr.Name).FontSize(14).FontWeight(600).SingleLine().Tooltip(tr.Name)
+				name := ui.Text(c, tr.Name).FontSize(14).FontWeight(600).TextColor(look.text).SingleLine().Tooltip(tr.Name)
 				if playing && !look.dark {
 					name.TextColor(a.pal.playingInk())
 				}
@@ -161,7 +172,7 @@ func (a *app) queueRows(c *ui.Context, list *ui.ListState, at *int, look queueLo
 			reveal(ui.Box(c.Key("remove-reveal")).Size(26, 26).Shrink(0), row.Hovered()).Children(func() {
 				if !playing {
 					if iconButton(c.Key("remove"), iconX, 12, look.artist, "从播放队列移除").Size(26, 26).Clicked() {
-						remove(*tr)
+						remove(item)
 					}
 				}
 			})
@@ -234,8 +245,10 @@ func (a *app) queueButton(c *ui.Context, color ui.Color, size float32) {
 		return
 	}
 	ink := a.inkOn(false)
-	h := max(240, min(600, a.winHeight(c)-160))
-	full := ui.Rect{X: r.X + r.W - 400, Y: r.Y - 12 - h, W: 400, H: h}
+	ww, wh := c.Size()
+	w := min(float32(400), ww-16)
+	h := min(max(240, min(600, wh-160)), r.Y-20)
+	full := ui.Rect{X: max(8, min(r.X+r.W-w, ww-w-8)), Y: r.Y - 12 - h, W: w, H: h}
 	ui.Overlay(c, func() {
 		spec := growSpec{key: "queue", k: k, open: q.open, from: r, fromRadius: min(r.H/2, 14), full: full, radius: 20}
 		shape, _ := a.growPane(c, spec, func(panel ui.Element) {
@@ -381,7 +394,7 @@ func (a *app) queueGhost(c *ui.Context, tr *model.Track, look queueLook, rowH, c
 	ui.Row(c).Height(rowH).PaddingX(10).Gap(14).Radius(14).AlignItems(ui.Center).Background(look.hover).Children(func() {
 		a.coverBox(c, nil, tr.Album.PicURL, 96, coverSize, 8, look.hover, look.artist)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Text(c, tr.Name).FontSize(14).FontWeight(600).SingleLine()
+			ui.Text(c, tr.Name).FontSize(14).FontWeight(600).TextColor(look.text).SingleLine()
 			a.artistLinks(c, tr, look.artist, look.text).FontSize(12.5).SingleLine()
 		})
 		ui.Text(c, clock(tr.Length())).FontSize(12).FontFeatures("tnum").TextColor(look.time)
@@ -392,20 +405,36 @@ func (a *app) queueGhost(c *ui.Context, tr *model.Track, look queueLook, rowH, c
 // takeOutOfQueue takes the songs asked to be out of the queue, as its rows
 // are built, each row leaving where it was (list_leave.go).
 func (a *app) takeOutOfQueue(now time.Time, rowH float32, look queueLook, coverSize float32) {
+	a.removeQueueSlots(func(at int, item queueSlot, gone model.Track) {
+		a.rowsLeave("queue", now, rowGone{index: at, h: rowH, key: &item, draw: func(c *ui.Context) {
+			a.queueGhost(c, &gone, look, rowH, coverSize)
+		}})
+	})
+}
+
+func (a *app) removeQueueSlots(removed func(int, queueSlot, model.Track)) {
 	pl := a.pl
-	for _, gone := range a.queueTakeOut {
+	// Remove high slots first so a batch cannot shift the next target.
+	slices.SortFunc(a.queueTakeOut, func(x, y queueSlot) int { return y.index - x.index })
+	last := -1
+	for _, item := range a.queueTakeOut {
 		order, _ := pl.PlayOrder()
 		q := pl.Queue()
-		key := player.QueueIdentity(&gone)
-		at := slices.IndexFunc(order, func(i int) bool { return player.QueueIdentity(&q[i]) == key })
+		if item.index == last || item.index < 0 || item.index >= len(q) || queueSlotAt(q, item.index) != item {
+			continue
+		}
+		at := slices.Index(order, item.index)
+		gone := q[item.index]
 		if at < 0 || !pl.RemoveAt(at) {
 			continue
 		}
+		last = item.index
 		a.markCloudExtraDirty("queue")
-		a.rowsLeave("queue", now, rowGone{index: at, h: rowH, key: key, draw: func(c *ui.Context) {
-			a.queueGhost(c, &gone, look, rowH, coverSize)
-		}})
+		if removed != nil {
+			removed(at, item, gone)
+		}
 	}
+	clear(a.queueTakeOut)
 	a.queueTakeOut = a.queueTakeOut[:0]
 }
 
@@ -421,16 +450,5 @@ func (a *app) settleQueueTakeOut() {
 	if built || len(a.queueTakeOut) == 0 {
 		return
 	}
-	pl := a.pl
-	for _, gone := range a.queueTakeOut {
-		order, _ := pl.PlayOrder()
-		q := pl.Queue()
-		key := player.QueueIdentity(&gone)
-		if at := slices.IndexFunc(order, func(i int) bool { return player.QueueIdentity(&q[i]) == key }); at >= 0 {
-			if pl.RemoveAt(at) {
-				a.markCloudExtraDirty("queue")
-			}
-		}
-	}
-	a.queueTakeOut = a.queueTakeOut[:0]
+	a.removeQueueSlots(nil)
 }

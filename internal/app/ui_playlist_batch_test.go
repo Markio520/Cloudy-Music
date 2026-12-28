@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"image/png"
 	"os"
@@ -179,17 +178,11 @@ func TestPlaylistBatchShiftRange(t *testing.T) {
 
 // Choosing songs in the playlist and then Download downloads just those.
 func TestPlaylistBatchInlineDownload(t *testing.T) {
-	a := testDownloadApp(t)
+	a := pendingDownloadApp(t)
 	pl := &model.Playlist{ID: 42, Name: "热歌榜", TrackCount: 2, Tracks: []model.Track{{ID: 1, Name: "一", Downloadable: true}, {ID: 2, Name: "二"}}}
 	a.library.lists = []model.Playlist{*pl}
 	a.restored = true
 	a.route = route{page: pagePlaylist, id: 42}
-	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr model.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
-		<-ctx.Done()
-		return download.Item{}, ctx.Err()
-	}
-	defer func() { fetchDownload = old }()
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
 	a.startBatch(pl)
@@ -307,13 +300,7 @@ func TestPlaylistBatchUnlike(t *testing.T) {
 
 // A batch download queues the playable songs it does not have yet.
 func TestPlaylistBatchDownloads(t *testing.T) {
-	a := testDownloadApp(t)
-	old := fetchDownload
-	fetchDownload = func(ctx context.Context, tr model.Track, level, dir string, _ download.Layout, progress download.Progress) (download.Item, error) {
-		<-ctx.Done()
-		return download.Item{}, ctx.Err()
-	}
-	defer func() { fetchDownload = old }()
+	a := pendingDownloadApp(t)
 	a.downloadAll([]model.Track{
 		{ID: 1, Name: "一", Downloadable: true},
 		{ID: 2, Name: "二", Privilege: &model.Privilege{St: 0, Pl: 0}},

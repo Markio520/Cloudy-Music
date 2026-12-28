@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -301,48 +300,38 @@ func TestRepairGroup2SilentAutoPullReceivesPeerChange(t *testing.T) {
 	b.pl.SetVolume(0)
 	b.settings.CloudAutoSync = true
 	b.privateCloud.device = devB
-	var mu sync.Mutex
+	h := &autoSyncHarness{t: t, a: b, dir: dirB}
 	b.privateCloud.dataDirOverride = dirB
-	b.privateCloud.postOverride = func(fn func()) {
-		mu.Lock()
-		defer mu.Unlock()
-		fn()
-	}
+	b.privateCloud.postOverride = h.post
 
 	loaded := make(chan struct{}, 1)
 	gotTrack := make(chan bool, 1)
 	b.startLibrary(filepath.Join(dirB, "library.sqlite"), func(fn func()) {
-		mu.Lock()
-		fn()
-		select {
-		case loaded <- struct{}{}:
-		default:
-		}
-		found := false
-		for _, tr := range b.localLikes() {
-			if tr.SourceKey == "from-A-auto" {
-				found = true
-			}
-		}
-		mu.Unlock()
-		if found {
+		h.post(func() {
+			fn()
 			select {
-			case gotTrack <- true:
+			case loaded <- struct{}{}:
 			default:
 			}
-		}
+			for _, tr := range b.localLikes() {
+				if tr.SourceKey == "from-A-auto" {
+					select {
+					case gotTrack <- true:
+					default:
+					}
+					break
+				}
+			}
+		})
 	})
-	defer func() {
-		b.privateCloud.cancelPending()
-		b.flushLibrary()
-	}()
+	defer h.close()
 
 	select {
 	case <-loaded:
 	case <-time.After(3 * time.Second):
 		t.Fatal("initial library load timed out")
 	}
-	b.scheduleAutoSyncPoll()
+	h.post(b.scheduleAutoSyncPoll)
 	select {
 	case <-gotTrack:
 	case <-time.After(4 * time.Second):

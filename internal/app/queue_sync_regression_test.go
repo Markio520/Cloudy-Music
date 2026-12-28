@@ -100,7 +100,7 @@ func TestQueueRealUserActionsAndSilentPeerProtection(t *testing.T) {
 	}
 
 	// 3. Real remove from queue via queueTakeOut + settleQueueTakeOut -> syncs 2 tracks to B.
-	a.queueTakeOut = append(a.queueTakeOut, t2)
+	a.queueTakeOut = append(a.queueTakeOut, queueSlot{key: player.QueueIdentity(&t2), index: 1})
 	a.settleQueueTakeOut()
 	if len(a.pl.Queue()) != 2 {
 		t.Fatalf("expected 2 tracks after remove, got %d", len(a.pl.Queue()))

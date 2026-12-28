@@ -118,6 +118,36 @@ func TestShortcutRegisterFailure(t *testing.T) {
 	}
 }
 
+func TestShortcutUnsupportedDesktop(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.GlobalKeys = true
+	oldRegister, oldUnregister := registerShortcut, unregisterShortcut
+	defer func() { registerShortcut, unregisterShortcut = oldRegister, oldUnregister }()
+	registerShortcut = func(string, func()) error { return fmt.Errorf("portal: %w", errors.ErrUnsupported) }
+	unregisterShortcut = func(string) {}
+	a.applyGlobalKeys()
+	if !a.keys.unavailable["play"] || len(a.keys.taken) != 0 || len(a.keys.bound) != 0 {
+		t.Fatal("desktop capability failure treated as a conflict")
+	}
+	if hint := shortcutUnavailableHint("linux"); !strings.Contains(hint, "X11") || !strings.Contains(hint, "GlobalShortcuts") {
+		t.Fatal("missing Linux desktop recovery instructions")
+	}
+	if strings.Contains(shortcutUnavailableHint("windows"), "X11") {
+		t.Fatal("Linux-specific instructions on Windows")
+	}
+	a.keys.setup.recording = "play"
+	a.recordShortcut(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyK, Mods: ui.Ctrl | ui.Alt})
+	if !strings.Contains(a.keys.setup.err, "不支持") || a.settings.Shortcuts["play"] != "" {
+		t.Fatal("unsupported registration must keep the old binding")
+	}
+	registerShortcut = func(string, func()) error { return nil }
+	a.applyGlobalKeys()
+	if len(a.keys.unavailable) != 0 || a.keys.bound["play"] == "" {
+		t.Fatal("registration did not recover")
+	}
+}
+
 // Who holds the keys is told by who runs: another Cloudy first, which took
 // the same defaults, then NetEase's player; Cloudy's own tools hold none.
 func TestHolderOf(t *testing.T) {

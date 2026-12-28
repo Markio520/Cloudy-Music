@@ -10,6 +10,25 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/model"
 )
 
+func TestScrubSubsecondTrack(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.pl.Cue([]model.Track{{ID: 7, Name: "短歌", Duration: 800}})
+	a.pl.SetLyrics(nil)
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Advance(time.Second)
+	tt.Frame()
+	bar := barElement(t, tt, "播放进度")
+	x, y := bar.X+bar.W/2, bar.Y+bar.H/2
+	tt.Press(x, y)
+	tt.Frame()
+	tt.Release(x, y)
+	tt.Frame()
+	if got := a.pl.Position(); got < 380*time.Millisecond || got > 420*time.Millisecond {
+		t.Fatalf("halfway through 800ms = %v", got)
+	}
+}
+
 // Dragging the progress bar seeks once, where it is let go: not as the
 // pointer moves, even off the thin bar, and not to the end, which would
 // play the next song, before it is let go.
