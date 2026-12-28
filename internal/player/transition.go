@@ -136,7 +136,9 @@ func readEnvelope(ctx context.Context, dec audio.Decoder, most time.Duration, m 
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		k, err := dec.Read(buf)
+		// Never let the last block pull sound from outside the measured window.
+		want := int(min(int64(len(buf)/ch), limit-frames)) * ch
+		k, err := dec.Read(buf[:want])
 		if m != nil && k > 0 {
 			m.write(buf[:k-k%ch], ch)
 		}

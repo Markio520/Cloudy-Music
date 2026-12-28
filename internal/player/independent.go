@@ -190,6 +190,9 @@ func decodeSource(ctx context.Context, s stream) (int64, error) {
 	}
 	for ctx.Err() == nil {
 		n, err := s.Read(buf)
+		if pcm, ok := s.(*wavStream); ok && pcm.badSample {
+			return 0, errors.New("解码得到无效采样值")
+		}
 		for _, sample := range buf[:n] {
 			if math.IsNaN(float64(sample)) || math.IsInf(float64(sample), 0) {
 				return 0, errors.New("解码得到无效采样值")

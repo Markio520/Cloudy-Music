@@ -22,6 +22,7 @@ type wavStream struct {
 	input     downloadReader
 	pos       int64 // the frame Read returns next
 	raw       []byte
+	badSample bool // strict source validation must reject repaired samples
 	spec      *spectrum
 	drop      func()
 	once      sync.Once
@@ -235,10 +236,19 @@ func (s *wavStream) sample(b []byte) float32 {
 		le = binary.BigEndian
 	}
 	if s.float {
+		var v float32
 		if len(b) == 8 {
-			return float32(math.Float64frombits(le.Uint64(b)))
+			v = float32(math.Float64frombits(le.Uint64(b)))
+		} else {
+			v = math.Float32frombits(le.Uint32(b))
 		}
-		return math.Float32frombits(le.Uint32(b))
+		// Silence only a corrupt sample, before it reaches the spectrum
+		// accumulator or the audio output. Finite float headroom is valid.
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			s.badSample = true
+			return 0
+		}
+		return v
 	}
 	switch len(b) {
 	case 1:

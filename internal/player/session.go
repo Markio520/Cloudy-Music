@@ -2,6 +2,7 @@ package player
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -335,6 +336,9 @@ func SongIDs(tracks []model.Track) map[int64]bool {
 // to the next playable track; positions under 3 seconds snap to 0; spots near
 // the start of the first playable track (< 10 seconds) do not offer resume.
 func SpotIn(tracks []model.Track, s ListSpot) (int, time.Duration, bool) {
+	if s.At < 0 || s.At > math.MaxInt64/int64(time.Millisecond) {
+		return 0, 0, false
+	}
 	i := slices.IndexFunc(tracks, func(t model.Track) bool { return t.ID == s.Song })
 	if i < 0 {
 		return 0, 0, false
