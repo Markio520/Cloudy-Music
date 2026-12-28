@@ -337,7 +337,9 @@ func (s *Server) ChangeServerDefaults(was, now ServerDefaults, all bool) error {
 func (s *Server) UserDeviceDetails(id string) ([]AccountDevice, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
-	_ = s.cleanupExpiredApprovalsLocked(id)
+	if err := s.cleanupExpiredApprovalsLocked(id); err != nil {
+		return nil, err
+	}
 	return queryUserDeviceDetails(s.db, id, "")
 }
 
@@ -961,7 +963,9 @@ VALUES(?,?,?,?,?,?,?,?,?,?)`,
 func (s *Server) ListApprovals(status string) ([]ApprovalRequest, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
-	_ = s.cleanupExpiredApprovalsLocked("")
+	if err := s.cleanupExpiredApprovalsLocked(""); err != nil {
+		return nil, err
+	}
 	return queryApprovals(s.db, "", "", status)
 }
 
@@ -1486,7 +1490,11 @@ WHERE a.owner=?`, owner).Scan(&salt, &verifier, &allowPwd)
 
 	case "approvals":
 		s.dbRW.RLock()
-		_ = s.cleanupExpiredApprovalsLocked(owner)
+		if err := s.cleanupExpiredApprovalsLocked(owner); err != nil {
+			s.dbRW.RUnlock()
+			w.WriteHeader(500)
+			return
+		}
 		list, err := queryApprovals(s.db, owner, ApprovalDevice, ApprovalStatusPending)
 		s.dbRW.RUnlock()
 		if err != nil {
@@ -1563,7 +1571,9 @@ func (s *Server) loadAccountInfo(owner, currentHash string) (AccountInfo, error)
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
 	now := time.Now().Unix()
-	_ = s.cleanupExpiredApprovalsLocked(owner)
+	if err := s.cleanupExpiredApprovalsLocked(owner); err != nil {
+		return AccountInfo{}, err
+	}
 	var info AccountInfo
 	var allowSelfRem, allowPwd, hasPwd int
 	var uname sql.NullString
@@ -1589,7 +1599,10 @@ WHERE u.id=?`, now-deviceOnlineWindowSec, currentHash, owner).Scan(
 	info.AllowSelfRemove = allowSelfRem != 0
 	info.AllowPassword = allowPwd != 0
 	info.CurrentDeviceHash = currentHash
-	pending, _ := queryApprovals(s.db, owner, ApprovalDevice, ApprovalStatusPending)
+	pending, err := queryApprovals(s.db, owner, ApprovalDevice, ApprovalStatusPending)
+	if err != nil {
+		return AccountInfo{}, err
+	}
 	info.PendingApprovals = pending
 	return info, nil
 }

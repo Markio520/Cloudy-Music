@@ -27,16 +27,20 @@ type adminViewError struct {
 
 // view builds the page at path, which is also used to redraw the page behind a
 // confirmation, result or error.
-func (a *adminServer) view(path, csrf string) (adminView, *adminViewError) {
+func (a *adminServer) view(path, csrf string, approvals []ApprovalRequest, approvalErr error) (adminView, *adminViewError) {
+	if approvalErr != nil && (path == "/admin/members" || path == adminSearchPath ||
+		strings.HasPrefix(path, adminMemberPrefix) || strings.HasPrefix(path, adminUsersPrefix)) {
+		return pageView("members", alertCard("无法核对设备授权，请稍后刷新"), ""), nil
+	}
 	switch path {
 	case "/admin":
-		return a.overviewView(csrf)
+		return a.overviewView(csrf, approvals, approvalErr)
 	case "/admin/members":
 		return a.membersView(csrf, 1)
 	case adminSearchPath:
 		return a.searchView(csrf)
 	case "/admin/approvals":
-		return a.approvalsView(csrf), nil
+		return a.approvalsView(csrf, approvals, approvalErr), nil
 	case "/admin/defaults":
 		return a.defaultsView(csrf), nil
 	case "/admin/sources":
@@ -89,13 +93,13 @@ func (a *adminServer) servePage(w http.ResponseWriter, r *http.Request, sess adm
 	}
 	// ListApprovals also releases expired reservations. Do that before
 	// reading members and totals so the first refresh shows the free slot.
-	pending := a.pendingCount()
+	approvals, approvalErr := a.srv.ListApprovals(ApprovalStatusPending)
 	var v adminView
 	var failed *adminViewError
 	if r.URL.Path == adminSecurityPath {
 		v, failed = a.securityPage(r, sess.csrf)
 	} else {
-		v, failed = a.view(r.URL.Path, sess.csrf)
+		v, failed = a.view(r.URL.Path, sess.csrf, approvals, approvalErr)
 	}
 	if failed != nil {
 		adminError(w, failed.status, failed.msg, failed.ret)
@@ -105,21 +109,21 @@ func (a *adminServer) servePage(w http.ResponseWriter, r *http.Request, sess adm
 	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
 		overlay += adminToast(*notice.(*string), false)
 	}
-	adminShell(w, sess.csrf, v, pending, overlay)
+	adminShell(w, sess.csrf, v, len(approvals), overlay)
 }
 
 // respond redraws the page at ret with overlay on top. A page that no longer
 // exists falls back to its section.
 func (a *adminServer) respond(w http.ResponseWriter, csrf, ret string, status int, overlay string) {
-	pending := a.pendingCount()
-	v, failed := a.view(safeAdminReturn(ret), csrf)
+	approvals, approvalErr := a.srv.ListApprovals(ApprovalStatusPending)
+	v, failed := a.view(safeAdminReturn(ret), csrf, approvals, approvalErr)
 	if failed != nil {
-		if v, failed = a.view(failed.ret, csrf); failed != nil {
+		if v, failed = a.view(failed.ret, csrf, approvals, approvalErr); failed != nil {
 			v = adminView{nav: "overview"}
 		}
 	}
 	w.WriteHeader(status)
-	adminShell(w, csrf, v, pending, v.dialogs+overlay)
+	adminShell(w, csrf, v, len(approvals), v.dialogs+overlay)
 }
 
 // actionError reports a failed form over the page it was submitted from. It is
@@ -202,13 +206,15 @@ func (a *adminServer) totals() (t adminTotals, err error) {
 	return t, err
 }
 
-func (a *adminServer) overviewView(csrf string) (adminView, *adminViewError) {
+func (a *adminServer) overviewView(csrf string, approvals []ApprovalRequest, approvalErr error) (adminView, *adminViewError) {
 	m := a.metrics()
 	t, err := a.totals()
 	members, online, used := "—", "—", "—"
 	if err == nil {
 		members = strconv.Itoa(t.members)
-		online = fmt.Sprintf("%d <small>/ %d</small>", t.online, t.devices)
+		if approvalErr == nil {
+			online = fmt.Sprintf("%d <small>/ %d</small>", t.online, t.devices)
+		}
 		used = megabytes(t.used) + " <small>MB</small>"
 	}
 	lastBackup := "—"
@@ -230,9 +236,8 @@ func (a *adminServer) overviewView(csrf string) (adminView, *adminViewError) {
 		fmt.Fprintf(&b, `<div class="card stat"><span>%s</span><b>%s</b></div>`, s[0], s[1])
 	}
 	b.WriteString(`</div>`)
-	approvals, err := a.srv.ListApprovals(ApprovalStatusPending)
 	switch {
-	case err != nil:
+	case approvalErr != nil:
 		b.WriteString(`<h2>待处理</h2>` + alertCard("无法读取审批请求"))
 	case len(approvals) > 0:
 		fmt.Fprintf(&b, `<h2>待处理 %d</h2>`, len(approvals))
@@ -298,9 +303,8 @@ func limitNumber(n int) string {
 	return strconv.Itoa(n)
 }
 
-func (a *adminServer) approvalsView(csrf string) adminView {
+func (a *adminServer) approvalsView(csrf string, list []ApprovalRequest, err error) adminView {
 	content := pageHead("审批", "")
-	list, err := a.srv.ListApprovals(ApprovalStatusPending)
 	switch {
 	case err != nil:
 		content += alertCard("无法读取审批请求")

@@ -133,7 +133,9 @@ PRAGMA user_version=2;`, ID())
 func (s *Server) Users() ([]User, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
-	_ = s.cleanupExpiredApprovalsLocked("")
+	if err := s.cleanupExpiredApprovalsLocked(""); err != nil {
+		return nil, err
+	}
 	cutoff := time.Now().Unix() - deviceOnlineWindowSec
 	rows, err := s.db.Query(`SELECT u.id, u.name, u.library, u.disabled,
   COALESCE(d.n, 0),
@@ -249,7 +251,9 @@ func (s *Server) UserRevision(id string) (int64, error) {
 func (s *Server) UserDevices(id string) ([]string, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
-	_ = s.cleanupExpiredApprovalsLocked(id)
+	if err := s.cleanupExpiredApprovalsLocked(id); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.Query("SELECT token_hash FROM devices WHERE owner=? ORDER BY rowid", id)
 	if err != nil {
 		return nil, err
