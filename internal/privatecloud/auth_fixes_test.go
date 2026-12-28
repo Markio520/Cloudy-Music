@@ -308,6 +308,45 @@ func TestChangePasswordLimitAndPendingLogins(t *testing.T) {
 	}
 }
 
+// A reservation may be withdrawn between approval and the next poll.
+func TestWithdrawnReservationIsNotReportedAsApproved(t *testing.T) {
+	for _, action := range []string{"revoke", "disable"} {
+		t.Run(action, func(t *testing.T) {
+			s := startPlain(t, Options{})
+			d, info := addMember(t, s, "reserved", MemberInviteOptions{ApprovalMode: ApprovalDevice})
+			var pending *PendingApprovalError
+			if _, err := Login(t.Context(), s.Base, "reserved", "right-pass", "手机"); !errors.As(err, &pending) {
+				t.Fatal(err)
+			}
+			if err := d.ResolveDeviceApproval(t.Context(), pending.ApprovalID, true); err != nil {
+				t.Fatal(err)
+			}
+			list, err := s.UserDeviceDetails(info.UserID)
+			if err != nil || len(list) != 2 || list[1].Online {
+				t.Fatal("expected one offline reservation", err)
+			}
+			if action == "revoke" {
+				err = s.Revoke(list[1].Hash)
+			} else {
+				err = s.SetUserDisabled(info.UserID, true)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				result, err := PollDeviceApproval(t.Context(), s.Base, pending.PollToken)
+				if err != nil || result.Status != ApprovalStatusExpired || result.Token != "" {
+					t.Errorf("withdrawn approval status=%q, err=%v", result.Status, err)
+				}
+			}
+			list, err = s.UserDeviceDetails(info.UserID)
+			if err != nil || len(list) != 1 {
+				t.Error("withdrawn reservation still counted", err)
+			}
+		})
+	}
+}
+
 // AUTH-14: a lost answer must not cost a place for good.
 func TestLostApprovalAnswerFreesPlace(t *testing.T) {
 	s := startPlain(t, Options{})

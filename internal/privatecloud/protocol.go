@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -27,6 +28,24 @@ type Song struct {
 	Source, Key, Title, Artist, Album string
 	Duration                          int64
 }
+
+// PortableMetadata drops locations copied into display tags by file
+// importers. The opaque identity (including device-file keys) stays intact.
+func (s Song) PortableMetadata() Song {
+	clean := func(value string) string {
+		if !strings.ContainsAny(value, "/\\") {
+			return value
+		}
+		v := strings.ReplaceAll(strings.TrimSpace(value), "\\", "/")
+		if devicePath(v) || strings.Contains(v, "://") {
+			return ""
+		}
+		return value
+	}
+	s.Title, s.Artist, s.Album = clean(s.Title), clean(s.Artist), clean(s.Album)
+	return s
+}
+
 type Change struct {
 	ID, Kind, List, Name string
 	Song                 Song
@@ -138,6 +157,7 @@ func CleanChange(c Change) Change {
 	}
 	s := &c.Song
 	s.Title, s.Artist, s.Album = cleanText(s.Title), cleanText(s.Artist), cleanText(s.Album)
+	*s = s.PortableMetadata()
 	if len(s.Title)+len(s.Artist)+len(s.Album) > maxSongText {
 		s.Title = cutText(s.Title, maxSongText/2)
 		s.Artist = cutText(s.Artist, maxSongText/4)
@@ -399,6 +419,21 @@ func PairDetailed(ctx context.Context, invite, name, platform string) (PairResul
 	}, nil
 }
 func (d Device) Exchange(ctx context.Context, in Batch) (Batch, error) {
+	// Older pending batches have not necessarily passed today's checks.
+	// Keep the caller's local metadata, and only copy on redaction.
+	copied := false
+	for i, op := range in.Changes {
+		if err := op.Validate(); err != nil {
+			return Batch{}, fmt.Errorf("%w: %v", ErrInvalidChange, err)
+		}
+		if song := op.Song.PortableMetadata(); song != op.Song {
+			if !copied {
+				in.Changes = slices.Clone(in.Changes)
+				copied = true
+			}
+			in.Changes[i].Song = song
+		}
+	}
 	var out Batch
 	if err := d.post(ctx, "sync", in, &out); err != nil {
 		return Batch{}, err
@@ -415,6 +450,7 @@ func (d Device) Exchange(ctx context.Context, in Batch) (Batch, error) {
 			}
 			out.Changes[i] = fixed
 		}
+		out.Changes[i].Song = out.Changes[i].Song.PortableMetadata()
 	}
 	return out, nil
 }

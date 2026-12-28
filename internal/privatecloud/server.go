@@ -826,6 +826,7 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 			if err := op.Validate(); err != nil {
 				return Batch{}, fmt.Errorf("%w: %v", ErrInvalidChange, err)
 			}
+			op.Song = op.Song.PortableMetadata()
 			data, err := json.Marshal(op)
 			if err != nil {
 				return Batch{}, err
@@ -853,6 +854,7 @@ func (s *Server) exchange(hash string, b Batch) (Batch, error) {
 			if err = json.Unmarshal(data, &op); err != nil {
 				return Batch{}, err
 			}
+			op.Song = op.Song.PortableMetadata()
 			out.Changes = append(out.Changes, op)
 		}
 		if err = rows.Err(); err != nil {

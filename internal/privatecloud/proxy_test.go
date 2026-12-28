@@ -1,11 +1,14 @@
 package privatecloud
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/netproxy"
@@ -36,9 +39,25 @@ func TestSyncFollowsTheProxyOfTheNetwork(t *testing.T) {
 		_, _ = w.Write([]byte(`{"After":7}`))
 	}))
 	defer srv.Close()
-	tr := client.Transport.(pinRouter).public.(*http.Transport)
+	// Only the loopback proxy may be dialled. Check the direct route after
+	// removing the proxy without resolving the synthetic hostname.
+	original := client.Transport
+	tr := original.(pinRouter).public.(*http.Transport).Clone()
+	var direct atomic.Bool
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "cloud.invalid:443" {
+			direct.Store(true)
+			return nil, errors.New("direct route selected")
+		}
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			return nil, errors.New("non-loopback route")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
 	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	defer func() { tr.CloseIdleConnections(); tr.TLSClientConfig = nil }()
+	client.Transport = pinRouter{tr}
+	defer func() { tr.CloseIdleConnections(); client.Transport = original }()
 	p := proxytest.Start(t, srv.Listener.Addr().String())
 	d := Device{Base: "https://cloud.invalid", Token: ID()}
 	out, err := d.Exchange(t.Context(), Batch{After: 7})
@@ -48,7 +67,7 @@ func TestSyncFollowsTheProxyOfTheNetwork(t *testing.T) {
 	if err := netproxy.Set("", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exchange(t.Context(), Batch{After: 7}); err == nil || len(p.Seen()) != 1 {
+	if _, err := d.Exchange(t.Context(), Batch{After: 7}); !errors.Is(err, ErrUnreachable) || !direct.Load() || len(p.Seen()) != 1 {
 		t.Fatalf("still through the proxy: %v, %v", err, p.Seen())
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"time"
@@ -39,12 +41,23 @@ func secretTool(id string, input []byte) ([]byte, error) {
 	}
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, ErrKeyringUnavailable
+		return nil, secretToolFailure(err)
 	}
 	return bytes.TrimSpace(out), nil
 }
 
+// Do not expose the helper's diagnostics or user-specific session paths.
+func secretToolFailure(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w。请安装提供 secret-tool 的 libsecret 工具后重试", ErrKeyringUnavailable)
+	}
+	return fmt.Errorf("%w。请检查桌面会话的 D-Bus 和 Secret Service 后重试", ErrKeyringUnavailable)
+}
+
 func (nativeKeyring) StoreKey(id string, key []byte) error {
+	if len(key) != 32 {
+		return ErrKeyringUnavailable
+	}
 	_, err := secretTool(id, []byte(base64.StdEncoding.EncodeToString(key)))
 	return err
 }
@@ -54,7 +67,14 @@ func (nativeKeyring) LoadKey(id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	key, err := base64.StdEncoding.DecodeString(string(out))
+	return decodeSecretToolKey(out)
+}
+
+func decodeSecretToolKey(out []byte) ([]byte, error) {
+	if len(out) != base64.StdEncoding.EncodedLen(32) {
+		return nil, ErrKeyringUnavailable
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(string(out))
 	if err != nil || len(key) != 32 {
 		return nil, ErrKeyringUnavailable
 	}

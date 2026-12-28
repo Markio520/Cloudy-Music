@@ -6,11 +6,54 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
+
+// PlaybackQueue takes the same 500-song window as Android, in playback order.
+// A failed lookup at the selected position must never move its seek time to
+// another song or turn an unshareable queue into a remote clear.
+func PlaybackQueue(count, at int, songAt func(int) (cloud.Song, bool)) (cloud.QueueExtra, bool) {
+	if count == 0 {
+		return cloud.QueueExtra{Index: -1}, true
+	}
+	if at < 0 || at >= count {
+		return cloud.QueueExtra{}, false
+	}
+	current, ok := songAt(at)
+	if !ok {
+		return cloud.QueueExtra{}, false
+	}
+	const limit = 500
+	songs := make([]cloud.Song, 0, min(count, limit))
+	// Look right first, then fill any unused slots from the left. Work on
+	// long queues is bounded by the nearest shareable neighbours.
+	right := at + 1
+	for ; right < count && len(songs) < limit/2; right++ {
+		if s, ok := songAt(right); ok {
+			songs = append(songs, s)
+		}
+	}
+	slices.Reverse(songs)
+	songs = append(songs, current)
+	throughCurrent := len(songs)
+	for left := at - 1; left >= 0 && len(songs) < limit; left-- {
+		if s, ok := songAt(left); ok {
+			songs = append(songs, s)
+		}
+	}
+	slices.Reverse(songs)
+	index := len(songs) - throughCurrent
+	for ; right < count && len(songs) < limit; right++ {
+		if s, ok := songAt(right); ok {
+			songs = append(songs, s)
+		}
+	}
+	return cloud.QueueExtra{Songs: songs, Index: index}, true
+}
 
 // ExtrasSyncResult holds decoded opt-in playback extras returned by the server.
 type ExtrasSyncResult struct {

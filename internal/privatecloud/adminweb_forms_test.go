@@ -5,6 +5,7 @@ package privatecloud
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -489,6 +490,27 @@ func TestAdminSearchOnPhonesAndLimit(t *testing.T) {
 	wantIn(t, found, "只显示前 100 位，请缩小范围", "家人099")
 	if strings.Contains(found, "家人100") {
 		t.Fatal("more than the limit shown")
+	}
+}
+
+func TestAdminMemberPageReclaimsBeforeFirstRender(t *testing.T) {
+	b := newWebBrowser(t)
+	d, info := addMember(t, b.srv, "reserved", MemberInviteOptions{ApprovalMode: ApprovalDevice})
+	var pending *PendingApprovalError
+	if _, err := Login(t.Context(), b.srv.Base, "reserved", "right-pass", "未领取设备"); !errors.As(err, &pending) {
+		t.Fatal(err)
+	}
+	if err := d.ResolveDeviceApproval(t.Context(), pending.ApprovalID, true); err != nil {
+		t.Fatal(err)
+	}
+	page := adminMemberPrefix + info.UserID
+	wantIn(t, b.get(page), "未领取设备", "2 / 2")
+	if _, err := b.srv.db.Exec("UPDATE approval_requests SET resolved_at=? WHERE id=?", time.Now().Unix()-approvedTokenTTLSec-1, pending.ApprovalID); err != nil {
+		t.Fatal(err)
+	}
+	body := b.get(page)
+	if strings.Contains(body, "未领取设备") || !strings.Contains(body, "1 / 2") {
+		t.Fatal("expired reservation still visible on first refresh")
 	}
 }
 

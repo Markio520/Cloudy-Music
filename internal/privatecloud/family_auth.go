@@ -1642,10 +1642,21 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 				return ApprovalPollResult{Status: ApprovalStatusPending, ApprovalMode: scope, Expires: expiresAt}, nil
 			}
 			if status == ApprovalStatusApproved {
+				// Approval reserves a slot. An administrator may have withdrawn
+				// it or disabled the member before this poll. Recheck in the
+				// claim transaction so the client never saves a dead binding.
+				var available bool
+				if err := tx.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM approval_requests ar
+ JOIN devices d ON d.token_hash=ar.issued_device_hash AND d.owner=ar.owner
+ JOIN users u ON u.id=ar.owner AND u.disabled=0
+ WHERE ar.id=?)`, id).Scan(&available); err != nil {
+					return ApprovalPollResult{}, err
+				}
 				a := &s.accounts
 				a.invitations.Lock()
 				grant, found := a.approvedTokens[id]
-				expired := !found || grant.Expires <= now || (resolvedAt > 0 && resolvedAt+approvedTokenTTLSec <= now)
+				expired := !available || !found || grant.Expires <= now || (resolvedAt > 0 && resolvedAt+approvedTokenTTLSec <= now)
 				if expired && found {
 					delete(a.approvedTokens, id)
 				}

@@ -512,6 +512,11 @@ func (d Device) Capabilities(ctx context.Context) ([]string, bool, error) {
 // ExchangeOrder exchanges playlist order snapshots with a capable server.
 // If the server is an older v1 server (HTTP 404), supported is false and err is nil.
 func (d Device) ExchangeOrder(ctx context.Context, in OrderBatch) (OrderBatch, bool, error) {
+	for _, update := range in.Updates {
+		if err := update.Validate(); err != nil {
+			return OrderBatch{}, false, fmt.Errorf("%w: %v", ErrInvalidChange, err)
+		}
+	}
 	var out OrderBatch
 	ok, _, err := d.postOptional(ctx, "order", in, &out)
 	if err != nil || !ok {
@@ -536,6 +541,11 @@ func (d Device) ExchangeOrder(ctx context.Context, in OrderBatch) (OrderBatch, b
 // ExchangeExtras exchanges opt-in extra state items (history, progress, queue, lyric_offset).
 // Returns supported=false, err=nil when talking to an older v1 server.
 func (d Device) ExchangeExtras(ctx context.Context, in ExtrasBatch) (ExtrasBatch, bool, error) {
+	for _, item := range in.Items {
+		if err := ValidateExtra(item); err != nil {
+			return ExtrasBatch{}, false, fmt.Errorf("%w: %v", ErrInvalidChange, err)
+		}
+	}
 	var out ExtrasBatch
 	ok, _, err := d.postOptional(ctx, "extras", in, &out)
 	if err != nil || !ok {

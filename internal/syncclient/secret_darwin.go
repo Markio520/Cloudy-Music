@@ -4,7 +4,6 @@ package syncclient
 
 import (
 	"sync"
-	"unsafe"
 
 	"github.com/ebitengine/purego"
 )
@@ -12,12 +11,6 @@ import (
 // Use the user's default login keychain. No shell arguments, signing
 // identities, keychain files or Apple development account are involved.
 type nativeKeyring struct{}
-
-type keychainAPI struct {
-	add  func(uintptr, uint32, string, uint32, string, uint32, *byte, uintptr) int32
-	find func(uintptr, uint32, string, uint32, string, *uint32, *unsafe.Pointer, uintptr) int32
-	free func(uintptr, unsafe.Pointer) int32
-}
 
 var keychain = sync.OnceValues(func() (keychainAPI, error) {
 	var api keychainAPI
@@ -41,14 +34,14 @@ var keychain = sync.OnceValues(func() (keychainAPI, error) {
 })
 
 func (nativeKeyring) StoreKey(id string, key []byte) error {
-	if isolatedKeyring() || len(key) != 32 {
+	if isolatedKeyring() {
 		return ErrKeyringUnavailable
 	}
 	api, err := keychain()
-	if err != nil || api.add(0, uint32(len(keyringService)), keyringService, uint32(len(id)), id, uint32(len(key)), &key[0], 0) != 0 {
-		return ErrKeyringUnavailable
+	if err != nil {
+		return err
 	}
-	return nil
+	return api.StoreKey(id, key)
 }
 
 func (nativeKeyring) LoadKey(id string) ([]byte, error) {
@@ -56,14 +49,8 @@ func (nativeKeyring) LoadKey(id string) ([]byte, error) {
 		return nil, ErrKeyringUnavailable
 	}
 	api, err := keychain()
-	var n uint32
-	var p unsafe.Pointer
-	if err != nil || api.find(0, uint32(len(keyringService)), keyringService, uint32(len(id)), id, &n, &p, 0) != 0 || p == nil {
-		return nil, ErrKeyringUnavailable
+	if err != nil {
+		return nil, err
 	}
-	defer api.free(0, p)
-	if n != 32 {
-		return nil, ErrKeyringUnavailable
-	}
-	return append([]byte(nil), unsafe.Slice((*byte)(p), int(n))...), nil
+	return api.LoadKey(id)
 }

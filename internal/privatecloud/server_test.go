@@ -6,16 +6,67 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
+
+func TestPortableSongLocationsNeverCrossTransport(t *testing.T) {
+	op := Change{ID: ID(), Kind: "add", List: "likes", Song: Song{
+		Source: "device-file", Key: "opaque", Duration: 2900,
+		Title: "D:\\Fixture\\demo.wav", Artist: "/storage/emulated/0/Music/demo.wav",
+		Album: "https://example.invalid/play?temporary=1",
+	}}
+	want := op
+	want.Song.Title, want.Song.Artist, want.Song.Album = "", "", ""
+	in := Batch{Changes: []Change{op}}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var b Batch
+		if json.NewDecoder(r.Body).Decode(&b) != nil || len(b.Changes) != 1 || b.Changes[0] != want {
+			t.Error("outbound change contained a location or lost its identity")
+		}
+		// Old history may still contain these tags.
+		json.NewEncoder(w).Encode(Batch{After: 1, Changes: []Change{op}})
+	}))
+	defer srv.Close()
+	d := Device{Base: srv.URL, Token: ID()}
+	out, err := d.Exchange(t.Context(), in)
+	if err != nil || len(out.Changes) != 1 || out.Changes[0] != want || in.Changes[0] != op || CleanChange(op) != want {
+		t.Error("legacy replay, mobile checks or caller-owned metadata changed unexpectedly", err)
+	}
+	for _, title := range []string{"AC/DC", "A: Side One", "2026/12/26", "Run / Return", "C Major", "https in the title"} {
+		good := want
+		good.Song.Title = title
+		if CleanChange(good) != good {
+			t.Errorf("stripped ordinary title %q", title)
+		}
+	}
+	bad := op
+	bad.Song.Key = "file:///fixture/demo.wav"
+	if _, err := d.Exchange(t.Context(), Batch{Changes: []Change{bad}}); !errors.Is(err, ErrInvalidChange) {
+		t.Error("unsafe song key was not rejected locally")
+	}
+	if _, _, err := d.ExchangeOrder(t.Context(), OrderBatch{Updates: []OrderUpdate{{ID: ID(), List: "likes", Songs: []OrderSong{{Source: "demo", Key: bad.Song.Key}}}}}); !errors.Is(err, ErrInvalidChange) {
+		t.Error("unsafe order was not rejected locally")
+	}
+	raw, _ := json.Marshal(QueueExtra{Songs: []Song{op.Song}})
+	if _, _, err := d.ExchangeExtras(t.Context(), ExtrasBatch{Items: []ExtraItem{{Kind: "queue", Payload: raw}}}); !errors.Is(err, ErrInvalidChange) {
+		t.Error("unsafe extra was not rejected locally")
+	}
+	if calls.Load() != 1 {
+		t.Error("invalid items were sent to the server")
+	}
+}
 
 // An authorized device can install a signed package and retain it after revocation.
 func TestDevicePackages(t *testing.T) {

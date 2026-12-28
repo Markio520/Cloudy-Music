@@ -192,7 +192,7 @@ func ShareSong(t model.Track) cloud.Song {
 			s.Key = t.IdentityKey()
 		}
 	}
-	return s
+	return s.PortableMetadata()
 }
 
 // SameSharedSong reports whether a and b refer to the same cloud song key.

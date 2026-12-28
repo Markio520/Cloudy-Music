@@ -87,6 +87,9 @@ func (a *adminServer) servePage(w http.ResponseWriter, r *http.Request, sess adm
 		http.Redirect(w, r, section, http.StatusSeeOther)
 		return
 	}
+	// ListApprovals also releases expired reservations. Do that before
+	// reading members and totals so the first refresh shows the free slot.
+	pending := a.pendingCount()
 	var v adminView
 	var failed *adminViewError
 	if r.URL.Path == adminSecurityPath {
@@ -102,12 +105,13 @@ func (a *adminServer) servePage(w http.ResponseWriter, r *http.Request, sess adm
 	if notice, ok := adminFlashes.LoadAndDelete(sess.csrf); ok {
 		overlay += adminToast(*notice.(*string), false)
 	}
-	adminShell(w, sess.csrf, v, a.pendingCount(), overlay)
+	adminShell(w, sess.csrf, v, pending, overlay)
 }
 
 // respond redraws the page at ret with overlay on top. A page that no longer
 // exists falls back to its section.
 func (a *adminServer) respond(w http.ResponseWriter, csrf, ret string, status int, overlay string) {
+	pending := a.pendingCount()
 	v, failed := a.view(safeAdminReturn(ret), csrf)
 	if failed != nil {
 		if v, failed = a.view(failed.ret, csrf); failed != nil {
@@ -115,7 +119,7 @@ func (a *adminServer) respond(w http.ResponseWriter, csrf, ret string, status in
 		}
 	}
 	w.WriteHeader(status)
-	adminShell(w, csrf, v, a.pendingCount(), v.dialogs+overlay)
+	adminShell(w, csrf, v, pending, v.dialogs+overlay)
 }
 
 // actionError reports a failed form over the page it was submitted from. It is
