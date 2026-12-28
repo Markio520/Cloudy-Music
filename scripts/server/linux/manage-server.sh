@@ -84,15 +84,25 @@ require_data_dir() {
   fi
 }
 
-# control_pid_alive tells a crash leftover from a server that does not answer.
+# Only an unambiguous, departed PID can be treated as a crash leftover.
 control_pid_alive() {
   local pid
-  pid="$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "${DATA_DIR}/control.json" 2>/dev/null || true)"
-  [ -z "${pid}" ] || [ -d "/proc/${pid}" ] || kill -0 "${pid}" 2>/dev/null
+  pid="$(sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\)[[:space:]]*[,}].*/\1/p' "${DATA_DIR}/control.json" 2>/dev/null || true)"
+  [[ ! "$pid" =~ ^[1-9][0-9]*$ ]] || [ -d "/proc/${pid}" ] || kill -0 "${pid}" 2>/dev/null
 }
 
 is_running() {
-  [ -f "${DATA_DIR}/control.json" ] && [ -x "${CLOUDYD_CTL_BIN}" ] && "${CLOUDYD_CTL_BIN}" -dir "${DATA_DIR}" -status >/dev/null 2>&1
+  [ -f "${DATA_DIR}/control.json" ] || return 1
+  if [ -x "${CLOUDYD_CTL_BIN}" ] && "${CLOUDYD_CTL_BIN}" -dir "${DATA_DIR}" -status >/dev/null 2>&1; then
+    return 0
+  fi
+  # A timeout cannot establish that offline inspection or an upgrade is safe.
+  if control_pid_alive; then
+    echo "ERROR: control.json in ${DATA_DIR} may name a live process, but cloudyd-ctl got no answer. Check it with: systemctl status cloudy-server" >&2
+    exit 1
+  fi
+  echo "INFO: ignoring control.json left behind by a crash (its process is gone)." >&2
+  return 1
 }
 
 cmd_preflight() {
@@ -162,13 +172,6 @@ cmd_backup() {
   if is_running; then
     "${CLOUDYD_CTL_BIN}" -dir "${DATA_DIR}" -backup ${keep_args[@]+"${keep_args[@]}"}
   else
-    if [ -f "${DATA_DIR}/control.json" ]; then
-      if control_pid_alive; then
-        echo "ERROR: control.json in ${DATA_DIR} names a live process, but cloudyd-ctl got no answer. Check it with: systemctl status cloudy-server" >&2
-        exit 1
-      fi
-      echo "INFO: ignoring control.json left behind by a crash (its process is gone)." >&2
-    fi
     "${CLOUDYD_BIN}" -dir "${DATA_DIR}" -backup ${keep_args[@]+"${keep_args[@]}"}
   fi
 }

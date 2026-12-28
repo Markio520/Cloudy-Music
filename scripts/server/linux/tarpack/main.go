@@ -1,9 +1,10 @@
 // Command tarpack creates and verifies POSIX-compliant .tar.gz release archives
-// for Linux Cloudy Server packages using only the Go standard library.
+// for Linux Cloudy Server packages.
 package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -56,6 +57,13 @@ func checkNoCRLF(name string, data []byte) error {
 	return nil
 }
 
+// Archive and checksum paths are literal slash-separated names, independent
+// of the host. Never clean a different spelling into an accepted file.
+func validPackagePath(name string) bool {
+	return name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "\\\r\n\x00") &&
+		!(len(name) >= 2 && name[1] == ':')
+}
+
 func packDir(srcDir, outPath, rootName string, execSet map[string]bool) (retErr error) {
 	info, err := os.Stat(srcDir)
 	if err != nil {
@@ -67,8 +75,8 @@ func packDir(srcDir, outPath, rootName string, execSet map[string]bool) (retErr 
 	if rootName == "" {
 		rootName = filepath.Base(filepath.Clean(srcDir))
 	}
-	rootName = strings.Trim(path.Clean(strings.ReplaceAll(rootName, "\\", "/")), "/")
-	if rootName == "" || rootName == "." || rootName == ".." {
+	rootName = strings.TrimSuffix(rootName, "/")
+	if !validPackagePath(rootName) || strings.Contains(rootName, "/") {
 		return fmt.Errorf("invalid archive root name: %q", rootName)
 	}
 
@@ -93,8 +101,12 @@ func packDir(srcDir, outPath, rootName string, execSet map[string]bool) (retErr 
 		if err != nil {
 			return err
 		}
+		rel = filepath.ToSlash(rel)
+		if !validPackagePath(rel) {
+			return fmt.Errorf("invalid package path: %q", rel)
+		}
 		items = append(items, item{
-			relSlash: filepath.ToSlash(rel),
+			relSlash: rel,
 			fullPath: p,
 			info:     fi,
 		})
@@ -110,7 +122,7 @@ func packDir(srcDir, outPath, rootName string, execSet map[string]bool) (retErr 
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
-	f, err := os.Create(outPath)
+	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644)
 	if err != nil {
 		return fmt.Errorf("create archive: %w", err)
 	}
@@ -211,23 +223,35 @@ func packDir(srcDir, outPath, rootName string, execSet map[string]bool) (retErr 
 }
 
 func verifyArchive(archivePath string, execSet map[string]bool) error {
+	return verifyTarget(archivePath, execSet, "")
+}
+
+func verifyTarget(archivePath string, execSet map[string]bool, arch string) error {
+	if arch != "" {
+		if arch != "amd64" && arch != "arm64" {
+			return fmt.Errorf("unsupported Linux server architecture %q", arch)
+		}
+		execSet = parseExecSet(defaultExecNames)
+	}
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return fmt.Errorf("open archive: %w", err)
 	}
 	defer f.Close()
 
-	gr, err := gzip.NewReader(f)
+	input := bufio.NewReader(f)
+	gr, err := gzip.NewReader(input)
 	if err != nil {
 		return fmt.Errorf("open gzip stream: %w", err)
 	}
 	defer gr.Close()
+	gr.Multistream(false)
 
 	tr := tar.NewReader(gr)
 	fileHashes := make(map[string]string)
 	execSeen := make(map[string]bool)
-	sumsFiles := make(map[string]string)
-	entryCount := 0
+	dirs := make(map[string]bool)
+	var root, manifest string
 
 	for {
 		hdr, err := tr.Next()
@@ -237,14 +261,28 @@ func verifyArchive(archivePath string, execSet map[string]bool) error {
 		if err != nil {
 			return fmt.Errorf("read tar entry: %w", err)
 		}
-		entryCount++
-
-		if path.IsAbs(hdr.Name) {
-			return fmt.Errorf("archive entry has absolute path: %s", hdr.Name)
+		name := hdr.Name
+		if hdr.Typeflag == tar.TypeDir {
+			name = strings.TrimSuffix(name, "/")
 		}
-		cleanName := path.Clean(hdr.Name)
-		if cleanName == ".." || strings.HasPrefix(cleanName, "../") {
-			return fmt.Errorf("archive entry escapes root: %s", hdr.Name)
+		if !validPackagePath(name) {
+			return fmt.Errorf("invalid archive path: %q", hdr.Name)
+		}
+		if root == "" {
+			if hdr.Typeflag != tar.TypeDir || strings.Contains(name, "/") {
+				return fmt.Errorf("expected package root directory, got %q", hdr.Name)
+			}
+			root = name
+			if arch != "" && root != "cloudy-server-linux-"+arch {
+				return fmt.Errorf("unexpected Linux server root %q for %s", root, arch)
+			}
+		} else if arch != "" && (hdr.Typeflag != tar.TypeReg || path.Dir(name) != root) {
+			return fmt.Errorf("unexpected Linux server entry %q", name)
+		} else if !dirs[path.Dir(name)] {
+			return fmt.Errorf("missing parent directory in package: %q", hdr.Name)
+		}
+		if dirs[name] || fileHashes[name] != "" {
+			return fmt.Errorf("duplicate archive path: %q", hdr.Name)
 		}
 
 		mode := hdr.Mode & 0o7777
@@ -257,6 +295,7 @@ func verifyArchive(archivePath string, execSet map[string]bool) error {
 			if mode != 0o755 {
 				return fmt.Errorf("directory %s has mode %04o, want 0755", hdr.Name, mode)
 			}
+			dirs[name] = true
 		case tar.TypeReg:
 			data, err := io.ReadAll(tr)
 			if err != nil {
@@ -265,7 +304,12 @@ func verifyArchive(archivePath string, execSet map[string]bool) error {
 			if err := checkNoCRLF(hdr.Name, data); err != nil {
 				return err
 			}
-			base := path.Base(cleanName)
+			base := path.Base(name)
+			if arch != "" {
+				if err := verifyServerFile(base, data, arch); err != nil {
+					return fmt.Errorf("%s: %w", base, err)
+				}
+			}
 			if execSet[base] {
 				if mode != 0o755 {
 					return fmt.Errorf("executable %s has mode %04o, want 0755", hdr.Name, mode)
@@ -275,22 +319,38 @@ func verifyArchive(archivePath string, execSet map[string]bool) error {
 				return fmt.Errorf("file %s has mode %04o, want 0644", hdr.Name, mode)
 			}
 			sum := sha256.Sum256(data)
-			fileHashes[cleanName] = hex.EncodeToString(sum[:])
+			fileHashes[name] = hex.EncodeToString(sum[:])
 			if base == "SHA256SUMS.txt" {
-				sumsFiles[path.Dir(cleanName)] = string(data)
+				if path.Dir(name) != root {
+					return fmt.Errorf("misplaced checksum manifest: %q", name)
+				}
+				manifest = string(data)
 			}
 		default:
 			return fmt.Errorf("unsupported tar entry type %q for %s", hdr.Typeflag, hdr.Name)
 		}
 	}
 
-	if entryCount == 0 {
+	// tar.Reader stops at the end blocks. Only reading the gzip stream to
+	// EOF checks its CRC and size; Close alone does not. Expect one member.
+	if n, err := io.CopyN(io.Discard, gr, 1); n != 0 {
+		return errors.New("unexpected data after tar end")
+	} else if err != io.EOF {
+		return fmt.Errorf("read gzip trailer: %w", err)
+	}
+	if _, err := input.Peek(1); err != io.EOF {
+		return errors.New("unexpected data after gzip stream")
+	}
+	if root == "" {
 		return errors.New("archive is empty")
 	}
 
 	var missingExecs []string
+	// The install commands refer to the three standard names directly from
+	// the package root. Additional -exec basenames may live in subfolders.
+	standard := parseExecSet(defaultExecNames)
 	for name := range execSet {
-		if !execSeen[name] {
+		if !execSeen[name] || standard[name] && fileHashes[root+"/"+name] == "" {
 			missingExecs = append(missingExecs, name)
 		}
 	}
@@ -299,39 +359,46 @@ func verifyArchive(archivePath string, execSet map[string]bool) error {
 		return fmt.Errorf("missing required executable(s) in archive: %s", strings.Join(missingExecs, ", "))
 	}
 
-	if len(sumsFiles) == 0 {
+	if manifest == "" {
 		return errors.New("archive is missing SHA256SUMS.txt")
 	}
-
-	for dir, content := range sumsFiles {
-		checked := 0
-		for lineNo, rawLine := range strings.Split(content, "\n") {
-			line := strings.TrimSpace(rawLine)
-			if line == "" {
-				continue
-			}
-			parts := strings.SplitN(line, "  ", 2)
-			if len(parts) != 2 {
-				return fmt.Errorf("SHA256SUMS.txt line %d has invalid format: %q", lineNo+1, line)
-			}
-			wantHash := strings.ToLower(strings.TrimSpace(parts[0]))
-			relFile := strings.TrimSpace(parts[1])
-			if len(wantHash) != 64 || relFile == "" {
-				return fmt.Errorf("SHA256SUMS.txt line %d has invalid hash or filename", lineNo+1)
-			}
-			target := path.Join(dir, relFile)
-			gotHash, ok := fileHashes[target]
-			if !ok {
-				return fmt.Errorf("SHA256SUMS.txt references missing file %s", target)
-			}
-			if gotHash != wantHash {
-				return fmt.Errorf("checksum mismatch for %s: got %s, want %s", target, gotHash, wantHash)
-			}
-			checked++
+	delete(fileHashes, root+"/SHA256SUMS.txt")
+	if arch != "" {
+		if len(fileHashes) != len(serverPayload) {
+			return fmt.Errorf("want %d Linux server files, got %d", len(serverPayload), len(fileHashes))
 		}
-		if checked == 0 {
-			return errors.New("SHA256SUMS.txt contains no entries")
+		for _, name := range serverPayload {
+			if fileHashes[root+"/"+name] == "" {
+				return fmt.Errorf("missing Linux server file %s", name)
+			}
 		}
+		if len(strings.Split(strings.TrimSuffix(manifest, "\n"), "\n")) != len(serverPayload) {
+			return errors.New("unexpected Linux server checksum line count")
+		}
+	}
+	if len(fileHashes) == 0 {
+		return errors.New("archive has no package files")
+	}
+	for lineNo, line := range strings.Split(manifest, "\n") {
+		if line == "" {
+			continue
+		}
+		wantHash, relFile, ok := strings.Cut(line, "  ")
+		if !ok || len(wantHash) != 64 || !validPackagePath(relFile) {
+			return fmt.Errorf("SHA256SUMS.txt line %d has invalid hash or filename", lineNo+1)
+		}
+		target := root + "/" + relFile
+		gotHash, ok := fileHashes[target]
+		if !ok {
+			return fmt.Errorf("SHA256SUMS.txt references missing or repeated file %q", target)
+		}
+		if !strings.EqualFold(gotHash, wantHash) {
+			return fmt.Errorf("checksum mismatch for %s: got %s, want %s", target, gotHash, wantHash)
+		}
+		delete(fileHashes, target)
+	}
+	for name := range fileHashes {
+		return fmt.Errorf("SHA256SUMS.txt missing entry for %q", name)
 	}
 
 	return nil
@@ -342,17 +409,38 @@ func main() {
 	outPath := flag.String("out", "", "Output .tar.gz archive path")
 	rootName := flag.String("root", "", "Top-level directory name inside the archive (defaults to basename of -src)")
 	verifyPath := flag.String("verify", "", "Verify an existing .tar.gz archive (POSIX modes, LF endings, SHA256SUMS.txt)")
+	arch := flag.String("arch", "", "With -verify, check a complete Linux server candidate (amd64 or arm64) against the repository license")
+	license := flag.String("server-license", "", "Write the combined server license to a new file")
 	execCSV := flag.String("exec", defaultExecNames, "Comma-separated basenames that must have mode 0755")
 	flag.Parse()
 
 	execSet := parseExecSet(*execCSV)
+	if *license != "" {
+		if flag.NFlag() != 1 {
+			fmt.Fprintln(os.Stderr, "-server-license cannot be combined with packaging or verification")
+			os.Exit(2)
+		}
+		if err := writeServerLicense(*license); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *arch != "" && *verifyPath == "" {
+		fmt.Fprintln(os.Stderr, "-arch requires -verify")
+		os.Exit(2)
+	}
 
 	if *verifyPath != "" {
-		if err := verifyArchive(*verifyPath, execSet); err != nil {
+		if err := verifyTarget(*verifyPath, execSet, *arch); err != nil {
 			fmt.Fprintf(os.Stderr, "tarpack verify failed: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Verified %s\n", *verifyPath)
+		if *arch != "" {
+			fmt.Printf("Verified Linux/%s server inventory, ELF and Go metadata, license and checksums: %s\n", *arch, *verifyPath)
+		} else {
+			fmt.Printf("Verified %s\n", *verifyPath)
+		}
 		return
 	}
 
@@ -360,6 +448,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Usage:")
 		fmt.Fprintln(os.Stderr, "  tarpack -src <dir> -out <archive.tar.gz> [-root <prefix>] [-exec cloudyd,cloudyd-ctl,manage-server.sh]")
 		fmt.Fprintln(os.Stderr, "  tarpack -verify <archive.tar.gz> [-exec cloudyd,cloudyd-ctl,manage-server.sh]")
+		fmt.Fprintln(os.Stderr, "  tarpack -verify <archive.tar.gz> -arch amd64|arm64 (from the repository root)")
+		fmt.Fprintln(os.Stderr, "  tarpack -server-license <new-file>")
 		os.Exit(2)
 	}
 

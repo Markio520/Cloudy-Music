@@ -125,6 +125,20 @@ func TestLinuxManageScript(t *testing.T) {
 	if out, err := run("backup"); err == nil || strings.Contains(out, "offline") {
 		t.Fatal("offline backup next to a live process", out)
 	}
+	for _, arg := range []string{"status", "upgrade-check"} {
+		if out, err := run(arg); err == nil || !strings.Contains(out, "control.json") ||
+			strings.Contains(out, "stopped") || strings.Contains(out, "Safe to verify") {
+			t.Fatalf("%s reported an unresponsive live process as stopped: %s", arg, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(data, "control.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{"status", "upgrade-check", "backup"} {
+		if out, err := run(arg); err == nil || !strings.Contains(out, "control.json") {
+			t.Fatalf("%s treated an unknown PID as stopped: %s", arg, out)
+		}
+	}
 	gone := exec.Command("true")
 	if err := gone.Run(); err != nil {
 		t.Fatal(err)
@@ -132,6 +146,11 @@ func TestLinuxManageScript(t *testing.T) {
 	control(gone.Process.Pid)
 	if out, err := run("backup"); err != nil || !strings.Contains(out, "offline") {
 		t.Fatal("crash leftover blocks the backup", out, err)
+	}
+	for _, arg := range []string{"status", "upgrade-check"} {
+		if out, err := run(arg); err != nil || !strings.Contains(out, "stopped") {
+			t.Fatalf("%s after a crash: %s (%v)", arg, out, err)
+		}
 	}
 	if os.Getuid() == 0 {
 		t.Skip("root can read everything")

@@ -391,8 +391,8 @@ func main() {
 			r.Unobserved = append(r.Unobserved, id)
 		}
 	}
-	r.WSWithinBudget = r.WSBytes <= 100_000_000
-	r.PrivateWithinBudget = r.PrivateBytes <= 100_000_000
+	r.WSWithinBudget = r.WSBytes <= memoryLimit
+	r.PrivateWithinBudget = r.PrivateBytes <= memoryLimit
 	data, e := json.Marshal(r)
 	must(e)
 	must(os.MkdirAll(filepath.Dir(*out), 0700))

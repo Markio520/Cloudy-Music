@@ -24,6 +24,8 @@ func writePackageFixture(t *testing.T, dir string, manageContent []byte) {
 		"manage-server.sh":          manageContent,
 		"cloudy-server.service":     []byte("[Unit]\nDescription=Test\n"),
 		"cloudy-server.env.example": []byte("CLOUDYD_DIR=/var/lib/cloudy-server\n"),
+		"Caddyfile.example":         []byte("# Test Caddy template\n"),
+		"nginx.conf.example":        []byte("# Test Nginx template\n"),
 		"README-LINUX.txt":          []byte("Cloudy Server\n"),
 		"LICENSE":                   []byte("GNU AGPL v3\n"),
 	}
@@ -219,5 +221,145 @@ func TestVerifyRejectsChecksumMismatch(t *testing.T) {
 	err := verifyArchive(outArchive, parseExecSet(defaultExecNames))
 	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("expected checksum mismatch error, got: %v", err)
+	}
+}
+
+func TestVerifyArchiveStructureAndCoverage(t *testing.T) {
+	files := []rawTarEntry{
+		{"pkg/", tar.TypeDir, 0o755, nil},
+		{"pkg/cloudyd", tar.TypeReg, 0o755, []byte("daemon")},
+		{"pkg/cloudyd-ctl", tar.TypeReg, 0o755, []byte("controller")},
+		{"pkg/manage-server.sh", tar.TypeReg, 0o755, []byte("#!/bin/sh\n")},
+		{"pkg/docs/", tar.TypeDir, 0o755, nil},
+		{"pkg/docs/read  me.txt", tar.TypeReg, 0o644, []byte("help\n")},
+	}
+	var sums string
+	for _, f := range files {
+		if f.typeflag == tar.TypeReg {
+			sums += sha256Hex(f.body) + "  " + strings.TrimPrefix(f.name, "pkg/") + "\n"
+		}
+	}
+	manifest := func(body string) rawTarEntry {
+		return rawTarEntry{"pkg/SHA256SUMS.txt", tar.TypeReg, 0o644, []byte(body)}
+	}
+	exec := parseExecSet(defaultExecNames)
+	verify := func(t *testing.T, entries []rawTarEntry) error {
+		t.Helper()
+		archive := filepath.Join(t.TempDir(), "test archive.tar.gz")
+		writeRawTarGz(t, archive, entries)
+		return verifyArchive(archive, exec)
+	}
+	valid := append(files, manifest(sums))
+	if err := verify(t, valid); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("misplaced executable", func(t *testing.T) {
+		entries := append([]rawTarEntry(nil), valid...)
+		entries[1], entries[4] = entries[4], entries[1]
+		entries[4].name = "pkg/docs/cloudyd"
+		entries[len(entries)-1] = manifest(strings.Replace(sums, "  cloudyd\n", "  docs/cloudyd\n", 1))
+		if err := verify(t, entries); err == nil {
+			t.Fatal("nested file replaced required top-level executable")
+		}
+	})
+	for name, entry := range map[string]rawTarEntry{
+		"duplicate file":     files[1],
+		"duplicate dir":      files[4],
+		"duplicate manifest": manifest(sums),
+		"shadow dir":         {"pkg/cloudyd/", tar.TypeDir, 0o755, nil},
+		"extra root":         {"other/", tar.TypeDir, 0o755, nil},
+		"unlisted file":      {"pkg/extra", tar.TypeReg, 0o644, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := verify(t, append(valid, entry)); err == nil {
+				t.Fatal("accepted unexpected entry")
+			}
+		})
+	}
+	for _, name := range []string{"pkg/./cloudyd", "pkg//cloudyd", "pkg/docs/../cloudyd", "pkg\\cloudyd", "pkg/../pkg/cloudyd"} {
+		t.Run("alias "+name, func(t *testing.T) {
+			entries := append([]rawTarEntry(nil), valid...)
+			entries[1].name = name
+			if err := verify(t, entries); err == nil {
+				t.Fatal("accepted alias")
+			}
+		})
+	}
+	for name, body := range map[string]string{
+		"partial":        strings.Split(sums, "\n")[0] + "\n",
+		"duplicate":      sums + sums,
+		"alias":          strings.Replace(sums, "docs/read", "docs/./read", 1),
+		"parent":         strings.Replace(sums, "docs/read", "../pkg/docs/read", 1),
+		"absolute":       strings.Replace(sums, "docs/read", "/docs/read", 1),
+		"trailing space": strings.Replace(sums, "read  me.txt", "read  me.txt ", 1),
+	} {
+		t.Run("manifest "+name, func(t *testing.T) {
+			if err := verify(t, append(files, manifest(body))); err == nil {
+				t.Fatal("accepted invalid manifest")
+			}
+		})
+	}
+}
+
+func TestVerifyGzipEnd(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "fixture.tar.gz")
+	body := []byte("data")
+	writeRawTarGz(t, file, []rawTarEntry{
+		{"pkg/", tar.TypeDir, 0o755, nil},
+		{"pkg/file", tar.TypeReg, 0o644, body},
+		{"pkg/SHA256SUMS.txt", tar.TypeReg, 0o644, []byte(sha256Hex(body) + "  file\n")},
+	})
+	if err := verifyArchive(file, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := append([]byte(nil), data...)
+	bad[len(bad)-8] ^= 1
+	for name, raw := range map[string][]byte{"truncated": data[:len(data)-1], "crc": bad, "trailing": append(data, 1), "second stream": append(data, data...)} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(file, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := verifyArchive(file, nil); err == nil {
+				t.Fatal("accepted invalid gzip end")
+			}
+		})
+	}
+}
+
+func TestPackLinuxTargetWithSpaces(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		t.Run(arch, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "input with spaces")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writePackageFixture(t, dir, []byte("#!/bin/sh\n"))
+			root := "cloudy-server-linux-" + arch
+			out := filepath.Join(t.TempDir(), "output with spaces", root+".tar.gz")
+			exec := parseExecSet(defaultExecNames)
+			if err := packDir(dir, out, root, exec); err != nil {
+				t.Fatal(err)
+			}
+			if err := verifyArchive(out, exec); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPackRejectsInvalidRootBeforeWriting(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(t.TempDir(), "unwritten.tar.gz")
+	for _, root := range []string{"../outside", "one/two", "/absolute", "a/../b", "D:\\pkg"} {
+		if err := packDir(dir, out, root, nil); err == nil {
+			t.Errorf("accepted invalid root %q", root)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Fatalf("unexpected output for %q: %v", root, err)
+		}
 	}
 }

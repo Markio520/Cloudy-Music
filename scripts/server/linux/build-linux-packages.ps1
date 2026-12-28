@@ -2,13 +2,40 @@
 # Compatible with Windows PowerShell 5.1 and PowerShell 7+.
 param(
     [string]$Output = 'build/linux-server',
+    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')]
+    [string]$Batch,
     [string[]]$Arches = @('amd64', 'arm64')
 )
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+if ($Batch -and -not $PSBoundParameters.ContainsKey('Output')) {
+    $Output = "build/server/linux/$Batch"
+}
+if (-not $Batch) { $Batch = "linux-server-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 $destDir = if ([System.IO.Path]::IsPathRooted($Output)) { $Output } else { Join-Path $repoRoot $Output }
-$stageRoot = Join-Path $repoRoot ("build\temp\linux-pkg-" + [guid]::NewGuid().ToString('N'))
+$scratch = [IO.Path]::GetFullPath((Join-Path $repoRoot "build/temp/$Batch"))
+$stageName = "linux-pkg-" + [guid]::NewGuid().ToString('N')
+$stageRoot = Join-Path $scratch $stageName
+function Assert-LinuxPackageStage {
+    $full = [IO.Path]::GetFullPath($stageRoot)
+    if ($full -cne $stageRoot -or [IO.Path]::GetDirectoryName($full) -cne $scratch -or
+        [IO.Path]::GetFileName($full) -cne $stageName -or $stageName -cnotmatch '^linux-pkg-[0-9a-f]{32}$') {
+        throw 'Unexpected Linux package staging directory.'
+    }
+    foreach ($dir in (Join-Path $repoRoot 'build'), (Join-Path $repoRoot 'build/temp'), $scratch, $full) {
+        if ((Test-Path -LiteralPath $dir) -and
+            ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Linked Linux package staging directory: $dir"
+        }
+    }
+}
+foreach ($architecture in $Arches) {
+    if ($architecture -notin 'amd64','arm64') { throw "Unsupported architecture: $architecture" }
+    if (Test-Path -LiteralPath (Join-Path $destDir "cloudy-server-linux-$architecture.tar.gz")) {
+        throw 'Choose a new output directory to preserve the existing package.'
+    }
+}
 
 function Write-UnixTextFile([string]$Path, [string]$Text) {
     $lf = $Text -replace "`r`n", "`n"
@@ -21,8 +48,9 @@ function Copy-UnixTextFile([string]$Src, [string]$Dst) {
     Write-UnixTextFile -Path $Dst -Text $raw
 }
 
-New-Item -ItemType Directory -Force -Path $destDir | Out-Null
-New-Item -ItemType Directory -Force -Path $stageRoot | Out-Null
+Assert-LinuxPackageStage
+New-Item -ItemType Directory -Force -Path $destDir,$scratch | Out-Null
+New-Item -ItemType Directory -Path $stageRoot | Out-Null
 
 $prevCgo = $env:CGO_ENABLED
 $prevOs = $env:GOOS
@@ -40,7 +68,7 @@ Included files:
   - manage-server.sh           Preflight, status, backup, verify, restore-preview & upgrade-check helper
   - Caddyfile.example          HTTPS reverse proxy template for Caddy
   - nginx.conf.example         HTTPS reverse proxy template for Nginx
-  - LICENSE                    GNU AGPL v3 license
+  - LICENSE                    GNU AGPL v3 license and third-party notices
   - SHA256SUMS.txt             SHA-256 manifest of all package files
 
 Quick start (systemd):
@@ -75,6 +103,9 @@ Quick start (systemd):
 
 Push-Location $repoRoot
 try {
+    $license = Join-Path $stageRoot 'LICENSE'
+    & go run ./scripts/server/linux/tarpack -server-license $license
+    if ($LASTEXITCODE -ne 0) { throw 'Server license generation failed' }
     foreach ($arch in $Arches) {
         $env:CGO_ENABLED = '0'
         $env:GOOS = 'linux'
@@ -97,7 +128,7 @@ try {
         foreach ($proxy in @('Caddyfile.example', 'nginx.conf.example')) {
             Copy-UnixTextFile (Join-Path $PSScriptRoot "..\reverse-proxy\$proxy") (Join-Path $pkgDir $proxy)
         }
-        Copy-UnixTextFile (Join-Path $repoRoot 'LICENSE') (Join-Path $pkgDir 'LICENSE')
+        Copy-Item -LiteralPath $license -Destination (Join-Path $pkgDir 'LICENSE')
         Write-UnixTextFile -Path (Join-Path $pkgDir 'README-LINUX.txt') -Text $readmeContent
 
         $sumLines = New-Object System.Collections.Generic.List[string]
@@ -112,15 +143,16 @@ try {
         $env:GOOS = $prevOs
         $env:GOARCH = $prevArch
 
-        $archivePath = Join-Path $destDir "$pkgName.tar.gz"
-        if (Test-Path -LiteralPath $archivePath) { Remove-Item -LiteralPath $archivePath -Force }
+        $archivePath = Join-Path $stageRoot "$pkgName.tar.gz"
         & go run ./scripts/server/linux/tarpack -src $pkgDir -out $archivePath -root $pkgName
         if ($LASTEXITCODE -ne 0) { throw "tarpack packaging failed for linux/$arch" }
 
-        & go run ./scripts/server/linux/tarpack -verify $archivePath
+        & go run ./scripts/server/linux/tarpack -verify $archivePath -arch $arch
         if ($LASTEXITCODE -ne 0) { throw "tarpack verification failed for linux/$arch" }
 
-        Write-Host "Created and verified $archivePath"
+        $candidate = Join-Path $destDir "$pkgName.tar.gz"
+        [IO.File]::Move($archivePath, $candidate)
+        Write-Host "Created and verified $candidate"
     }
 } finally {
     Pop-Location
@@ -128,6 +160,10 @@ try {
     $env:GOOS = $prevOs
     $env:GOARCH = $prevArch
     if (Test-Path -LiteralPath $stageRoot) {
+        Assert-LinuxPackageStage
+        if ((Resolve-Path -LiteralPath $stageRoot).ProviderPath -ne $stageRoot) {
+            throw 'Refusing to clean an unexpected Linux package directory.'
+        }
         Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
