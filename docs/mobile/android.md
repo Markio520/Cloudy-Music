@@ -5,7 +5,7 @@
 ## 1. 架构与共享核心边界
 
 - **Go 共享核心（`mobile/core/` & `:cloudycore` AAR）**：
-  - 直接复用主仓 `internal/privatecloud`、`internal/lyrics`、`internal/sourcepack`、`internal/customsource`、`internal/playlistimport`、`internal/model`，通过 `c-shared` + JNI 桥接（`mobile/core/jni/main.go`）编译 `arm64-v8a` 和 `x86_64` 两份 `libcloudycore.so`。AAR 沿用文件名 `cloudycore-arm64-v8a.aar`，实际包含两种架构。
+  - 直接复用主仓 `internal/privatecloud`、`internal/lyrics`、`internal/sourcepack`、`internal/customsource`、`internal/playlistimport`、`internal/model`，通过 `c-shared` + JNI 桥接（`mobile/core/jni/main.go`）编译 `arm64-v8a` 和 `x86_64` 两份 `libcloudycore.so`。批次调试构建将双架构 AAR 命名为 `cloudycore.aar`，未指定批次的兼容入口仍使用旧名 `cloudycore-arm64-v8a.aar`。
   - **明确排除 Windows 专属子进程 LX 脚本引擎**：`mobile/core` 与界面层均显式拦截 `type == "lx"` 或含脚本字段的音源，仅支持经 Ed25519 签名校验的声明式音源（HTTP / Mapped）。
 - **离线独立与私人云可选**：
   - 本地音频扫描（Scoped Storage `MediaStore.Audio.Media` + SAF 文件选择器）、本地 SQLite 曲库/收藏/歌单/最近播放、歌单导入（M3U8/CSV/JSON/TXT）与 Media3 后台/锁屏/通知栏播放均**完全离线可用**。
@@ -50,11 +50,19 @@
 - **播放页 → 更多 → 专业播放与书签**。查看已核验的编码与音质、调整响度和过渡、设置 A-B 循环和书签。歌曲菜单可绑定歌词、编辑标签或分享。标签优先保存在应用内，写回限经授权的兼容可写 MP3，内容 URI 不直接写回。
 - **外观与设置**可搜索悬浮歌词、下载、同步、音效等设置。悬浮歌词默认关闭，单击可切歌、暂停、锁定或关闭，锁定后从通知解锁。导入歌单、音源包和歌词的单次读取上限分别为 16、1、2 MiB。分享 CSV 时去除媒体地址和来源键。音效在设置和播放页打开的是同一个面板，均衡器、低音增强、声道平衡和响度按扬声器、有线耳机、蓝牙分别保存。
 
-## 2. 当前验证状态
+## 2. 本批验证范围
+
+批次 `ready-20261227-053839` 保持 1.0.0（versionCode 1）和原包名。[本轮交接](../testing/readiness-20261226.md)记录离屏对照、万级样本、后台状态机、自动化和归档检查。所有机型的帧时间、功耗、音频与通知均按[下一轮实测清单](../testing/readiness-live-20261226.md)另验。
+
+- 曲库按分类记住位置，专辑使用媒体标识区分同名项。歌手页按需创建行，下载选择按已完成次序映射，离开页面后原点击失效。封面按尺寸与媒体版本区分，损坏或权限失败保留重试机会。
+- 播放器在首次同意后才初始化。语音搜索只用本机曲库，延迟请求不能撤销后来的暂停或选曲。接续提示需确认，曲目失配时保留本机队列，主动选择从头时允许 0 ms。
+- 三种桌面小组件共用主题播放图标。修改布局后用 `WidgetPreviewTest` 输出更新 `res/drawable-nodpi` 的预览，再核对新包。API 31 及以上另外提供布局预览。
+
+### 上一轮模拟器与调试包记录（保留历史归属）
 
 2026-12-26 本地候选版为 1.0.0（versionCode 1）。[专项验收记录](../testing/android-quality-20261226.md)列出缺陷编号、复现方法、截图、帧耗时与后台资源。仅在本机生成 [Debug APK](../../build/evidence/quality-20261226/android/final-candidate/CloudyMusic-android-debug.apk) 与 [双架构 AAR](../../build/evidence/quality-20261226/android/final-candidate/cloudycore-arm64-v8a.aar)，沿用调试签名，未发布。归档位于 build 目录，未随 Git 分发。
 
-| 项目 | 本轮证据 | 边界 |
+| 项目 | 上轮证据 | 边界 |
 |---|---|---|
 | Go 共享核心 | mobile/core、mobile/client 的测试和 vet 通过，elfalign 工具测试通过 | 桌面专用凭据实现未编入 Android |
 | APK 与 AAR | arm64-v8a、x86_64 原生库逐一比对一致，包内 10 个 64 位原生库通过 16 KB 对齐检查，APK v2 调试签名通过 | ARM64 仅编译、检查，未在真机启动 |
@@ -62,14 +70,14 @@
 | Android 15 x86_64 | 独立模拟器使用 128 首合成 WAV，验证系统媒体键、队列搜索、深色大字体、无封面专辑、通知栏及 30 分钟后台播放 | 31 次采样均在播放，不能认定长时无泄漏；滑动测量仍有严重卡顿，不能据此认定整体流畅度提升 |
 | 待真机 | 未连接 ARM64 手机 | 耳机与蓝牙、来电与音频焦点、锁屏控制、蜂窝切换、真机息屏定时、均衡器与无缝切歌听感、厂商小组件和悬浮岛仍需复验 |
 
-2026-12-23 的七格式播放、离线、跨端同步、旋转及旧包回归保留在[第三轮清单](../testing/android-round3-checklist.md)。这些结果只对应当时构建。本轮各阶段证据对应的 APK 摘要见专项记录。
+2026-12-23 的七格式播放、离线、跨端同步、旋转及旧包回归保留在[第三轮清单](../testing/android-round3-checklist.md)。这些结果只对应当时构建。上轮各阶段证据对应的 APK 摘要见专项记录。
 
 ## 3. 一键复现构建（零 C 盘占用）
 
 在仓库根目录 PowerShell 执行：
 
 ```powershell
-.\scripts\mobile\build-android.ps1
+.\scripts\mobile\build-android.ps1 -Batch "debug-$(Get-Date -Format yyyyMMdd-HHmmss)" -Offline -MaxWorkers 2
 ```
 
 脚本会自动强制将 `JAVA_HOME`、`ANDROID_HOME`、`ANDROID_NDK_ROOT`、`GRADLE_USER_HOME`、`ANDROID_USER_HOME`、`TEMP`/`TMP` 与 `GOCACHE`、`GOMODCACHE` 指向 `D:\AndroidEnv\`，并依次完成：
@@ -77,9 +85,10 @@
 1. `mobile/core` 与 `mobile/client` 的 `go test` 与 `go vet`
 2. 交叉编译 `arm64-v8a` 和 `x86_64` 两份 `libcloudycore.so` 至 `build/mobile/android/jniLibs/`
 3. Gradle 执行 `:cloudycore:testDebugUnitTest`、`:app:testDebugUnitTest`、`:cloudycore:assembleRelease`、`:app:assembleDebug`
-4. 归档交付物并生成 `SHA256SUMS.txt` 至 `build/mobile/android/deliverables/`。已有校验清单时自动使用时间戳子目录，具体路径见构建输出。
+4. 带 `-Batch` 时写入 `build/mobile/android/deliverables/<批次>/`，拒绝覆盖旧目录。上面的离线命令需要预先备齐公开依赖。调试构建使用不含发布配置的公开源码副本。`:cloudycore:assembleRelease` 是 AAR 任务，客户端只生成调试 APK。
    - `CloudyMusic-android-debug.apk`
-   - `cloudycore-arm64-v8a.aar`
+   - `cloudycore.aar`
+   - `jniLibs/{arm64-v8a,x86_64}/libcloudycore.so`
    - `SHA256SUMS.txt`
 
 正式包加 `-Release`：开启代码压缩和资源裁剪，只含 arm64，归档时核对架构、签名和大小上限，并一起留下还原崩溃日志用的 `mapping.txt`。签名密钥和更新公钥不入库，写进 `mobile/android/release.properties`（已忽略）或设成同名环境变量，缺任何一项都会在开始时停下并说明缺什么：

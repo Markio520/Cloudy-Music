@@ -2,7 +2,9 @@
 
 欢迎来到 Cloudy Music 文档中心。本页是项目全部文档的统一入口，按「项目定位 → 开发规划 → 架构与规范 → 专项手册 → 测试与交付 → 历史交接」组织。
 
-**2026-12-26 本地候选**（报告中的 build 目录和验收附件仅在构建机器上可用）　[全平台交接与体验入口](testing/quality-20261226.md) · [Windows](testing/windows-visual-20261226.md) · [Android](testing/android-quality-20261226.md) · [Cloudy Server](testing/server-quality-20261226.md) · [桌面跨平台](architecture/platform-matrix.md)
+**2026-12-26 新一轮未发布候选**　[全平台离线验收与构件索引](testing/readiness-20261226.md) · [下一轮实测清单](testing/readiness-live-20261226.md)。本机入口为 `build/release/ready-20261227-053839/index.html`。本批所有目标均未实测。
+
+**2026-12-26 上一轮 R3 与兼容补验**（报告中的 build 目录和验收附件仅在构建机器上可用）　[全平台交接与体验入口](testing/quality-20261226.md) · [Windows](testing/windows-visual-20261226.md) · [Android](testing/android-quality-20261226.md) · [Cloudy Server](testing/server-quality-20261226.md) · [桌面跨平台](architecture/platform-matrix.md)
 
 ## 1. 快速了解项目
 

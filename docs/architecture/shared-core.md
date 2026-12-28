@@ -2,6 +2,12 @@
 
 2026-12-23 更新 · 第一阶段共享模块与第四阶段 Android 接入。Windows 桌面端沿用 MyGo，Android 采用 Kotlin、Compose、Media3 与 Go 核心 AAR。
 
+## 2026-12-26 接口复核
+
+共享核心继续负责可移植曲目身份、同步窗口与文件元数据。`internal/local` 提供可取消的目录遍历与逐段读取，原入口仍保留。`internal/syncclient` 按播放顺序构造含当前曲目的队列窗口。`internal/privatecloud` 负责校验可传输字段和审批领取。凭据后端按目标系统选择，移动端保留 Keystore 边界。MyGo 的窗口、托盘、监听生命周期与 Media3 的系统控制仍分别放在各平台。
+
+Android JNI 编译依赖从 `mobile/core/jni` 按目标架构、Android NDK 和 c-shared 模式枚举。清单中出现同目录的桌面源文件不能证明这些文件已链接。两种架构分别核对 ELF、JNI 导出、对齐与 AAR、APK 内的实际字节。详见[本轮交接](../testing/readiness-20261226.md)。
+
 ## 1. 架构分层与依赖方向
 
 Cloudy Music 坚持 **Go 共享业务核心 + 平台原生/MyGo 界面壳** 架构：

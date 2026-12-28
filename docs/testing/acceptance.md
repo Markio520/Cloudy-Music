@@ -1,5 +1,22 @@
 # Windows 隔离验收
 
+## 本批未提交快照的离线复核
+
+`ready-20261227-053839` 的候选位于 `build/release/ready-20261227-053839/windows-x64/`。主仓基线为 `ea3d92d`，包含本地未提交修改。`Evidence/source-inputs.sha256` 保存快照输入，`revision.txt` 和 `build-info.json` 标记 `working-tree-snapshot`。核对 26 个载荷、内外两份 Server 清单、两份 ZIP 和安装器解包内容。只检查安装器字节。复核流程保留正式升级门槛。见[综合交接](readiness-20261226.md)。
+
+~~~powershell
+$batch = "local-$(Get-Date -Format yyyyMMdd-HHmmss)"
+$dest = "build/release/$batch/windows"
+$sevenZip = (Get-Command 7z.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+pwsh -NoProfile -File scripts/windows-candidate.ps1 -Batch $batch -AllowWorkingTreeSnapshot -Output $dest -SevenZip $sevenZip
+if ($LASTEXITCODE) { throw '保留当前批次并检查构建日志' }
+go run ./scripts/buildproof -verify-candidate $dest -sevenzip $sevenZip
+if ($LASTEXITCODE) { throw '保留现场并检查归档' }
+pwsh -NoProfile -File scripts/acceptance/candidate.ps1 -Batch $batch -Candidate $dest -SevenZip $sevenZip -InventoryOnly
+~~~
+
+验包进程必须保留 `-InventoryOnly`，去掉后会运行实包。测试器使用的网络、音频和凭据替身仅用于隔离测试，所有构建和普通静态检查均使用原始模块。以下保留原有干净提交与实包验收流程。
+
 ## 构建与来源核对
 
 从干净的 Git 检出执行。使用临时输出目录，保留已有候选及证据。构建脚本在子进程中隔离 Go 工作区、编译覆盖和签名环境。

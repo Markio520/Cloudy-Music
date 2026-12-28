@@ -8,9 +8,13 @@
 
 ## 1. 平台与交付等级
 
+**本批 `ready-20261227-053839`** 的源码、自动化、产出和实测逐目标分列在[本轮交接](../testing/readiness-20261226.md)。Windows x64、Android 双 ABI、两种 Linux 桌面与两种 macOS 桌面、Windows 及 Linux 独立服务端均未进行本轮成品运行或安装。系统能力按[下一轮实测清单](../testing/readiness-live-20261226.md)分机验证。平台入口仍为 Go + MyGo 桌面、原生 Android、独立 Cloudy Server，版本和协议标识保持不变。
+
+### 历史平台记录 · R3 及其同期 Android
+
 | 目标 | 构建和交付 | 自动化与运行证据 | 未覆盖 |
 |---|---|---|---|
-| Windows x64 | Go + MyGo 桌面主力平台，已有安装、便携及独立 Server 候选 | 在 Windows 上实跑播放器、隔离曲库和回环测试。本轮文件打开、菜单导航、唤醒和拖放等 18 项定向竞态测试通过 | 实体双机、全套安装升级回滚和 24 小时长稳按各自批次记录 |
+| Windows x64 | Go + MyGo 桌面主力平台，已有安装、便携及独立 Server 候选 | 当时在 Windows 上实跑播放器、隔离曲库和回环测试。同期文件打开、菜单导航、唤醒和拖放等 18 项定向竞态测试通过 | 实体双机、全套安装升级回滚和 24 小时长稳按各自批次记录 |
 | Linux x64 · `linux/amd64` | R3，ELF64 x86-64，`.tar.gz`、`install.sh`、`.deb` | Windows 交叉编译、静态检查、归档检查通过 | 未在 Linux 安装、启动、出声或验证桌面集成 |
 | Linux ARM64 · `linux/arm64` | R3，ELF64 AArch64，同类包 | 同上，单独核对 ARM64 可执行文件和 Debian 架构 | 未在 ARM64 机器运行，不能套用 x64 结果 |
 | macOS Apple Silicon · `darwin/arm64` | R3，Mach-O arm64，`.app` 和 ZIP，最低 macOS 13.0。只有 Go 链接器 ad hoc 签名元数据，无开发者身份 | Windows 交叉编译、静态检查、归档检查通过 | 未在 macOS 安装、启动、出声，未验证 Gatekeeper 或系统控制 |

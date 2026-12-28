@@ -8,6 +8,15 @@
 
 ## 1. 部署包构成与获取
 
+本地未发布候选位于 `build/server/linux/ready-20261227-053839/`。从仓库根使用 `scripts/server/linux/build-linux-packages.ps1 -Batch <新批次>`，生成两个独立归档。脚本先比对目标架构、程序身份、固定文件集合和组合许可，通过后才移入交付目录。后续可在同版源码根目录复验。
+
+~~~powershell
+go run ./scripts/server/linux/tarpack -verify build/server/linux/ready-20261227-053839/cloudy-server-linux-amd64.tar.gz -arch amd64
+go run ./scripts/server/linux/tarpack -verify build/server/linux/ready-20261227-053839/cloudy-server-linux-arm64.tar.gz -arch arm64
+~~~
+
+严格检查读取两份 ELF 与 Go 构建信息、归档根目录、权限、九个载荷和一份清单，组合 LICENSE 保留 AGPL 与署名。省略 `-arch` 只执行通用归档检查。以下实际安装与服务命令属于后续独立验收，本轮未执行。
+
 在开发机上可通过 `scripts/server/linux/build-linux-packages.ps1` 构建 Linux `amd64` / `arm64` 压缩包（默认输出至 `build/linux-server/cloudy-server-linux-<arch>.tar.gz`）。压缩包由纯 Go 打包工具（`scripts/server/linux/tarpack`）生成，已固化规范 POSIX 权限（`cloudyd`、`cloudyd-ctl`、`manage-server.sh` 为 `0755`，其余文本与配置为 `0644`）和纯 LF 换行，在 Linux 主机解压后无需额外 `chmod +x` 或 `dos2unix` 即可直接执行。每个压缩包包含：
 
 - `cloudyd`：无头私人云同步守护进程（纯 Go 静态编译，无 CGO 依赖）
@@ -144,6 +153,8 @@ sudo -u cloudy /usr/local/bin/cloudy-server-manage upgrade-check
 ---
 
 ## 4. 升级与回退
+
+如控制文件仍在、控制工具失去响应且 PID 存活或无法明确辨认，`status`、`backup` 和 `upgrade-check` 会报错退出。请先核对服务状态、进程归属及目录权限。不要据此判定已停服、删除控制文件或替换二进制。已确认进程消失的崩溃遗留文件不阻挡离线检查。
 
 ### 4.1 安全升级
 
