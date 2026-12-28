@@ -18,6 +18,11 @@ const (
 // sideWidth is the sidebar's width in a window w wide: what the listener
 // dragged it to, or its own, narrowed to leave the page its room.
 func (a *app) sideWidth(w float32) float32 {
+	// Keep space for track names on a small screen at maximum zoom.
+	// This is a layout clamp only. Restore the saved width on resize.
+	if w < sidebarMin+264 {
+		return max(176, w-264)
+	}
 	sw := float32(a.settings.SidebarWidth)
 	if sw <= 0 {
 		sw = sidebarWidth

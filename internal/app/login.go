@@ -42,3 +42,7 @@ func (a *app) setOpenAtLogin(on bool) {
 func (a *app) startsHidden() bool {
 	return a.settings.StartHidden && mygo.App.WasOpenedAtLogin() || hasArg(os.Args, "--hidden")
 }
+
+func restoreLoginWindow(platform string, hidden, hasTray, isolated, explicit bool) bool {
+	return (platform == "linux" || platform == "windows") && hidden && !hasTray && !isolated && !explicit
+}

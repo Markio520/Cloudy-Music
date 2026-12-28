@@ -826,6 +826,11 @@ func (a *app) listBatchButton(c *ui.Context, compact bool) {
 		default:
 			a.startSongsBatch()
 		}
+		// The header and the two floating bars can take the full height.
+		// Present the first selectable row as batch mode opens.
+		if _, h := c.Size(); a.rowsBatchActive() && h < 420 {
+			a.trackList.ScrollTo(1, ui.Start)
+		}
 	}
 }
 
@@ -836,8 +841,13 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		return
 	}
 	p, v := a.pal, &a.plView
-	narrow := a.pageWidth(c) < 760
-	ui.Row(c.Key("tools")).MinHeight(32).Gap(8).AlignItems(ui.Center).Wrap().Margin(0, 12, 10, 12).Children(func() {
+	width := a.pageWidth(c)
+	narrow := width < 760
+	tools := ui.Row(c.Key("tools")).MinHeight(32).Gap(8).AlignItems(ui.Center).Wrap().Margin(0, 12, 10, 12)
+	if width < 320 {
+		tools.Gap(4).Margin(0, 6, 8, 6)
+	}
+	tools.Children(func() {
 		// An album open counts its own songs (ui_album_open.go).
 		_, open := a.albumOpen()
 		counted := tracks
@@ -866,6 +876,9 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		filterW := float32(210)
 		if narrow {
 			filterW = 160
+		}
+		if width < 320 {
+			filterW = width - 54 - 12 - 4 - 32
 		}
 		// Keyed: the button before it goes as the results come to none, and
 		// the field, told apart by its place, would lose the focus.
@@ -898,6 +911,11 @@ func (a *app) listTools(c *ui.Context, tracks, shown []model.Track) {
 		}
 		sort.Background(a.animColor(sort, "bg", bg))
 		sort.Children(func() {
+			if width < 320 {
+				sort.Width(32).PaddingX(0).Justify(ui.Center).Tooltip("排序：" + v.sortLabel())
+				ui.Icon(c, iconOrder).Size(14, 14).TextColor(p.muted)
+				return
+			}
 			ui.Text(c, v.sortLabel()).FontSize(12.5).SingleLine()
 			ui.Icon(c, iconDown).Size(12, 12).TextColor(p.muted)
 		})
@@ -947,11 +965,25 @@ func (a *app) playlistTop(c *ui.Context) {
 	}
 	shown := a.listShown(pl.Tracks)
 	maxNameW := min(float32(320), max(120, a.pageWidth(c)-280))
+	// Reserve the window controls, both navigation buttons when present,
+	// and the playlist's own cover and play button before fitting its text.
+	room := a.pageWidth(c) - c.TitleBar().Right - 20 - 80 - 84
+	if len(a.history) > 0 || len(a.forward) > 0 {
+		room -= 42
+		if len(a.forward) > 0 {
+			room -= 34
+		}
+	}
+	maxNameW = min(maxNameW, room)
 	bar.Children(func() {
 		up := actionBase(c.Key("up")).Gap(10).AlignItems(ui.Center).Label("回到歌单开头").Tooltip("回到歌单开头")
 		up.Children(func() {
 			a.cover(c, pl.Cover(), 96, 28, 8)
-			ui.Text(c, pl.Name).FontSize(13.5).FontWeight(700).SingleLine().MaxWidth(maxNameW).Tooltip(pl.Name)
+			if maxNameW >= 28 {
+				ui.Text(c, pl.Name).FontSize(13.5).FontWeight(700).SingleLine().MaxWidth(maxNameW).Tooltip(pl.Name)
+			} else {
+				up.Tooltip(pl.Name + " · 回到歌单开头")
+			}
 		})
 		if up.Clicked() {
 			a.trackList.ScrollTo(0, ui.Start)

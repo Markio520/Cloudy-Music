@@ -128,7 +128,9 @@ func (a *app) settingsPanel(c *ui.Context) {
 	ink := a.inkOn(false)
 	a.settingsView.drawn = a.dialogProgress(c, "settings", 0.3, &a.settingsView.open, func(panel ui.Element, _ float32, _ bool) {
 		// It grows from the corner of who listens, whose row opens it.
-		panel.Width(min(940, w-48)).Height(max(h-72, 320)).MaxHeight(max(h-72, 320)).TextColor(ink.text).Label("设置")
+		// At 200% zoom the minimum window is only 290 DIP tall.
+		height := min(h-24, max(h-72, 320))
+		panel.Width(min(940, w-48)).Height(height).MaxHeight(height).TextColor(ink.text).Label("设置")
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
 			a.scalingBody(c, func() {
@@ -199,12 +201,16 @@ func (a *app) settingsSidebar(c *ui.Context) {
 	ink := a.inkOn(false)
 	searching := strings.TrimSpace(a.settingsView.query) != ""
 	line := ink.line
-	ui.Column(c.Key("settings-nav")).Width(a.settingsNavWidth(c)).Shrink(0).Padding(22, 12, 16, 14).Gap(2).Label("设置分类").Draw(func(p *ui.Painter, r ui.Rect) {
+	top, bottom, gap := float32(22), float32(16), float32(12)
+	if settingsShort(c) {
+		top, bottom, gap = 12, 10, 6
+	}
+	ui.Column(c.Key("settings-nav")).Width(a.settingsNavWidth(c)).Shrink(0).Padding(top, 12, bottom, 14).Gap(2).Label("设置分类").Draw(func(p *ui.Painter, r ui.Rect) {
 		// A hairline between it and what it lists.
 		p.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + 20, W: 1, H: r.H - 40}, line, 0)
 	}).Children(func() {
 		field := ui.Row(c.Key("settings-search")).Height(34).PaddingX(10).Gap(8).Radius(17).AlignItems(ui.Center).
-			Background(ink.hover).Margin(0, 0, 12, 0)
+			Background(ink.hover).Margin(0, 0, gap, 0)
 		field.Children(func() {
 			ui.Icon(c, iconSearch).Size(15, 15).Shrink(0).TextColor(ink.muted)
 			in := a.editor(ui.TextInputBase(c.Key("settings-query"), &a.settingsView.query)).Bind(&a.settingsView.searchBox).Grow(1).MinWidth(0).
@@ -236,6 +242,13 @@ const settingsWideMin = 840
 func (a *app) settingsNarrow(c *ui.Context) bool {
 	w, _ := c.Size()
 	return w < settingsWideMin
+}
+
+// Below the normal 320 DIP panel plus two 12 DIP margins, reclaim
+// vertical spacing without shrinking the controls or the user's text.
+func settingsShort(c *ui.Context) bool {
+	_, h := c.Size()
+	return h < 320+2*12
 }
 
 func (a *app) settingsNavWidth(c *ui.Context) float32 {
@@ -270,6 +283,16 @@ func (a *app) settingsNavItems(c *ui.Context, ink paneInk, searching bool) {
 		button := actionBase(c.Key(category.label)).Gap(10).AlignItems(ui.Center).Justify(ui.Start).
 			Label("设置分类：" + category.label).Selected(selected)
 		button.Height(36).PaddingX(8).Radius(8)
+		// Reveal the chosen category on entry and after a height change.
+		// Repeating this on every frame would prevent scrolling away.
+		if selected {
+			_, h := c.Size()
+			last := ui.Local(button, "selected-height", func() float32 { return 0 })
+			if *last != h {
+				button.ScrollIntoView()
+				*last = h
+			}
+		}
 		if i > 0 && category.gap {
 			button.Margin(12, 0, 0, 0)
 		}
@@ -401,6 +424,9 @@ func (k *settingsKit) group(title string, rows func()) {
 	top := float32(18)
 	if k.plain {
 		top = 24
+		if settingsShort(k.context()) {
+			top = 12
+		}
 	}
 	if title == "" {
 		ui.Box(k.context()).Height(top - 10) // the about card heads its page, untitled
@@ -567,7 +593,11 @@ func (k *settingsKit) plainRow(r settingRow, first bool, control func()) {
 	if narrow {
 		row.Wrap()
 	}
-	row.Padding(4, 12, 4, inset).Gap(16).AlignItems(ui.Center).MinHeight(height).
+	gap := float32(16)
+	if narrow && settingsShort(c) {
+		gap = 8
+	}
+	row.Padding(4, 12, 4, inset).Gap(gap).AlignItems(ui.Center).MinHeight(height).
 		Draw(func(p *ui.Painter, b ui.Rect) {
 			rowLit(p, b, r.opens)
 			if !first {
@@ -955,7 +985,11 @@ func (a *app) settingsBody(c *ui.Context) {
 	}
 	// Clear of the pane's round corners, above and below, where its
 	// scroll bar would stand out past them.
-	viewport := ui.Box(c.Key("settings-viewport")).Grow(1).Shrink(1).MinWidth(0).Margin(22, 0, 22, 0)
+	margin := float32(22)
+	if settingsShort(c) {
+		margin = 10
+	}
+	viewport := ui.Box(c.Key("settings-viewport")).Grow(1).Shrink(1).MinWidth(0).Margin(margin, 0, margin, 0)
 	viewport.Draw(func(p *ui.Painter, r ui.Rect) { a.settingsView.viewTop = r.Y })
 	// Keep settings text on the final target. An edge Effect resamples the
 	// entire viewport, softening even the text well outside its fade band.
@@ -1498,6 +1532,7 @@ func cacheAmount(n int64) string {
 
 func (a *app) settingsSystemPage(k *settingsKit) {
 	s := &a.settings
+	hideLabel, loginDesc, closeDesc := traySettingsText(runtime.GOOS, a.tray != nil)
 	a.shortcutsGroup(k)
 	k.group("启动", func() {
 		login := a.openAtLogin()
@@ -1507,13 +1542,20 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 				a.setOpenAtLogin(on)
 			}
 		})
-		k.sub("隐藏到托盘", "开机自动打开时不弹出窗口，从托盘图标打开", login, func() {
-			k.toggle("start-hidden", "开机启动时隐藏到托盘", &s.StartHidden, false, nil)
-		})
+		if login || k.searching {
+			k.rowOf(settingRow{label: hideLabel, desc: loginDesc, sub: true, detail: a.tray == nil}, func() {
+				k.toggle("start-hidden", "开机启动时"+hideLabel, &s.StartHidden, false, nil)
+			})
+		}
 	})
 	k.group("窗口", func() {
 		if runtime.GOOS == "darwin" {
-			k.row("在程序坞（Dock）中显示", "关掉后只留顶部菜单栏图标：窗口开着也不在程序坞和 Command-Tab 里，也没有 Cloudy 的菜单栏（⌘Q 不可用），从菜单栏图标打开窗口或退出", func() {
+			dockDesc := "关掉后只留顶部菜单栏图标：窗口开着也不在程序坞和 Command-Tab 里，也没有 Cloudy 的菜单栏（⌘Q 不可用），从菜单栏图标打开窗口或退出"
+			missing := a.tray == nil && showsTray(*s)
+			if missing {
+				dockDesc = "菜单栏图标不可用，当前保留程序坞图标。重新打开 Cloudy 后再试"
+			}
+			k.rowOf(settingRow{label: "在程序坞（Dock）中显示", desc: dockDesc, detail: missing}, func() {
 				showInDock := s.AppIcon != "menubar"
 				k.toggle("show-in-dock", "在程序坞（Dock）中显示", &showInDock, false, func() {
 					s.AppIcon = "menubar"
@@ -1525,9 +1567,9 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 				})
 			})
 		}
-		k.row("点击关闭按钮时", "隐藏到托盘时音乐继续播放，从托盘图标打开", func() {
+		k.rowOf(settingRow{label: "点击关闭按钮时", desc: closeDesc, detail: a.tray == nil}, func() {
 			i := int(b2f(s.CloseQuits))
-			if k.pick("close-action", "点击关闭按钮时", &i, "隐藏到托盘", "退出") {
+			if k.pick("close-action", "点击关闭按钮时", &i, hideLabel, "退出") {
 				s.CloseQuits = i == 1
 				a.changed()
 			}
@@ -1554,9 +1596,11 @@ func (a *app) settingsSystemPage(k *settingsKit) {
 			})
 		})
 	}
-	k.group("任务栏与系统媒体", func() {
-		k.row("任务栏播放进度", "在任务栏图标上显示当前歌曲播放到哪里，暂停时显示为黄色", func() {
-			k.toggle("taskbar-progress", "任务栏播放进度", &s.TaskbarProgress, false, a.syncProgress)
+	surface, progressDesc := desktopProgressText(runtime.GOOS)
+	k.group(surface+"与系统媒体", func() {
+		label := surface + "播放进度"
+		k.rowOf(settingRow{label: label, desc: progressDesc, keywords: "任务栏播放进度", detail: runtime.GOOS != "windows"}, func() {
+			k.toggle("taskbar-progress", label, &s.TaskbarProgress, false, a.syncProgress)
 		})
 		choices := []string{"标准", "高清", "原图"}
 		sizes := []int{600, 1080, -1}

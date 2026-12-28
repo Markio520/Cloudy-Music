@@ -38,7 +38,11 @@ func (a *app) listPlayButtons(c *ui.Context, shown []model.Track, words bool) {
 	if len(shown) == 0 {
 		return
 	}
-	if pillButton(c.Key("play"), iconPlay, a.listPlayLabel(shown), a.pal.accent, a.pal.onAccent).Clicked() {
+	play := pillButton
+	if a.pageWidth(c) < 320 {
+		play = pillIcon
+	}
+	if play(c.Key("play"), iconPlay, a.listPlayLabel(shown), a.pal.accent, a.pal.onAccent).Clicked() {
 		a.playList(shown, false)
 	}
 	if len(shown) > 1 && a.wordPill(c.Key("shuffle"), iconShuffle, "随机播放", words).Clicked() {

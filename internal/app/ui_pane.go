@@ -216,16 +216,16 @@ func (m *paneMenu) height(winH float32) float32 {
 	if m.searchable() {
 		search = menuSearchHeight
 	}
-	if m.sub != nil {
-		return 12 + menuRowHeight + menuLineHeight + search + min(menuRows(m.sub.sub), menuListHeight)
-	}
-	return m.chrome() + search + min(menuRows(m.groups), m.room(winH))
+	return m.chrome() + search + min(menuRows(m.listed()), m.room(winH))
 }
 
 // chrome is how tall a menu is around its groups: its padding, and its head
 // if it has one.
 func (m *paneMenu) chrome() float32 {
 	h := float32(12)
+	if m.sub != nil {
+		return h + menuRowHeight + menuLineHeight
+	}
 	if m.head != nil {
 		h += menuHeadHeight
 	}
@@ -239,7 +239,11 @@ func (m *paneMenu) room(winH float32) float32 {
 	if m.searchable() {
 		room -= menuSearchHeight
 	}
-	return max(min(room, menuTallest), 3*menuRowHeight)
+	limit := float32(menuTallest)
+	if m.sub != nil {
+		limit = menuListHeight
+	}
+	return max(min(room, limit), 3*menuRowHeight)
 }
 
 // openMenu opens a menu at x, y, rising from up where there is no room below.
@@ -400,7 +404,7 @@ func (a *app) menuOverlay(c *ui.Context) {
 						menuLine(c.Key("back-line"), ink)
 						matched := matching(sub.sub, m.query)
 						a.menuSearch(c, ink, len(matched) == 0)
-						ui.Scroll(c.Key("menu-list")).MaxHeight(menuListHeight).Gap(1).Children(func() { a.menuGroups(c, matched, max(slot, menuIcon), ink) })
+						ui.Scroll(c.Key("menu-list")).MaxHeight(m.room(h)).Gap(1).Children(func() { a.menuGroups(c, matched, max(slot, menuIcon), ink) })
 					})
 					return
 				}

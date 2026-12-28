@@ -535,6 +535,9 @@ func (a *app) sidebar(c *ui.Context, foreground float32) {
 		// the pointer, lay over the rows' ends, the section heads' ＋ and
 		// their hover.
 		nav := ui.Box(c.Key("nav-box")).Grow(1).MinHeight(0).Margin(0, -14, 0, -6)
+		if a.fullBatchBar(c) {
+			nav.Margin(0, -14, 58, -6)
+		}
 		nav.Children(func() {
 			nav := ui.Scroll(c.Key("nav")).TrackScroll(&a.navScroll).Fill().Padding(0, 14, 0, 6).Gap(4)
 			top := easeRange(a.navScroll.Y, 0, 16)

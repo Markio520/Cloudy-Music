@@ -110,11 +110,31 @@ func (a *app) dropSongs(pl *model.Playlist) {
 		}
 		at++
 	}
-	if reorderTracks(pl, d.ids, before) {
-		a.plView.matched = false
-		a.changeLibrary(libraryCommand{kind: "reorder", id: pl.ID, tracks: slices.Clone(pl.Tracks)})
-		a.redraw()
+	next := *pl
+	if !reorderTracks(&next, d.ids, before) {
+		return
 	}
+	l := &a.library
+	l.dragSeq++
+	if !a.tryChangeLibrary(libraryCommand{
+		kind: "reorder", id: pl.ID, tracks: slices.Clone(next.Tracks), original: slices.Clone(pl.Tracks),
+		drag: l.dragSeq,
+	}) {
+		return
+	}
+	if l.previews == nil {
+		l.previews = make(map[int64]*playlistPreview)
+	}
+	p := l.previews[pl.ID]
+	if p == nil || p.shown != firstTrack(pl.Tracks) {
+		// Reordering builds a new slice, leaving this snapshot intact.
+		p = &playlistPreview{confirmed: *pl, answered: l.dragSeq - 1}
+		l.previews[pl.ID] = p
+	}
+	p.latest, p.shown = l.dragSeq, firstTrack(next.Tracks)
+	pl.Tracks = next.Tracks
+	a.plView.matched = false
+	a.redraw()
 }
 
 // part is how many rows up or down the song listed at i moves to make room

@@ -76,6 +76,11 @@ func (a *app) applyGlobalKeys() {
 		do, taken, unavailable := k.do, true, false
 		for _, key := range keys {
 			err := registerShortcut(key, func() {
+				// A desktop event may already be queued when recording
+				// starts or the listener removes this binding.
+				if a.quitting || a.keys.paused || a.keys.bound[k.id] != key {
+					return
+				}
 				do(a)
 				a.syncThumbs()
 				a.redraw()
@@ -236,12 +241,17 @@ func (a *app) setSleep(minutes int) {
 		return
 	}
 	d := time.Duration(minutes) * time.Minute
-	a.sleep.at = time.Now().Add(d)
-	a.sleep.timer = time.AfterFunc(d, func() { a.post(a.sleepNow) })
+	at := time.Now().Add(d)
+	a.sleep.at = at
+	a.sleep.timer = time.AfterFunc(d, func() { a.post(func() { a.sleepNow(at) }) })
 }
 
 // sleepNow is the time up: the music fades out as it pauses.
-func (a *app) sleepNow() {
+func (a *app) sleepNow(at time.Time) {
+	// Stop cannot retract a callback already queued on the UI thread.
+	if a.quitting || a.sleep.timer == nil || a.sleep.at != at {
+		return
+	}
 	a.setSleep(0)
 	if a.pl.Playing() {
 		a.pl.TogglePlay()
@@ -256,10 +266,13 @@ func (a *app) sleepRow(c *ui.Context, row func(string, string, func())) {
 		desc = "当前这首播完后暂停播放"
 	}
 	if !a.sleep.at.IsZero() {
-		left := time.Until(a.sleep.at)
-		desc = "还有 " + longTime(left.Round(time.Minute)) + "后暂停播放"
-		// Asks for the settings to say so again.
-		c.After(30 * time.Second)
+		left := max(time.Second, time.Until(a.sleep.at))
+		desc = "还有 " + longTime(left) + "后暂停播放"
+		if left < time.Minute {
+			c.After(time.Second)
+		} else {
+			c.After(30 * time.Second)
+		}
 	}
 	row("定时关闭", desc, func() {
 		labels := make([]string, len(sleepChoices))

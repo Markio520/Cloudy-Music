@@ -190,7 +190,8 @@ func outputChoices(outs []audio.Output, device string) (labels, ids []string, ch
 		if o.Default {
 			label += "（默认）"
 		}
-		for base, n := label, 2; slices.Contains(labels, label); n++ {
+		// Reserve the missing-device row even before it is appended.
+		for base, n := label, 2; label == outputGone || slices.Contains(labels, label); n++ {
 			label = base + " (" + strconv.Itoa(n) + ")"
 		}
 		labels, ids = append(labels, label), append(ids, o.ID)

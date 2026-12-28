@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Markio520/Cloudy-Music/internal/library"
 	"github.com/Markio520/Cloudy-Music/internal/model"
 	"github.com/Markio520/Cloudy-Music/internal/syncclient"
 	"github.com/egoist/mygo"
@@ -23,11 +24,21 @@ type independentLibrary struct {
 	revision               int
 	commands               chan libraryCommand
 	done                   chan struct{}
+	dragSeq                uint64
+	previews               map[int64]*playlistPreview
 	likes, recent          model.Playlist
 	lists                  []model.Playlist
 	hearts                 map[string]bool
 	edit                   libraryEditor
 	picks                  localPicks
+}
+
+// Consecutive drags may all be displayed before the writer reports the
+// first result. Only a commit or a readback advances the recovery point.
+type playlistPreview struct {
+	confirmed        model.Playlist
+	shown            *model.Track
+	latest, answered uint64
 }
 
 func (a *app) initLibrary() {
@@ -216,6 +227,10 @@ func (a *app) startLibrary(path string, post func(func())) {
 				a.afterCloudBusy()
 			}
 			if err != nil {
+				if c.kind == "reorder" {
+					a.rejectPlaylistReorder(c, lists, err)
+					return
+				}
 				if c.kind == "playlist_import" && c.importCmd != nil {
 					a.playlistImportWriteFailed(c.importCmd)
 				}
@@ -265,6 +280,55 @@ func (a *app) startLibrary(path string, post func(func())) {
 			}
 		})
 	})
+}
+
+// An earlier response can update the recovery point, but must not replace
+// a later drag on screen. The writer delivers responses in command order.
+func (a *app) finishPlaylistDrag(c libraryCommand, lists []model.Playlist) (model.Playlist, bool) {
+	p := a.library.previews[c.id]
+	if p == nil || c.drag <= p.answered {
+		return model.Playlist{}, false
+	}
+	if c.drag < p.latest {
+		p.answered = c.drag
+		if len(lists) == 1 && lists[0].ID == c.id {
+			p.confirmed = lists[0]
+		}
+		return model.Playlist{}, false
+	}
+	delete(a.library.previews, c.id)
+	return p.confirmed, true
+}
+
+func (a *app) rejectPlaylistReorder(c libraryCommand, lists []model.Playlist, err error) {
+	var confirmed model.Playlist
+	if c.drag != 0 {
+		var latest bool
+		confirmed, latest = a.finishPlaylistDrag(c, lists)
+		if !latest {
+			return
+		}
+		c.drag = 0 // this response has already settled the preview
+	}
+	if pl := a.localPlaylist(c.id); pl != nil {
+		if len(lists) == 1 && lists[0].ID == c.id {
+			a.applyLibraryWrite(c, lists)
+		} else if c.original != nil && sameTrackSnapshot(pl.Tracks, c.tracks) {
+			// An intermediate preview may never have reached disk.
+			if confirmed.ID == c.id {
+				*pl = confirmed
+			} else {
+				pl.Tracks = c.original
+			}
+			a.library.revision++
+		}
+		a.plView.matched = false
+	}
+	if errors.Is(err, library.ErrPlaylistChanged) {
+		a.say("library", library.ErrPlaylistChanged.Error())
+	} else {
+		a.say("library", "未能保存歌单顺序，请检查磁盘空间和权限")
+	}
 }
 
 func (a *app) flushLibrary() {
@@ -343,6 +407,11 @@ func (a *app) recordLocalPlay(t model.Track) {
 }
 
 func (a *app) applyLibraryWrite(c libraryCommand, lists []model.Playlist) {
+	if c.drag != 0 {
+		if _, latest := a.finishPlaylistDrag(c, lists); !latest {
+			return
+		}
+	}
 	a.library.revision++
 	if c.noticeOut != "" {
 		a.playlistImport.syncNotice = c.noticeOut

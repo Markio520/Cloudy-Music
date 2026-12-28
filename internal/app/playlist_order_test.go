@@ -22,6 +22,7 @@ func orderTestApp(t *testing.T) *app {
 		pl.Tracks = append(pl.Tracks, model.Track{ID: i, Name: fmt.Sprintf("歌曲 %d", i), Artists: []model.Artist{{Name: "歌手"}}, Duration: 200000})
 	}
 	a.library.lists = []model.Playlist{pl}
+	a.library.commands = make(chan libraryCommand, 8)
 	a.route = route{page: pagePlaylist, id: 10}
 	a.motion = motionOff
 	a.startOrder(a.localPlaylist(10))

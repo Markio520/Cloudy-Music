@@ -76,9 +76,13 @@ func (a *app) listFloats(c *ui.Context, bottom float32, grid bool) {
 		return
 	}
 	p := a.pal
-	ui.Column(c.Key("list-floats")).Absolute().Right(pagePad).Bottom(bottom + 16).Gap(10).Children(func() {
+	right, size, gap, foot := float32(pagePad), float32(40), float32(10), float32(16)
+	if a.pageWidth(c) < 400 {
+		right, size, gap, foot = 8, 34, 6, 6
+	}
+	ui.Column(c.Key("list-floats")).Absolute().Right(right).Bottom(bottom + foot).Gap(gap).Children(func() {
 		float := func(key string, label string, icon *ui.SVG, turn float32) ui.Element {
-			b := actionBase(c.Key(key)).Size(40, 40).Center().Radius(999).TextColor(p.text.Alpha(0.8)).
+			b := actionBase(c.Key(key)).Size(size, size).Center().Radius(999).TextColor(p.text.Alpha(0.8)).
 				Label(label).Tooltip(label)
 			a.pane(b, 20, false).Shadow(0, 3, 12, -4, p.cardShade)
 			if b.Hovered() {

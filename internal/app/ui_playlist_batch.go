@@ -84,12 +84,12 @@ func (a *app) downloadPending(tr model.Track) bool {
 }
 
 // Use idempotent collection operations for a batch, never individual toggles.
-func (a *app) likeAll(tracks []model.Track) {
-	a.changeLibrary(libraryCommand{kind: "add", id: likedCollection, tracks: tracks})
+func (a *app) likeAll(tracks []model.Track) bool {
+	return a.tryChangeLibrary(libraryCommand{kind: "add", id: likedCollection, tracks: tracks})
 }
 
-func (a *app) unlikeAll(tracks []model.Track) {
-	a.changeLibrary(libraryCommand{kind: "remove", id: likedCollection, tracks: tracks})
+func (a *app) unlikeAll(tracks []model.Track) bool {
+	return a.tryChangeLibrary(libraryCommand{kind: "remove", id: likedCollection, tracks: tracks})
 }
 
 // addAllToQueue puts every playable song of tracks at the end of the play
@@ -457,14 +457,25 @@ func (a *app) songsBar(c *ui.Context, tracks []model.Track, liked bool, foregrou
 	w, _ := c.Size()
 	page := w - a.sideWidth(w)
 	compact, narrow := page < 960, page < 740
+	tight := page < 640
 	bar := a.floatBar(c.Key("batch-bar")).Opacity(foreground)
-	if narrow {
+	if tight {
+		bar.Gap(3).PaddingX(8)
+	} else if narrow {
 		bar.Gap(4)
 	}
 	bar.Children(func() {
-		ui.Icon(c, iconCheck).Size(15, 15).TextColor(pal.accent)
+		if !tight {
+			ui.Icon(c, iconCheck).Size(15, 15).TextColor(pal.accent)
+		}
 		ui.Textf(c, "已选 %d 首", chosenN).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
 		pill := func(key string, icon *ui.SVG, label string, bg, fg ui.Color, compact bool) ui.Element {
+			if tight {
+				if icon != nil {
+					return pillIcon(c.Key(key), icon, label, bg, fg).Width(32)
+				}
+				return pillButton(c.Key(key), nil, label, bg, fg).PaddingX(6)
+			}
 			if compact {
 				return pillIcon(c.Key(key), icon, label, bg, fg)
 			}
@@ -474,7 +485,7 @@ func (a *app) songsBar(c *ui.Context, tracks []model.Track, liked bool, foregrou
 		if all {
 			label = "取消全选"
 		}
-		if len(a.shownTracks) > 0 && pillButton(c.Key("batch-all"), nil, label, pal.hover.Over(pal.bg), pal.text).Clicked() {
+		if len(a.shownTracks) > 0 && pill("batch-all", nil, label, pal.hover.Over(pal.bg), pal.text, false).Clicked() {
 			a.chooseAll(tracks, !all)
 		}
 		ui.Spacer(c)
@@ -499,7 +510,7 @@ func (a *app) songsBar(c *ui.Context, tracks []model.Track, liked bool, foregrou
 		}
 		var remove ui.Element
 		if canRemove {
-			remove = pillButton(c.Key("batch-playlist-remove"), iconTrash, "移除", pal.hover.Over(pal.bg), dangerColor)
+			remove = pill("batch-playlist-remove", iconTrash, "移除", pal.hover.Over(pal.bg), dangerColor, false)
 			buttons = append(buttons, remove)
 		}
 		if chosenN == 0 {
@@ -518,10 +529,12 @@ func (a *app) songsBar(c *ui.Context, tracks []model.Track, liked bool, foregrou
 			// are downloaded already and the listener confirms (#86).
 			a.confirmBatchDownload(a.chosenOf(tracks))
 		case like.Clicked():
+			submit := a.likeAll
 			if liked {
-				a.unlikeAll(take())
-			} else {
-				a.likeAll(take())
+				submit = a.unlikeAll
+			}
+			if submit(a.chosenOf(tracks)) {
+				a.cancelBatch()
 			}
 		case next.Clicked():
 			a.playNext(take())
@@ -535,18 +548,26 @@ func (a *app) songsBar(c *ui.Context, tracks []model.Track, liked bool, foregrou
 			a.growFrom("playlist-delete", remove, 999)
 			a.askRemoveChosen(tracks)
 		}
-		if pillButton(c.Key("batch-cancel"), nil, "取消", pal.hover.Over(pal.bg), pal.text).Clicked() {
+		if pill("batch-cancel", nil, "取消", pal.hover.Over(pal.bg), pal.text, false).Clicked() {
 			a.cancelBatch()
 		}
 	})
 }
 
-// floatBar is a bar floating over the player bar, as wide as it and of its
-// glass, its corners as round: the batch actions' while songs are chosen.
+// A zoomed page can be just 240 DIP wide. Share the strip above the player
+// with the sidebar, whose shortcuts then sit beside the player.
+func (a *app) fullBatchBar(c *ui.Context) bool {
+	return a.batch.on && a.pageWidth(c) < 480
+}
+
 func (a *app) floatBar(c *ui.Context) ui.Element {
 	const h = 52
 	bar := ui.Row(c).Absolute().Left(glassBarSide).Right(glassBarSide).Bottom(playerBarHeight + 10).
 		Height(h).Gap(8).AlignItems(ui.Center)
+	if a.fullBatchBar(c) {
+		w, _ := c.Size()
+		bar.Left(glassBarSide - a.sideWidth(w))
+	}
 	if !a.settings.playerGlass() {
 		if a.gradientShown() {
 			a.plainPane(bar.Radius(h/2), false)
@@ -605,8 +626,11 @@ func (a *app) removeBatchDialog(c *ui.Context) {
 				b.confirmRemove = false
 			}
 			if dangerButton(c.Key("ok"), "确认移除", iconTrash, !b.confirmRemove).Clicked() && b.confirmRemove && b.playlist > 0 && a.batchActive(b.playlist) {
-				a.changeLibrary(libraryCommand{kind: "remove", id: b.playlist, tracks: b.removing})
-				a.cancelBatch()
+				if a.tryChangeLibrary(libraryCommand{kind: "remove", id: b.playlist, tracks: b.removing}) {
+					a.cancelBatch()
+				} else {
+					b.confirmRemove = false
+				}
 			}
 		})
 	})

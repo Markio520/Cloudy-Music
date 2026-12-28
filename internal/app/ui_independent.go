@@ -75,15 +75,30 @@ func (a *app) openSearchScopeMenu(anchor ui.Element) {
 	a.menuBelow(anchor, false, [][]menuAction{options}, nil)
 }
 
-func (a *app) searchPlaceholder() string {
+func (a *app) searchPlaceholder(c *ui.Context) string {
+	w, _ := c.Size()
+	// Leave room for both the filter and the optional history button.
+	room := a.sideWidth(w) - 28 - 15 - 19 - 24 - 8
+	if len(a.settings.SearchHistory) > 0 {
+		room -= 28
+	}
 	switch a.catalog.filter {
 	case "":
+		if room < 130 {
+			return "搜索音乐"
+		}
 		return "搜索歌曲、歌手或专辑"
 	case "local":
+		if room < 78 {
+			return "搜索本地"
+		}
 		return "搜索本地音乐"
 	default:
-		if name := a.pl.CustomSources.Load().Name(a.catalog.filter); name != "" {
+		if name := a.pl.CustomSources.Load().Name(a.catalog.filter); name != "" && float32(len([]rune(name))+6)*13 <= room {
 			return "在 " + name + " 中搜索"
+		}
+		if room < 78 {
+			return "搜索音源"
 		}
 		return "搜索已选音源"
 	}
@@ -137,7 +152,7 @@ func (a *app) librarySearchField(c *ui.Context) {
 	}
 	field.Children(func() {
 		submit := searchButton(c.Key("submit"), p.muted, strings.TrimSpace(a.query) != "")
-		box := a.editor(ui.TextInputBase(c.Key("query"), &a.query)).Bind(&a.searchBox).FocusBind(&a.searchFocus, true).Grow(1).MinWidth(0).FontSize(13).Label("搜索").Placeholder(a.searchPlaceholder())
+		box := a.editor(ui.TextInputBase(c.Key("query"), &a.query)).Bind(&a.searchBox).FocusBind(&a.searchFocus, true).Grow(1).MinWidth(0).FontSize(13).Label("搜索").Placeholder(a.searchPlaceholder(c))
 		clearSearch := func() {
 			a.query = ""
 			a.stopCatalogSearch()
@@ -224,6 +239,9 @@ func (a *app) manageSources(b ui.Element) {
 func (a *app) sourceShortcut(c *ui.Context) {
 	p := a.pal
 	b := actionBase(c.Key("sources")).Label("音源管理").Height(48).Radius(14).PaddingX(10).Gap(10).AlignItems(ui.Center)
+	if a.fullBatchBar(c) {
+		b.Height(36)
+	}
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = p.hover
@@ -259,6 +277,9 @@ func (a *app) accountShortcut(c *ui.Context) {
 		// Offline it is one more row, in line with 音源管理 above it.
 		b.Height(40).Border(0, ui.Transparent).PaddingX(10).Gap(10).Justify(ui.Start)
 		bg = ui.Transparent
+	}
+	if a.fullBatchBar(c) {
+		b.Height(36)
 	}
 	if b.Hovered() {
 		bg = p.hover
@@ -377,8 +398,17 @@ func (a *app) independentContent(c *ui.Context) {
 	a.toolRows(c, tracks, true, func(c *ui.Context) {
 		p := a.pal
 		shown := a.listShown(tracks)
-		ui.Column(c.Key("list-title")).Padding(14, 12, 16, 12).Gap(8).Children(func() {
-			listTitle(c, title)
+		width := a.pageWidth(c)
+		header := ui.Column(c.Key("list-title")).Padding(14, 12, 16, 12).Gap(8)
+		if width < 400 {
+			header.Padding(0, 6, 4, 6).Gap(4)
+		}
+		header.Children(func() {
+			if width < 400 {
+				ui.Text(c, title).FontSize(22).FontWeight(700).SingleLine().Tooltip(title)
+			} else {
+				listTitle(c, title)
+			}
 
 			// Status / hint line without duplicating the track count shown in listTools.
 			var status string
@@ -399,10 +429,15 @@ func (a *app) independentContent(c *ui.Context) {
 			if a.rowsBatchActive() {
 				return
 			}
-			ui.Row(c.Key("actions")).Gap(10).Margin(8, 0, 0, 0).AlignItems(ui.Center).Wrap().Children(func() {
+			actions := ui.Row(c.Key("actions")).Gap(10).Margin(8, 0, 0, 0).AlignItems(ui.Center).Wrap()
+			if width < 400 {
+				actions.Gap(6).Margin(0)
+			}
+			words := width >= 400
+			actions.Children(func() {
 				if r.page == pageSearch {
 					// Playing comes first, as on every page.
-					a.listPlayButtons(c, shown, true)
+					a.listPlayButtons(c, shown, words)
 					if req != nil && req.cancel != nil {
 						if a.wordPill(c.Key("stop-search"), iconX, "停止", true).Clicked() {
 							a.stopCatalogSearch()
@@ -421,7 +456,7 @@ func (a *app) independentContent(c *ui.Context) {
 					return
 				}
 
-				a.listPlayButtons(c, shown, true)
+				a.listPlayButtons(c, shown, words)
 				switch r.page {
 				case pageHome:
 					if a.wordPill(c.Key("rescan"), iconReload, "刷新", true).Clicked() {
@@ -469,11 +504,11 @@ func (a *app) independentContent(c *ui.Context) {
 								a.openPlaylistPicker(r.id)
 							}
 
-						} else if b := a.wordPill(c.Key("pick-songs"), iconPlus, "添加歌曲", true); b.Clicked() {
+						} else if b := a.wordPill(c.Key("pick-songs"), iconPlus, "添加歌曲", words); b.Clicked() {
 							a.growFrom("local-playlist", b, 14)
 							a.openPlaylistPicker(r.id)
 						}
-						b := a.wordPill(c.Key("edit-list"), iconMore, "管理歌单", true)
+						b := a.wordPill(c.Key("edit-list"), iconMore, "管理歌单", words)
 						if b.Clicked() {
 							a.menuBelow(b, false, a.listMenu(r.id), nil)
 						}

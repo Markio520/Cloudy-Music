@@ -274,6 +274,29 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 			a.wallPane(c, tr, art, accent, w, h, pointerIn)
 			return
 		}
+		// On a small work area at high zoom even the minimum cover column
+		// can leave no room for the queue, or push the tools off the foot.
+		if h < 420 || w < 740 && h < 600 {
+			a.more.npPortrait = false
+			tabs := npTabsRow(c, w)
+			npFade(a.npReveal(tabs, pointerIn), npCalmFade(calm)).Children(func() { a.paneTabs(c, tabs) })
+			ui.Column(c.Key("np-compact")).Grow(1).MinHeight(0).Padding(npTabsHeight+4, 14, 4, 14).Children(func() {
+				a.npCompactControls(c, tr, art, accent, calm)
+				a.more.npPaneW = w - 28
+				var tools lyricToolSet
+				ui.Column(c.Key("pane")).Grow(1).MinHeight(0).Basis(0).Clip().Children(func() {
+					tools = a.npPaneBody(c, tr, h)
+				})
+				if tools != lyricToolsNone {
+					ui.Box(c.Key("tools")).Height(40).Children(func() {
+						if calm < 0.5 {
+							a.lyricTools(c, tr.ID, ui.Rect{Y: 4, W: w - 28}, tools)
+						}
+					})
+				}
+			})
+			return
+		}
 		if a.npPortraitView(w, h) {
 			// Tall, the cover and the controls go over the lyrics (#74).
 			tabs := npTabsRow(c, w)
@@ -600,7 +623,11 @@ func (a *app) npControls(c *ui.Context, tr *model.Track, accent ui.Color, calm f
 // pane, so that they stay put going from one to another: at the top, level
 // with the cover's left.
 func npTabsRow(c *ui.Context, w float32) ui.Element {
-	return ui.Row(c.Key("tabs")).Absolute().Top(topBar(c)).Left(npSideX(w)).Height(npTabsHeight).Gap(6).AlignItems(ui.Center)
+	left := npSideX(w)
+	if w < 740 {
+		left = 14
+	}
+	return ui.Row(c.Key("tabs")).Absolute().Top(topBar(c)).Left(left).Height(npTabsHeight).Gap(6).AlignItems(ui.Center)
 }
 
 // reveal fades e in while the pointer is in the window, and out when it
@@ -753,9 +780,51 @@ func (a *app) qualityBadge(c *ui.Context) {
 	})
 }
 
+// Keep two stable rows above the full-width pane. Reuse the cover gestures,
+// track actions and transport from the regular player.
+func (a *app) npCompactControls(c *ui.Context, tr *model.Track, art *artwork, accent ui.Color, calm float32) {
+	a.tickTimes(c)
+	dim := white.Alpha(0.7)
+	ui.Row(c.Key("song")).Height(44).Gap(6).AlignItems(ui.Center).Children(func() {
+		a.npCover(c, tr, art, 42)
+		ui.Column(c.Key("info")).Grow(1).MinWidth(0).Children(func() { a.npInfo(c, tr, 16) })
+		npFade(ui.Row(c.Key("actions")).Gap(4).AlignItems(ui.Center), npCalmFade(calm)).Children(func() {
+			if tr.ProgramID != 0 {
+				a.speedButton(c)
+			} else {
+				a.qualityBadge(c)
+			}
+			a.npActions(c, tr, 16)
+			a.songMenu(c.Key("more"), tr, 16, dim)
+			a.volumeButtonOn(c, dim, 16, true)
+		})
+	})
+	ui.Row(c.Key("controls")).Height(40).Gap(6).AlignItems(ui.Center).Children(func() {
+		npFade(ui.Row(c.Key("transport")), npCalmFade(calm)).Children(func() {
+			a.playFlies = a.flown
+			a.transport(c, white, dim, accent, 18)
+			a.playFlies = nil
+			a.npSpot.play = a.playSpot
+		})
+		ui.Text(c, clock(a.scrubPos(&a.npScrub))).FontSize(11).FontFeatures("tnum").TextColor(dim)
+		scrub := a.scrubber(c.Key("np-scrub"), &a.npScrub, a.npSpot.track, a.npSpot.fill, 16, a.npSpot.smoke).Grow(1)
+		a.npSpot.scrub = scrub.LayoutBounds()
+		a.flown(scrub)
+		status := "-" + clock(max(0, a.pl.Duration()-a.scrubPos(&a.npScrub)))
+		if a.pl.Loading() {
+			status = "正在缓冲…"
+		}
+		ui.Text(c, status).FontSize(11).FontFeatures("tnum").TextColor(dim)
+	})
+}
+
 // stageBar is the slim bar along the foot of the stage: what plays, where
 // it is, and the controls.
 func (a *app) stageBar(c *ui.Context, tr *model.Track, art *artwork, accent ui.Color, calm float32) {
+	if w, _ := c.Size(); w < 740 {
+		ui.Column(c.Key("stage-compact")).Padding(0, 14, 4, 14).Children(func() { a.npCompactControls(c, tr, art, accent, calm) })
+		return
+	}
 	a.tickTimes(c)
 	pl := a.pl
 	ui.Column(c).Padding(0, 48, 28, 48).Gap(10).Children(func() {
@@ -820,6 +889,12 @@ func (a *app) lyricsPane(c *ui.Context, tr *model.Track, h float32) lyricToolSet
 	pl := a.pl
 	lines, loaded := a.shownLyrics()
 	if len(lines) == 0 {
+		if loaded && h < 420 {
+			ui.Scroll(c.Key("empty-lyrics-scroll")).Grow(1).MinHeight(0).Children(func() {
+				a.emptyLyricsState(c, tr, 24)
+			})
+			return lyricToolsNone
+		}
 		col := ui.Column(c).Grow(1)
 		if loaded {
 			col.Center()
@@ -853,7 +928,15 @@ func (a *app) lyricsPane(c *ui.Context, tr *model.Track, h float32) lyricToolSet
 	beforeY := a.lyricScroll.Y
 	lag := a.lyricGlide.step(c, &a.lyricScroll)
 
-	scroll := ui.Scroll(c.Key("lyrics")).Grow(1).TrackScroll(&a.lyricScroll).Padding(0, 8, h*0.5, 0)
+	// A short pane may have less height than the usual half-window
+	// trailing space. Keep that space inside the scrollable content.
+	foot := h * 0.5
+	var tail func()
+	if h < 420 {
+		tail = func() { ui.Box(c.Key("lyrics-tail")).Height(h * 0.5) }
+		foot = 0
+	}
+	scroll := ui.Scroll(c.Key("lyrics")).Grow(1).MinHeight(0).TrackScroll(&a.lyricScroll).Padding(0, 8, foot, 0)
 	a.lyricFace(scroll)
 	// The lines dissolve at the pane's edges rather than being cut there:
 	// a blurred line cut in half showed as a hard seam. The perspective
@@ -900,7 +983,7 @@ func (a *app) lyricsPane(c *ui.Context, tr *model.Track, h float32) lyricToolSet
 		st.focusY = max(1, min(box.H, h*0.53-box.Y))
 		st.arcY = box.Y + st.focusY + lag + a.lyricScroll.Y - beforeY
 		st.arcInset, st.arcRadius = min(125, box.W*0.17), box.H*0.82
-		scroll.Padding(st.focusY, 8+st.arcInset*st.tilt, max(h*0.5, box.H-st.focusY), 0).
+		scroll.Padding(st.focusY, 8+st.arcInset*st.tilt, max(foot, box.H-st.focusY), 0).
 			TransformOrigin(0, st.focusY/box.H).RotateY(-19 * st.tilt).Perspective(max(700, box.W*2.7))
 	}
 	// The perspective lyrics blur as they always did; the regular view
@@ -908,7 +991,7 @@ func (a *app) lyricsPane(c *ui.Context, tr *model.Track, h float32) lyricToolSet
 	st.blurLevel = clamp01(float32(a.settings.LyricBlurLevel))
 	st.blur = (st.focusY > 0 || a.settings.LyricBlur) && !a.settings.PowerSaver && st.blurLevel > 0
 	st.dots = true
-	a.timedLines(c, scroll, lines, pos, cur, lag, st, nil)
+	a.timedLines(c, scroll, lines, pos, cur, lag, st, tail)
 	return lyricToolsAll
 }
 
@@ -946,6 +1029,12 @@ type linesStyle struct {
 // at the top showed for that frame, a flash at the lyrics' top (#202).
 func lineEdge(b, view ui.Rect, scrolled, lag float32) float32 {
 	mid := b.Y + b.H/2 - scrolled - lag - view.Y
+	if b.H > view.H/2 {
+		// A wrapped line can fill a short pane while its midpoint is
+		// outside it. Fade by the visible portion in that case.
+		visible := min(view.H, mid+b.H/2) - max(float32(0), mid-b.H/2)
+		return easeRange(visible, 0, min(npLyricEdge, view.H/2))
+	}
 	return min(easeRange(mid, 0, npLyricEdge), easeRange(view.H-mid, 0, npLyricEdge))
 }
 
@@ -1189,6 +1278,9 @@ func (a *app) timedLines(c *ui.Context, scroll ui.Element, lines []lyrics.Line, 
 				target = lb.Y - box.Y + a.lyricScroll.Y - box.H*0.3
 				if st.focusY > 0 {
 					target = lb.Y + lb.H/2 - box.Y + a.lyricScroll.Y - st.focusY
+				}
+				if lb.H > box.H {
+					target = lb.Y - box.Y + a.lyricScroll.Y
 				}
 			} else {
 				return // not laid out yet: the next frame scrolls

@@ -45,6 +45,7 @@ type libraryCommand struct {
 	name         string
 	tracks       []model.Track
 	original     []model.Track
+	drag         uint64 // UI sequence only; original remains the transaction precondition
 	conflictID   string
 	cloudGen     int
 	relinkTarget model.Track
@@ -145,7 +146,7 @@ func transactLibrary(db *sql.DB, c libraryCommand) ([]model.Playlist, error) {
 	case "undo_remove":
 		err = library.RestoreRemoved(tx, id, c.tracks[0], c.original)
 	case "reorder":
-		err = library.ReorderPlaylist(tx, id, c.tracks)
+		err = library.ReorderPlaylistSnapshot(tx, id, c.original, c.tracks)
 	case "relink":
 		if len(c.tracks) == 1 {
 			err = playlistImportFollowRelinkTx(tx, func() error {
@@ -789,6 +790,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 				continue
 			}
 			lists, err := transactLibrary(db, c)
+			if err != nil && c.kind == "reorder" {
+				// Return the committed order with the error, before processing
+				// the next command. A failed write never starts an auto-sync.
+				if tx, readErr := db.Begin(); readErr == nil {
+					lists, _ = libraryRows(tx, c.id)
+					tx.Rollback()
+				}
+			}
 			if err == nil && c.kind != "load" && c.kind != "reload_all" && c.kind != "play" {
 				writeGen++
 			}

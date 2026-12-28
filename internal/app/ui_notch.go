@@ -264,12 +264,12 @@ func (n *notch) poll() {
 	x := n.screenX + (n.winW-w)/2
 	px, py := float32(pt.X), float32(pt.Y)
 	slack := float32(6)
-	inside := px >= x-slack && px <= x+w+slack && py >= n.screenY-slack && py <= n.screenY+h+slack
+	inside := px >= x-slack && px <= x+w+slack && py >= n.screenY && py <= n.screenY+h+slack
 	if !n.real && !n.a.settings.NotchVirtual && !n.open && !n.hello {
 		// Without a notch, the pointer pressed against the top edge of
 		// the screen, about its middle, opens it.
 		cx := n.screenX + n.winW/2
-		inside = px >= cx-n.w0/2 && px <= cx+n.w0/2 && py <= n.screenY+1
+		inside = px >= cx-n.w0/2 && px <= cx+n.w0/2 && py >= n.screenY && py <= n.screenY+1
 	}
 	now := time.Now()
 	changed := false

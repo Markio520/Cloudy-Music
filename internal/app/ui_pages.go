@@ -220,6 +220,13 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		pid = a.route.id
 	}
 	wide := a.pageWidth(c) > 820
+	tight := a.pageWidth(c) < 400
+	left, right, pad, gap := float32(pagePad-12), float32(pagePad-12), float32(12), float32(14)
+	if tight {
+		// The floating buttons get their own gutter. Keep the same metrics
+		// for hovering, dragging and departing rows.
+		left, right, pad, gap = 8, 46, 6, 4
+	}
 	top, bottom := a.insets(c)
 	listBottom := bottom
 	if batch {
@@ -372,6 +379,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				} else if a.route.page == pagePlaylist && a.trackSourceMissing(*tr) {
 					ui.Text(c, "本机缺少文件或来源").MaxWidth(140).FontSize(11.5).TextColor(statusInk(p.text)).SingleLine().Shrink(1).MinWidth(0)
 				}
+				if tight {
+					ui.Text(c, length).FontSize(12.5).FontFeatures("tnum").TextColor(timeInk).SingleLine().Shrink(0)
+				}
 			})
 		})
 		if wide {
@@ -409,7 +419,9 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 				}
 			})
 		}
-		ui.Text(c, length).FontSize(12.5).FontFeatures("tnum").TextColor(timeInk).Width(44).TextAlign(ui.End)
+		if !tight {
+			ui.Text(c, length).FontSize(12.5).FontFeatures("tnum").TextColor(timeInk).Width(44).TextAlign(ui.End)
+		}
 		if ordering {
 			songGrip(c, p, hovered || d.moving() && tr.ID == d.id)
 		}
@@ -441,7 +453,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		tr := &tracks[i]
 		playing := cur != nil && sameSong(cur, tr)
 		selected := batch && a.batch.selected[keyOfTrack(tr)]
-		row := actionBase(c.Key(tr.ID)).Height(54).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).Label(tr.Name)
+		row := actionBase(c.Key(tr.ID)).Height(54).PaddingX(pad).Gap(gap).Radius(14).AlignItems(ui.Center).Label(tr.Name)
 		shift := float32(0)
 		if moveRows {
 			shift = a.trackRowShift(row, positions[slot], float32(d.part(i)*songRowH))
@@ -552,7 +564,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			if g.held {
 				bg = p.hover
 			}
-			row := ui.Row(c).Height(songRowH).PaddingX(12).Gap(14).Radius(14).AlignItems(ui.Center).Background(bg)
+			row := ui.Row(c).Height(songRowH).PaddingX(pad).Gap(gap).Radius(14).AlignItems(ui.Center).Background(bg)
 			row.Children(func() { cells(c, row, &g.track, g.at, g.held) })
 		}
 	}
@@ -589,7 +601,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 			}
 			a.albumGridLine(c, i-1, cols, groups, tracks)
 		})
-	}).Grow(1).Padding(top+pageGap, pagePad-12, listBottom+32, pagePad-12).ScrollbarInsets(top, 0, listBottom, 0)
+	}).Grow(1).Padding(top+pageGap, right, listBottom+32, left).ScrollbarInsets(top, 0, listBottom, 0)
 	if a.pageBacked() && !a.settings.TopVeil && a.underTop {
 		list.Effect(scrollEdgeFade{topClear: max(0, top-10), depth: 26, top: 1})
 	}
@@ -611,7 +623,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []model.Track, groups []alb
 		case cur != nil && sameSong(cur, tr):
 			rest = 0.09
 		}
-		ui.Row(c.Key("cells")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PaddingX(12).Gap(14).AlignItems(ui.Center).
+		ui.Row(c.Key("cells")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PaddingX(pad).Gap(gap).AlignItems(ui.Center).
 			Radius(14).Background(p.accent.Alpha(rest * (1 - lift))).Children(func() { cells(c, card, tr, at, false) })
 	})
 }

@@ -168,6 +168,8 @@ func (s *privateCloudState) stopAutoTimers() {
 func (a *app) markCloudRevoked() {
 	s := &a.privateCloud
 	s.revoked = true
+	s.pendingResume = nil
+	s.pendingRemoteQueue = nil
 	s.stopAutoTimers()
 	s.stopAccountPolling()
 	if s.cancel != nil {
@@ -2026,7 +2028,7 @@ func (a *app) trackFromCloudSong(s cloud.Song) model.Track {
 
 // A device-file key is the opaque identity ShareSong sent, never a source
 // candidate or a path supplied by the other device. Scan once per queue.
-func (a *app) cloudPlaybackTracks(songs []cloud.Song) ([]model.Track, bool) {
+func (a *app) cloudPlaybackTracks(songs []cloud.Song, selected int) ([]model.Track, bool) {
 	tracks := make([]model.Track, len(songs))
 	missing := make(map[string][]int)
 	for i, song := range songs {
@@ -2034,6 +2036,24 @@ func (a *app) cloudPlaybackTracks(songs []cloud.Song) ([]model.Track, bool) {
 			missing[song.Key] = append(missing[song.Key], i)
 		} else {
 			tracks[i] = a.trackFromCloudSong(song)
+			// A phone's local ID or a legacy row is not an online source.
+			// The file may also have moved since the last library scan.
+			if song.Source == "local" || song.Source == "legacy-id" {
+				path := tracks[i].LocalPath
+				if path == "" {
+					path = a.fileOfOtherDevice(tracks[i])
+				}
+				if _, ok := regularFile(path); !ok {
+					a.say("cloud", "本机找不到对应的音频文件，已保留当前队列和播放进度")
+					return nil, false
+				}
+			} else if i == selected && (a.sources.rev > 0 || a.sources.invalid || a.sources.loading) &&
+				a.trackSourceMissing(tracks[i]) {
+				if _, ok := regularFile(a.downloadedFile(tracks[i])); !ok {
+					a.say("cloud", "本机音源暂不可用，已保留当前队列和播放进度")
+					return nil, false
+				}
+			}
 		}
 	}
 	if len(missing) == 0 {
@@ -2098,7 +2118,11 @@ func (a *app) applyRemoteQueue(q cloud.QueueExtra) {
 		a.keepCloudExtras()
 		return
 	}
-	tracks, ok := a.cloudPlaybackTracks(q.Songs)
+	if q.Index < 0 || q.Index >= len(q.Songs) {
+		a.say("cloud", "云端曲目位置无效，已保留当前队列和播放进度")
+		return
+	}
+	tracks, ok := a.cloudPlaybackTracks(q.Songs, q.Index)
 	if !ok {
 		return
 	}
@@ -2108,9 +2132,6 @@ func (a *app) applyRemoteQueue(q cloud.QueueExtra) {
 	}
 	defer a.keepCloudExtras()
 	at := q.Index
-	if at < 0 || at >= len(tracks) {
-		at = 0
-	}
 	session := player.Session{Queue: tracks, Order: order, At: at}
 	if a.currentCloudSongIs(q.Songs[at]) {
 		// The remote position only applies after the listener confirms.
@@ -2277,7 +2298,7 @@ func (a *app) applyCloudExtrasResultWithGen(res extrasSyncResult, sentDirtyGen m
 }
 
 func (a *app) confirmRemoteResume(p cloud.ProgressExtra) bool {
-	tracks, ok := a.cloudPlaybackTracks([]cloud.Song{p.Song})
+	tracks, ok := a.cloudPlaybackTracks([]cloud.Song{p.Song}, 0)
 	if !ok {
 		return false
 	}

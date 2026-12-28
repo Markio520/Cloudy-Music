@@ -642,9 +642,9 @@ func Run() error {
 		}
 		a.scanDownloadsSoon()
 		a.applyTray()
-		// A Linux login without a tray host would leave no visible entry
-		// point. An explicit background launch must remain hidden.
-		if runtime.GOOS == "linux" && startHidden && a.tray == nil && !isolatedProfile && !hasArg(os.Args, "--hidden") {
+		// A failed tray leaves no way back after an automatic login.
+		// An explicit background launch must remain hidden.
+		if restoreLoginWindow(runtime.GOOS, startHidden, a.tray != nil, isolatedProfile, hasArg(os.Args, "--hidden")) {
 			a.showMain()
 		}
 		a.syncDock()
