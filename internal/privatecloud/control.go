@@ -146,7 +146,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/control/register-invite", "/control/device-names", "/control/users", "/control/create-user", "/control/disable-user", "/control/user-devices", "/control/invite-user", "/control/storage", "/control/quota", "/control/backup-user",
+	case "/control/register-invite", "/control/device-names", "/control/users", "/control/create-user", "/control/delete-user", "/control/disable-user", "/control/user-devices", "/control/invite-user", "/control/storage", "/control/quota", "/control/backup-user",
 		"/control/defaults", "/control/set-defaults", "/control/user-policy", "/control/user-device-details", "/control/invite-member", "/control/approvals", "/control/resolve-approval", "/control/reset-password":
 		var req userRequest
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
@@ -175,6 +175,8 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out, err = lc.srv.Users()
 		case "/control/create-user":
 			out, err = lc.srv.CreateUser(req.Name)
+		case "/control/delete-user":
+			err = lc.srv.DeleteUser(req.ID, req.Name)
 		case "/control/disable-user":
 			err = lc.srv.SetUserDisabled(req.ID, req.Disabled)
 		case "/control/user-devices":
@@ -614,6 +616,10 @@ func LocalCreateUser(dir, name string) (out User, ok bool, err error) {
 	ok, err = callLocalControl(dir, "/control/create-user", userRequest{Name: name}, &out)
 	return
 }
+func LocalDeleteUser(dir, id, confirmation string) (bool, error) {
+	return callLocalControl(dir, "/control/delete-user", userRequest{ID: id, Name: confirmation}, nil)
+}
+
 func LocalSetUserDisabled(dir, id string, disabled bool) (bool, error) {
 	return callLocalControl(dir, "/control/disable-user", userRequest{ID: id, Disabled: disabled}, nil)
 }

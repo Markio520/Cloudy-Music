@@ -316,3 +316,74 @@ func TestDeviceIdentity(t *testing.T) {
 		t.Fatal("stale name")
 	}
 }
+
+func TestDeleteMemberScopedAndAtomic(t *testing.T) {
+	dir := t.TempDir()
+	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	user, err := s.CreateUser("小满")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.CreateUser("小明")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.InviteUser(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PairDetailed(t.Context(), p.Link, "手机", "Android"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.InviteUser(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{user.ID, other.ID, "admin"} {
+		if _, err := s.db.Exec("INSERT INTO changes(owner,seq,id,data) VALUES(?,1,'list','{}')", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.DeleteUser("admin", "管理员") == nil || s.DeleteUser(user.ID, "小明") == nil {
+		t.Fatal("unconfirmed deletion")
+	}
+	if _, err := s.db.Exec("CREATE TRIGGER abort_delete BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT,'stop'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if s.DeleteUser(user.ID, user.Name) == nil {
+		t.Fatal("expected transaction failure")
+	}
+	if ids, err := s.UserDevices(user.ID); err != nil || len(ids) != 1 {
+		t.Fatal("device not rolled back", err)
+	}
+	if _, err := s.db.Exec("DROP TRIGGER abort_delete"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := LocalDeleteUser(dir, user.ID, user.Name); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if _, err := Pair(t.Context(), next.Link); err == nil {
+		t.Fatal("stale invitation worked")
+	}
+	for _, table := range []string{"devices", "invite", "changes", "user_policies", "user_storage", "profiles", "accounts", "approval_requests", "extras", "order_ops", "playlist_orders"} {
+		var n int
+		if err := s.db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE owner=?", user.ID).Scan(&n); err != nil || n != 0 {
+			t.Fatal(table, n, err)
+		}
+	}
+	for _, id := range []string{other.ID, "admin"} {
+		if n, err := s.UserRevision(id); err != nil || n != 1 {
+			t.Fatal("lost other member", id, n, err)
+		}
+	}
+	if _, err := s.CreateUser(user.Name); err != nil {
+		t.Fatal(err)
+	}
+	if s.DeleteUser(user.ID, user.Name) == nil {
+		t.Fatal("stale ID accepted")
+	}
+}

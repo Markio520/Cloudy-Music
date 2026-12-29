@@ -82,6 +82,8 @@ type window struct {
 	memberDevices                   []cloud.AccountDevice
 	memberQuery, opening            string
 	autoOpened, menuOpen, inviting  bool
+	creating                        bool
+	deleteID, deleteName            string
 	adapters                        []cloud.LANAdapter
 	adaptersAt                      time.Time
 	policyUserID                    string
@@ -599,6 +601,8 @@ func (w *window) resetSelection() {
 	w.opening = ""
 	w.menuOpen = false
 	w.inviting = false
+	w.creating = false
+	w.deleteID, w.deleteName = "", ""
 	w.stepKey = ""
 }
 
@@ -682,7 +686,7 @@ func (w *window) view(c *ui.Context) {
 	nonSetupConfirm := w.confirm != "" && w.confirm != setupOptions && w.confirm != setupReview
 	single := width < twoPaneWidth
 	inPeople := w.activePage() == pagePeople
-	overlay := w.code != nil || w.inviting || w.passwordReset != nil || w.menuOpen
+	overlay := w.code != nil || w.inviting || w.creating || w.deleteID != "" || w.passwordReset != nil || w.menuOpen
 	canEscape := overlay || !w.busy && (nonSetupConfirm ||
 		w.editingBase || w.editingProxies ||
 		(w.page == pageShare && w.packDraft != nil) ||
@@ -694,6 +698,10 @@ func (w *window) view(c *ui.Context) {
 			w.menuOpen = false
 		case w.code != nil:
 			w.closeInvite()
+		case w.creating:
+			w.creating = false
+		case w.deleteID != "":
+			w.deleteID, w.deleteName = "", ""
 		case w.inviting:
 			w.inviting = false
 		case w.passwordReset != nil:
@@ -1352,6 +1360,9 @@ func (w *window) pair(id string) {
 			w.invite = p
 			w.code = code
 			w.inviteMeta = ""
+			if u, ok := w.memberByID(id); ok {
+				w.inviteMeta = "添加设备 · " + userDisplayName(u)
+			}
 			w.scheduleInviteExpiry(p)
 		}, nil
 	})

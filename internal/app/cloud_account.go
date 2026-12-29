@@ -351,13 +351,15 @@ func (a *app) cloudInvitationDialog(c *ui.Context) {
 						ui.Box(c).Size(side, side).Radius(14).Background(white).Shrink(0).Label("设备配对二维码").Draw(func(pt *ui.Painter, r ui.Rect) { drawQR(pt, r, code, 16) })
 					}
 					ui.Column(c).MinWidth(0).Grow(1).Gap(6).Children(func() {
-						// A typed address carries no fingerprint, so only the link works.
-						if !cloud.Pinned(p.Link) {
+						host := cloud.DisplayBase(strings.SplitN(p.Link, "#", 2)[0])
+						ui.Text(c, "服务器地址").FontSize(12).TextColor(ink.muted)
+						ui.Text(c, host).FontSize(13).SingleLine().Tooltip(host).Selectable()
+						if cloud.Pinned(p.Link) {
+							ui.Text(c, "局域网连接需要证书指纹，请扫码或使用完整邀请链接。").FontSize(13).TextColor(ink.muted)
+						} else if p.Code != "" {
 							ui.Text(c, "六位配对码").FontSize(13).TextColor(ink.muted)
-							ui.Text(c, p.Code).FontSize(25).FontWeight(700)
+							ui.Text(c, p.Code).FontSize(25).FontWeight(700).Selectable()
 						}
-						host := cloud.DisplayBase(s.device.Base)
-						ui.Text(c, host).FontSize(13).SingleLine().Tooltip(host)
 						ui.Text(c, "单次使用，有效至 "+time.Unix(p.Expires, 0).Local().Format("15:04:05")).FontSize(12).TextColor(ink.muted)
 					})
 				})
@@ -370,7 +372,7 @@ func (a *app) cloudInvitationDialog(c *ui.Context) {
 					if copyText(p.Link) == nil {
 						a.say("cloud", "已复制一次性邀请链接")
 					} else {
-						a.say("cloud", "无法复制，请使用配对码")
+						a.say("cloud", "无法复制，请扫码或重新尝试")
 					}
 				}
 			})

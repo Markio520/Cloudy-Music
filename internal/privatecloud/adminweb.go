@@ -48,7 +48,7 @@ var adminSections = map[string]string{
 // valid return address, and where its own address leads when opened directly.
 func adminSection(path string) string {
 	switch path {
-	case "/admin/users", "/admin/disable", "/admin/enable", "/admin/revoke", "/admin/quota", "/admin/space", "/admin/user-policy", "/admin/invite", "/admin/register-invite", "/admin/invite-member", "/admin/reset-password":
+	case "/admin/users", "/admin/delete-member", "/admin/disable", "/admin/enable", "/admin/revoke", "/admin/quota", "/admin/space", "/admin/user-policy", "/admin/invite", "/admin/register-invite", "/admin/invite-member", "/admin/reset-password":
 		return "/admin/members"
 	case "/admin/approval/approve", "/admin/approval/reject":
 		return "/admin/approvals"
@@ -188,8 +188,8 @@ func confirmPath(path string) (action, target, ret string) {
 	if !validMemberID(id) {
 		return "", "", ""
 	}
-	if rest == "disable" {
-		return "disable", id, adminMemberPrefix + id
+	if rest == "disable" || rest == "delete-member" {
+		return rest, id, adminMemberPrefix + id
 	}
 	if hash, ok := strings.CutPrefix(rest, "remove/"); ok {
 		return "revoke", hash, adminMemberPrefix + id
@@ -232,6 +232,17 @@ func (a *adminServer) confirmDialog(r *http.Request, csrf, action, target, ret s
 	field := "id"
 	var title, detail, label string
 	switch action {
+	case "delete-member":
+		var name string
+		a.srv.dbRW.RLock()
+		err := a.srv.db.QueryRowContext(r.Context(), "SELECT COALESCE(NULLIF(up.nickname,''),u.name) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.id!='admin'", target).Scan(&name)
+		a.srv.dbRW.RUnlock()
+		if err != nil {
+			return "", 400, "无法删除该成员。"
+		}
+		return adminDialog("", "删除成员「"+name+"」？", ret,
+			adminPostForm(action, csrf, "/admin/members", "", "id", target)+
+				`<p class="sub">将撤销所有设备授权并删除该成员的云端数据，无法撤销。保留设备上的本地音乐和已有备份。只需暂停访问时，请选择停用。</p><label class="field"><span>输入成员昵称以确认</span><input class="input" name="confirmation" autocomplete="off" maxlength="48" required></label><div class="acts"><a class="btn" href="`+html.EscapeString(ret)+`">取消</a><button class="btn p">删除成员</button></div></form>`), 200, ""
 	case "disable":
 		detail, label = "设备将暂停访问，未用的邀请失效。数据保留。", "停用"
 		var name string
@@ -390,6 +401,13 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 			a.respond(w, csrf, ret, 400, createDialog(csrf, "", ret, r.PostForm.Get("name"), a.publicError(err)))
 			return
 		}
+	case "/admin/delete-member":
+		if len(r.PostForm["id"]) != 1 || len(r.PostForm["confirmation"]) != 1 {
+			a.actionError(w, r, 400, "请核对成员昵称", "/admin/members")
+			return
+		}
+		message = "成员及其云端数据已删除"
+		err = a.srv.DeleteUser(id, r.PostForm.Get("confirmation"))
 	case "/admin/disable", "/admin/enable":
 		message = "已恢复使用"
 		if r.URL.Path == "/admin/disable" {

@@ -38,23 +38,32 @@ func TestMemberListNoRegularMemberLabel(t *testing.T) {
 		tt.Frame()
 
 		for _, want := range []string{
-			"Markio", "管理员", "爸爸", "妈妈", "访客", "已停用", "离线", "邀请",
+			"Markio", "管理员", "爸爸", "妈妈", "访客", "已停用", "离线", "邀请", "手动创建",
 		} {
 			if !tt.HasText(want) {
 				t.Fatalf("dark=%v missing %q in %v", dark, want, tt.Texts())
 			}
 		}
+		if err := tt.Click("手动创建"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !tt.HasText("新用户名称") || !tt.HasText("创建") || tt.HasText("生成邀请") {
+			t.Fatal(tt.Texts())
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
 		if err := tt.Click("邀请"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		for _, want := range []string{"邀请成员", "可设密码", "仅配对", "生成邀请", "连接我自己的其他设备", "手动添加"} {
+		for _, want := range []string{"邀请成员", "可设密码", "仅配对", "生成邀请", "成员昵称", "加入方式"} {
 			if !tt.HasText(want) {
 				t.Fatalf("dark=%v missing %q in %v", dark, want, tt.Texts())
 			}
 		}
 		for _, txt := range tt.Texts() {
-			if strings.Contains(txt, "普通成员") {
+			if strings.Contains(txt, "普通成员") || txt == "新用户名称" || txt == "连接我自己的其他设备" {
 				t.Fatalf("member list must never render 普通成员 label, found %q", txt)
 			}
 		}

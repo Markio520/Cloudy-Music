@@ -328,9 +328,9 @@ func (w *window) peoplePane(k *kit, p palette) {
 		w.openMember(w.users[0])
 	}
 	showList := two || (!chosen && w.opening == "")
-	listW := float32(218)
+	listW := float32(242)
 	if width < 960 {
-		listW = 196
+		listW = 210
 	}
 	if showList {
 		w.memberList(k, p, two, listW)
@@ -407,6 +407,12 @@ func (w *window) memberList(k *kit, p palette, two bool, width float32) {
 			ui.Text(c, "成员").FontSize(20).FontWeight(700).TextColor(p.text).Grow(1).MinWidth(0).SingleLine()
 			if k.iconButton("refresh", "刷新", iconRefresh, w.busy).Clicked() {
 				w.refreshCurrentView()
+			}
+		})
+		ui.Row(c).Gap(6).Justify(ui.Center).Wrap().Children(func() {
+			if k.action("manual-member", "手动创建", nil, w.busy, false).Clicked() {
+				w.name = ""
+				w.creating = true
 			}
 			if k.primaryAction("new-member", "邀请", iconPlus, w.busy).Clicked() {
 				w.openInviteForm()
@@ -550,6 +556,26 @@ func (w *window) memberDetails(k *kit, u cloud.User, width float32) {
 			}
 		})
 	})
+	k.section("账号管理", "")
+	ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+		if !u.Disabled && k.action("member-password", "重置密码", iconKey, w.busy, false).Clicked() {
+			w.performSelection(w.issuePasswordResetTask(u.ID))
+		}
+		if k.action("member-backup", "备份个人空间", iconArchive, w.busy, false).Clicked() {
+			w.performSelection(w.backupSpaceTask(u.ID))
+		}
+	})
+	if !u.Admin {
+		k.foot("停用后保留数据，可随时恢复。删除将清除云端数据。")
+		ui.Row(c).Gap(8).Wrap().Children(func() {
+			if !u.Disabled {
+				k.confirm("quick-disable"+u.ID, "停用账号", w.busy, func() { w.setDisabledTask(u.ID, true) })
+			}
+			if k.softDangerAction("delete-member", "删除成员", nil, w.busy).Clicked() {
+				w.deleteID, w.deleteName = u.ID, ""
+			}
+		})
+	}
 }
 
 func (w *window) memberHeader(k *kit, u cloud.User) {
@@ -621,6 +647,10 @@ func (w *window) memberHeader(k *kit, u cloud.User) {
 			if k.menuItem("backup-space", "备份个人空间", iconArchive, p.text) {
 				w.menuOpen = false
 				w.performSelection(w.backupSpaceTask(u.ID))
+			}
+			if !u.Admin && k.menuItem("remove-account", "删除账号", iconStop, p.danger) {
+				w.menuOpen = false
+				w.deleteID, w.deleteName = u.ID, ""
 			}
 			if !u.Disabled && !u.Admin && k.menuItem("disable", "停用成员", iconStop, p.danger) {
 				w.menuOpen = false

@@ -49,9 +49,9 @@ func TestLongValuesLeaveRoomForButtons(t *testing.T) {
 func TestInviteFormFitsDialog(t *testing.T) {
 	w := &window{settings: settings{Port: "19763"}, page: pagePeople, inviting: true, inviteInit: true, inviteLimit: 2, state: state{online: true}}
 	tt := testerFor(w, 880, 700)
-	field, ok := tt.Find("新用户名称")
+	field, ok := tt.Find("成员名称")
 	sw, found := tt.Find("不限设备数量")
-	add, there := tt.Find("创建")
+	add, there := tt.Find("生成邀请")
 	if !ok || !found || !there || sw.X+sw.W > add.X+add.W+14 {
 		t.Fatal("the limit runs out of the card", field, sw, add)
 	}
@@ -148,7 +148,7 @@ func TestEnterSubmitsForms(t *testing.T) {
 		t.Error("invitation not requested")
 	}
 	w = open()
-	w.inviting = true
+	w.creating = true
 	if enter(w, "新用户名称", "小明"); !w.busy {
 		t.Error("member not created")
 	}

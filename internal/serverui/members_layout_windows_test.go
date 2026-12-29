@@ -154,3 +154,74 @@ func TestSidebarCollapseIsRememberedAndAutoRailUnchanged(t *testing.T) {
 		t.Fatal("expand not applied or not saved")
 	}
 }
+
+func TestMemberDeleteDialogRequiresExactName(t *testing.T) {
+	u := cloud.User{ID: "u-delete", Name: "小满", DeviceLimit: 2}
+	w := &window{dir: t.TempDir(), page: pagePeople, selected: u.ID, state: state{online: true, users: []cloud.User{u}}}
+	tt := testerFor(w, 1100, 1250)
+	if err := tt.Click("删除成员"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("确认成员昵称") || w.deleteID != u.ID {
+		t.Fatal(tt.Texts())
+	}
+	if err := tt.Click("确认成员昵称"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("其他人")
+	tt.Frame()
+	_ = tt.Click("确认删除")
+	if w.busy || w.deleteID != u.ID {
+		t.Fatal("wrong name submitted")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if w.deleteID != "" || w.deleteName != "" || w.selected != u.ID {
+		t.Fatal("dismiss left stale draft")
+	}
+	if err := tt.Click("删除成员"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("确认成员昵称"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("小满")
+	tt.Frame()
+	if err := tt.Click("确认删除"); err != nil || !w.busy {
+		t.Fatal("confirmed deletion not submitted", err)
+	}
+}
+
+func TestInviteFormAndCodeLayout(t *testing.T) {
+	w := &window{dir: t.TempDir(), page: pagePeople, settings: settings{Port: "19763", Base: "https://cloud.example.org"}, state: state{online: true, users: []cloud.User{{ID: "demo", Name: "小满", DeviceLimit: 2}}}, selected: "demo"}
+	w.openInviteForm()
+	tt := testerFor(w, 1040, 700)
+	shot := func(name string) {
+		if dir := os.Getenv("CLOUDY_SERVER_SHOTS"); dir != "" {
+			f, err := os.Create(filepath.Join(dir, name+".png"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if err := png.Encode(f, tt.Image()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !tt.HasText("生成邀请") || tt.HasText("新用户名称") {
+		t.Fatal(tt.Texts())
+	}
+	shot("invite-form")
+	w.inviting = false
+	w.invite = cloud.Pairing{Code: "123456", Link: "https://cloud.example.org#123456", Expires: time.Now().Add(5 * time.Minute).Unix()}
+	w.code, _ = inviteBitmap(w.invite.Link)
+	tt.Frame()
+	addr, ok := tt.Find("服务器地址")
+	code, found := tt.Find("六位配对码")
+	if !ok || !found || code.Y <= addr.Y || !tt.HasText("邀请二维码") {
+		t.Fatal(addr, code, tt.Texts())
+	}
+	shot("invite-external")
+}

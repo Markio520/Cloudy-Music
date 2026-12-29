@@ -511,7 +511,7 @@ func searchNote(shown int, more bool) string {
 // memberPane is the desktop list beside a member's details.
 func memberPane(csrf, selected, query string, users []adminUserRow, total, page int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, `<div class="list only-d"><div class="list-head">成员<a class="btn p ic" href="#invite" aria-label="邀请成员">%s</a></div>`, adminIcon("plus"))
+	fmt.Fprintf(&b, `<div class="list only-d"><div class="list-head">成员<a class="btn" href="#create">手动创建</a><a class="btn p ic" href="#invite" aria-label="邀请成员">%s</a></div>`, adminIcon("plus"))
 	b.WriteString(searchForm(csrf, query))
 	for _, u := range users {
 		on := ""
@@ -561,13 +561,11 @@ func dialogFocus(id string) string {
 func inviteDialog(csrf, id, ret, nickname, limit, mode, msg string) string {
 	back := dialogClose(id, ret)
 	inner := adminPostForm("invite-member", csrf, ret, "") +
+		`<p class="sub">为新成员创建独立的私人云空间。已有成员请在详情中添加设备。</p>` +
 		`<label class="field"><span>昵称</span><input class="input" type="text" name="nickname" value="` + html.EscapeString(nickname) + `" placeholder="可选" maxlength="48"` + dialogFocus(id) + `></label>` +
 		`<div class="inline"><span>设备上限 <span class="sub">0 为不限</span></span>` + numberPill("device_limit", limit) + `</div>` +
 		`<div class="inline">加入方式` + segmented("invite_mode", mode, [][2]string{{"password", "可设密码"}, {"pairOnly", "仅配对"}}) + `</div>` + fieldError(msg) +
 		`<div class="acts"><a class="btn" href="` + html.EscapeString(back) + `">取消</a><button class="btn p">生成邀请</button></div></form>`
-	if id != "" {
-		inner += `<a class="textbtn" href="#create">只创建账号，稍后配对</a>`
-	}
 	return adminDialog(id, "邀请成员", back, inner)
 }
 
@@ -598,7 +596,7 @@ func (a *adminServer) membersView(csrf string, page int) (adminView, *adminViewE
 	if page > 1 {
 		ret = fmt.Sprintf("%s%d", adminUsersPrefix, page)
 	}
-	head := pageHead("成员", `<a class="btn ic" href="/admin/defaults" aria-label="默认策略">`+adminIcon("sliders")+`</a><a class="btn p" href="#invite">`+adminIcon("plus")+`邀请成员</a>`)
+	head := pageHead("成员", `<a class="btn ic" href="/admin/defaults" aria-label="默认策略">`+adminIcon("sliders")+`</a><a class="btn" href="#create">手动创建</a><a class="btn p" href="#invite">`+adminIcon("plus")+`邀请成员</a>`)
 	content := `<div class="page only-m">` + head + searchForm(csrf, "") + memberRows(users) + memberPager(total, page) + `</div>`
 	dialogs := a.inviteDialogs(csrf)
 	if len(users) > 0 {
@@ -731,6 +729,9 @@ func memberDetail(csrf, ret string, u adminUserRow) (string, string) {
 	b.WriteString(adminAction("space", csrf, ret, "", adminIcon("box")+"备份个人空间", "id", u.ID))
 	if !u.Disabled && !u.Admin {
 		b.WriteString(`<div class="d"><a href="` + disablePath(html.EscapeString(u.ID)) + `">` + adminIcon("stop") + `停用成员</a></div>`)
+	}
+	if !u.Admin {
+		b.WriteString(`<div class="d"><a href="` + adminMemberPrefix + html.EscapeString(u.ID) + `/delete-member">` + adminIcon("stop") + `删除成员</a></div>`)
 	}
 	b.WriteString(`</div></details></div>`)
 

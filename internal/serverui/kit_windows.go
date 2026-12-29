@@ -539,11 +539,16 @@ func (k *kit) toggle(key, label string, on *bool, disabled bool) bool {
 
 func (k *kit) pick(key, name string, selected *int, disabled bool, labels ...string) bool {
 	c := k.ctx()
-	const height, inset = float32(30), float32(3)
+	height, inset := float32(30), float32(3)
 	width := float32(0)
 	for _, s := range labels {
 		w, _ := c.MeasureText(0, ui.Span{Text: s, Size: 13})
 		width = max(width, w+26)
+	}
+	if key == "invite-mode" {
+		win, _ := c.Size()
+		width = max(width, (min(468, win-32)-50-2*inset)/float32(len(labels)))
+		height = 40
 	}
 	track, capsule := ui.RGBA(0, 0, 0, 0.055), white
 	if k.p.dark {
@@ -607,6 +612,9 @@ func (k *kit) pick(key, name string, selected *int, disabled bool, labels ...str
 func (k *kit) input(key, label, placeholder string, val *string, width float32, password bool) bool {
 	c := k.ctx()
 	box := ui.Row(c.Key(key)).Height(34).PaddingX(12).Radius(9).AlignItems(ui.Center).Background(k.p.hover)
+	if key == "invite-name" || key == "confirm-nickname" {
+		box.Height(42).Radius(11)
+	}
 	if width > 0 {
 		box.MaxWidth(width).Width(width).Shrink(1).MinWidth(min(width, 120))
 	} else {

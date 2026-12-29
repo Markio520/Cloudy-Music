@@ -702,3 +702,23 @@ func TestJoinPageCoversPairingAndReset(t *testing.T) {
 	body, _ := b.post("/admin/reset-password", b.form(b.get("/admin/members/"+u.ID), "/admin/reset-password", ""), 200)
 	wantIn(t, openDialog(t, body), "安卓请在登录页点「忘记密码」输入重置码")
 }
+
+func TestAdminDeleteMemberByName(t *testing.T) {
+	b := newWebBrowser(t)
+	u := b.member("小明")
+	page := "/admin/members/" + u.ID
+	wantIn(t, b.get(page), page+"/delete-member")
+	dialog := openDialog(t, b.get(page+"/delete-member"))
+	wantIn(t, dialog, "输入成员昵称以确认", "无法撤销")
+	form := b.form(dialog, "/admin/delete-member", "")
+	form.Set("confirmation", "小华")
+	b.post("/admin/delete-member", form, 400)
+	wantIn(t, b.get(page), "小明")
+	form.Set("confirmation", u.Name)
+	if _, to := b.post("/admin/delete-member", form, 303); to != "/admin/members" {
+		t.Fatal(to)
+	}
+	if users, err := b.srv.Users(); err != nil || len(users) != 1 || !users[0].Admin {
+		t.Fatal(users, err)
+	}
+}

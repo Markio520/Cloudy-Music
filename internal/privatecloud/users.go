@@ -241,6 +241,57 @@ func (s *Server) SetUserDisabled(id string, disabled bool) error {
 	}
 	return nil
 }
+
+// DeleteUser removes one ordinary member from the live database. Existing
+// backups are immutable. Compare the displayed name again inside the transaction.
+func (s *Server) DeleteUser(id, confirmation string) error {
+	confirmation = strings.TrimSpace(confirmation)
+	if id == "" || id == "admin" || confirmation == "" {
+		return errors.New("请选择普通成员并输入成员昵称")
+	}
+	s.dbRW.Lock()
+	defer s.dbRW.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var name, library string
+	err = tx.QueryRow(`SELECT COALESCE(NULLIF(p.nickname,''),u.name),u.library
+        FROM users u LEFT JOIN user_policies p ON p.owner=u.id WHERE u.id=? AND u.id!='admin'`, id).Scan(&name, &library)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("成员已不存在，请刷新")
+	}
+	if err != nil {
+		return err
+	}
+	if confirmation != strings.TrimSpace(name) {
+		return errors.New("昵称不匹配，请核对后再删除")
+	}
+	// Device and invitation triggers also clear device names, metadata and self invites.
+	for _, table := range []string{"invite", "devices", "approval_requests", "accounts", "profiles", "changes", "playlist_orders", "order_ops", "extras", "user_policies", "user_storage"} {
+		if _, err := tx.Exec("DELETE FROM "+table+" WHERE owner=?", id); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec("DELETE FROM users WHERE id=? AND id!='admin'", id); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	a := &s.accounts
+	a.invitations.Lock()
+	defer a.invitations.Unlock()
+	delete(a.resets, id)
+	for key, grant := range a.approvedTokens {
+		if grant.Library == library {
+			delete(a.approvedTokens, key)
+		}
+	}
+	return nil
+}
+
 func (s *Server) UserRevision(id string) (int64, error) {
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()

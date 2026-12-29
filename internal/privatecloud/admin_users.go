@@ -27,10 +27,14 @@ func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, 
 	}
 	fmt.Fprintf(&b, `<p class="sub">%s%d 分钟内有效，仅一次</p>`, who, minutes)
 	base, _, _ := strings.Cut(link, "#")
+	if link != "" {
+		fmt.Fprintf(&b, `<p class="center sub">服务器地址<br><bdi>%s</bdi></p>`, html.EscapeString(DisplayBase(base)))
+	}
 	switch {
 	case Pinned(link) && len(code) == 6:
 		// A typed address carries no fingerprint, so only the link works.
 	case len(code) == 6:
+		b.WriteString(`<p class="center sub">六位配对码</p>`)
 		// Spaced for reading; copying still yields the six digits.
 		fmt.Fprintf(&b, `<div class="code">%s<i>%s</i></div>`, html.EscapeString(code[:3]), html.EscapeString(code[3:]))
 	case code != "":
@@ -40,7 +44,6 @@ func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, 
 		fmt.Fprintf(&b, `<p class="center sub">%s</p>`, html.EscapeString(hint))
 	}
 	if link != "" {
-		fmt.Fprintf(&b, `<p class="center sub">%s</p>`, html.EscapeString(DisplayBase(base)))
 		// A QR code is for another device, which cannot use this computer's own address.
 		if isLoopbackBase(base) {
 			fmt.Fprintf(&b, `<div class="note">%s<strong>当前地址仅限本机访问</strong></div>`, adminIcon("warn"))
@@ -49,7 +52,7 @@ func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, 
 			}
 		} else if image, e := qr.Encode(link, qr.M); e == nil {
 			if Pinned(link) {
-				b.WriteString(`<p class="connect-help">连接同一网络，扫码或粘贴完整链接。仅输入地址无法验证服务器证书。</p>`)
+				b.WriteString(`<p class="connect-help">连接同一网络，扫码或粘贴完整链接。仅输入地址无法验证服务器证书。六位码不含证书指纹。</p>`)
 			}
 			fmt.Fprintf(&b, `<div class="qr"><img alt="%s" src="data:image/png;base64,%s"></div>`, html.EscapeString(qrAlt), base64.StdEncoding.EncodeToString(image.PNG()))
 		}
