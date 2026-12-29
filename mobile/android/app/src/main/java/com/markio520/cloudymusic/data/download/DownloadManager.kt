@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteException
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.core.database.sqlite.transaction
 import android.net.Uri
 import android.os.Build
@@ -53,6 +55,25 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal const val SPACE_BUFFER_BYTES = 50L * 1024L * 1024L
 internal const val MAX_CONCURRENT_DOWNLOADS = 2
+
+/** Keep the on-disk artwork usable by both Coil and the JPEG/PNG tag writer. */
+internal fun convertWebpForTags(input: File, jpeg: File): Boolean {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(input.path, options)
+    if (options.outMimeType != "image/webp") return false
+    options.inJustDecodeBounds = false
+    options.inSampleSize = 1
+    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1536) options.inSampleSize *= 2
+    val bitmap = BitmapFactory.decodeFile(input.path, options) ?: return false
+    val pending = File(jpeg.parentFile, jpeg.name + ".converting")
+    return try {
+        if (!pending.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }) return false
+        pending.renameTo(jpeg)
+    } finally {
+        bitmap.recycle()
+        pending.delete()
+    }
+}
 
 /** Caller serializes scheduling with user controls. Publish a slot before its worker can run. */
 internal fun reserveDownloadJobs(
@@ -279,7 +300,7 @@ internal fun buildDownloadTask(
         id = UUID.randomUUID().toString().replace("-", "").take(16),
         trackIdentityKey = track.identityKey,
         title = track.title.ifBlank { "未知曲目" },
-        artist = track.artist.ifBlank { "未知艺术家" },
+        artist = track.artist.ifBlank { com.markio520.cloudymusic.model.UNKNOWN_ARTIST },
         album = track.album,
         coverUri = track.coverUri,
         durationMs = resolved?.durationMs?.takeIf { it > 0L } ?: track.durationMs,
@@ -325,6 +346,8 @@ class DownloadManager(
     private val onFileDownloaded: (String) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
+    private val externalAudio = (appContext as? com.markio520.cloudymusic.CloudyApp)?.externalAudioCopies
+        ?: com.markio520.cloudymusic.data.ExternalAudioCopies.of(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateMutex = Mutex()
     private val controlMutex = Mutex()
@@ -387,6 +410,11 @@ class DownloadManager(
     private var missingIds: Set<String> = emptySet()
     private var fileCheck: Job? = null
 
+    internal val playbackCache = PlaybackCache(
+        appContext,
+        readLimit = { repository.db.getState("stream_cache_limit_mb").toIntOrNull() ?: 512 },
+        saveLimit = { repository.db.putState("stream_cache_limit_mb", it.toString()) },
+    )
     private val _cacheStats = MutableStateFlow(CacheStats(maxCacheMb = covers.limitMb))
     val cacheStats: StateFlow<CacheStats> = _cacheStats.asStateFlow()
 
@@ -905,14 +933,22 @@ class DownloadManager(
         val coverBytes = covers.size
         val playbackBytes = CacheDirectoryPolicy.calculateDirectorySize(playbackCacheDir)
         val tmpBytes = CacheDirectoryPolicy.calculateDirectorySize(downloadTmpDir)
-        val combinedTemp = playbackBytes + tmpBytes
+        val streamBytes = playbackCache.size
+        val externalBytes = externalAudio.size()
+        val combinedTemp = playbackBytes + tmpBytes + streamBytes + externalBytes
         val stats = CacheStats(
+            streamCacheBytes = streamBytes,
+            externalAudioBytes = externalBytes,
+            maxStreamCacheMb = playbackCache.limitMb,
             coverCacheBytes = coverBytes,
             playbackTempCacheBytes = combinedTemp,
             totalCacheBytes = coverBytes + combinedTemp,
             maxCacheMb = covers.limitMb,
             offlineCoverBytes = CacheDirectoryPolicy.calculateDirectorySize(downloadedCoversDir),
             backgroundBytes = CacheDirectoryPolicy.calculateDirectorySize(File(appContext.filesDir, "scenes/user")),
+            backupBytes = CacheDirectoryPolicy.calculateDirectorySize(
+                File(appContext.filesDir, com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator.BACKUPS_DIR_NAME),
+            ),
         )
         _cacheStats.value = stats
         stats
@@ -925,12 +961,22 @@ class DownloadManager(
         }
     }
 
+    fun setMaxStreamCacheMb(mb: Int) {
+        scope.launch {
+            if (persistSetting { playbackCache.setLimitMb(mb) }) scanCacheStats()
+        }
+    }
+
     suspend fun clearCoverCache(): CacheStats = withContext(Dispatchers.IO) {
         covers.clear()
         scanCacheStats()
     }
 
     suspend fun clearPlaybackTempCache(): CacheStats = withContext(Dispatchers.IO) {
+        playbackCache.clear()
+        if (externalAudio.size() > 0L) {
+            (appContext as? com.markio520.cloudymusic.CloudyApp)?.let { externalAudio.pruneUnused(it) }
+        }
         val protectedParts = _tasks.value
             .filter { it.isActive }
             .mapTo(HashSet()) { "${it.id}.part" }
@@ -944,17 +990,8 @@ class DownloadManager(
     }
 
     suspend fun clearAllCache(): CacheStats = withContext(Dispatchers.IO) {
-        val protectedParts = _tasks.value
-            .filter { it.isActive }
-            .mapTo(HashSet()) { "${it.id}.part" }
         covers.clear()
-        CacheDirectoryPolicy.clearDirContentsSafely(playbackCacheDir, appContext.cacheDir)
-        CacheDirectoryPolicy.clearDirContentsSafely(
-            targetDir = downloadTmpDir,
-            cacheRoot = appContext.cacheDir,
-            protectedFileNames = protectedParts,
-        )
-        scanCacheStats()
+        clearPlaybackTempCache()
     }
 
     fun close() {
@@ -963,6 +1000,7 @@ class DownloadManager(
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
         scope.cancel()
+        playbackCache.close()
     }
 
     // --- Scheduler & Execution ---
@@ -1692,7 +1730,10 @@ class DownloadManager(
                         output.flush()
                     }
                 }
-                if (total < 128L) return@runCatching trimmed
+                if (total == 0L) return@runCatching trimmed
+                // Some CDNs return WebP even when the URL and Content-Type say JPEG.
+                val jpeg = File(downloadedCoversDir, "$taskId.jpg")
+                if (convertWebpForTags(tmpFile, jpeg)) return@runCatching Uri.fromFile(jpeg).toString()
                 if (!tmpFile.renameTo(outFile)) tmpFile.copyTo(outFile, overwrite = true)
                 Uri.fromFile(outFile).toString()
             } finally {

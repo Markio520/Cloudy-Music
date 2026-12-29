@@ -29,6 +29,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
@@ -106,7 +109,12 @@ class ShellPagesTest {
         scrollTo("播放暂停淡入淡出")
         compose.onNodeWithText("播放暂停淡入淡出").performClick()
         assertEquals("淡入淡出 false", opened)
-        scrollTo("导出诊断")
+        scrollTo("高级与诊断")
+        compose.onNodeWithText("导出诊断").assertDoesNotExist()
+        compose.onNodeWithText("高级与诊断").performClick()
+        screen.settle()
+        compose.onNodeWithText("悬浮岛").assertIsDisplayed()
+        compose.onNodeWithText("导出诊断").assertIsDisplayed()
         screen.shot("设置-下")
         compose.onNodeWithText("导出诊断").performClick()
         assertEquals("诊断", opened)
@@ -130,6 +138,9 @@ class ShellPagesTest {
         compose.onNodeWithText("私人云").assertDoesNotExist()
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         screen.settle()
+        compose.onNodeWithText("材质").assertIsDisplayed()
+        compose.onNodeWithText("私人云").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).performTextInput("配对")
         compose.onNodeWithText("私人云").assertIsDisplayed()
     }
 
@@ -145,6 +156,7 @@ class ShellPagesTest {
     }
 
     @Test
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
     fun barsGrowWithTheLargestFont() {
         val track = TrackItem(identityKey = "k", title = "晴天", artist = "周杰伦", album = "", uri = "")
         var bar by mutableStateOf(true)
@@ -152,7 +164,7 @@ class ShellPagesTest {
             CloudyMusicTheme(ThemePreference.LIGHT) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                     Box(Modifier.fillMaxSize().background(CloudyTheme.colors.background)) {
-                        if (bar) CapsuleBottomBar(MainTab.HOME, {}, Modifier.align(Alignment.BottomCenter))
+                        if (bar) CapsuleBottomBar(MainTab.HOME, {}, Modifier.align(Alignment.BottomCenter), track = track)
                         else FloatingMiniPlayer(track, false, { 0.3f }, {}, {}, {}, {}, Modifier.align(Alignment.BottomCenter))
                     }
                 }
@@ -161,6 +173,12 @@ class ShellPagesTest {
         screen.shot("大字-底栏")
         val label = compose.onNodeWithText("音乐库", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue("$label", label.height >= 27.dp)
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("音乐库", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(1, layouts.single().lineCount)
+        val layout = layouts.single()
+        assertTrue("音乐库 clipped at 360dp / 2x: $layout", !layout.hasVisualOverflow && !layout.isLineEllipsized(0))
         bar = false
         screen.settle()
         screen.shot("大字-迷你条")

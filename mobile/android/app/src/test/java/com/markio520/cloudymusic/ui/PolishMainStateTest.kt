@@ -2,6 +2,8 @@ package com.markio520.cloudymusic.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.unit.dp
+import com.markio520.cloudymusic.ui.components.GlassStyles
 import com.markio520.cloudymusic.core.CloudDevice
 import com.markio520.cloudymusic.data.CloudyRepository
 import com.markio520.cloudymusic.data.consent.ConsentGate
@@ -18,6 +20,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PolishMainStateTest {
+    @Test fun materialsDifferInTintAndBlurAndLightCardsStandOffThePage() {
+        for (dark in listOf(false, true)) {
+            fun pane(finish: SurfaceMaterial) = GlassStyles.pane(buildCloudyColors(dark, material = finish))
+            val solid = pane(SurfaceMaterial.SOLID)
+            val mist = pane(SurfaceMaterial.FROSTED)
+            val glass = pane(SurfaceMaterial.LIQUID)
+            assertEquals(1f, solid.tint.alpha, 0f)
+            assertEquals(0.dp, solid.blur)
+            assertTrue(mist.blur > glass.blur && glass.blur > 0.dp)
+            assertTrue(solid.tint.alpha > mist.tint.alpha && mist.tint.alpha > glass.tint.alpha)
+            assertTrue(glass.saturation > mist.saturation)
+        }
+        for (finish in SurfaceMaterial.entries) {
+            val c = buildCloudyColors(false, material = finish)
+            val card = c.surface.compositeOver(c.background)
+            assertTrue("$finish $card", contrastRatio(card, c.background) > 1.05)
+        }
+    }
+
     @Test fun oldDeleteTimerCannotCommitOrUndoANewerGesture() {
         val state = PendingPlaylistDeletes()
         val a = state.begin("one")!!

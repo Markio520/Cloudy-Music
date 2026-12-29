@@ -64,7 +64,7 @@ class LyricStylePickerTest {
                     onExtendSleepTimer = {}, onCancelSleepTimer = {}, onSetSpeed = { _, _ -> error("speed") }, onResetSpeed = {},
                     onBindLocalLyrics = {}, onUnbindLocalLyrics = {}, onSetLyricFontScale = {}, onSetLyricDisplayMode = {},
                     onRefetchLyrics = { error("refetch") }, onCopyLyricsFeedback = {}, onOpenAudioEffects = {}, onDownloadTrack = {},
-                    onAddToPlaylist = {}, onUpdateLyricsPrefs = { prefs = it(prefs) }, onTryLyricStyle = { tried += it },
+                    onUpdateLyricsPrefs = { prefs = it(prefs) }, onTryLyricStyle = { tried += it },
                 )
             }
         }

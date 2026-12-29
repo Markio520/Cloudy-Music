@@ -16,16 +16,22 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.util.AtomicFile
-import android.view.View
+import android.content.res.ColorStateList
+import android.os.Build
 import android.widget.RemoteViews
 import androidx.annotation.LayoutRes
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.MainActivity
 import com.markio520.cloudymusic.R
+import com.markio520.cloudymusic.model.AccentPreset
 import com.markio520.cloudymusic.playback.PlaybackUiState
+import com.markio520.cloudymusic.ui.theme.CoverPaletteExtractor
+import com.markio520.cloudymusic.ui.theme.buildCloudyColors
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -209,7 +215,7 @@ object CloudyWidgetUpdater {
                     coverFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.WEBP, 90, it) }
                 }
             },
-            draw = { state, cover -> withContext(Dispatchers.Main.immediate) { push(app, state, cover) } },
+            draw = { state, cover -> push(app, state, cover) },
         )
     }
 
@@ -247,6 +253,8 @@ object CloudyWidgetUpdater {
     /** 画出当前歌曲。封面还没取到时先画其余内容，取到后自己补上。 */
     internal suspend fun show(context: Context, state: PlaybackUiState, isFavorite: Boolean) {
         val track = state.currentTrack
+        val live = (context.applicationContext as? CloudyApp)?.playback?.state?.value
+        val source = live?.takeIf { it.currentTrack?.identityKey == track?.identityKey } ?: state
         updates(context).update {
             if (track == null) WidgetState() else WidgetState(
                 trackKey = track.identityKey,
@@ -257,7 +265,16 @@ object CloudyWidgetUpdater {
                 playing = state.isPlaying,
                 favorite = isFavorite,
                 progress = widgetProgress(state.positionMs, state.durationMs),
+                lyric = widgetLyric(source, lyricOffsetMs),
             )
+        }
+    }
+
+    internal fun refreshTheme(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        scope.launch {
+            val manager = AppWidgetManager.getInstance(context) ?: return@launch
+            if (activeSpecs(context, manager).isNotEmpty()) redraw(context)
         }
     }
 
@@ -267,7 +284,10 @@ object CloudyWidgetUpdater {
         val live = (context.applicationContext as? CloudyApp)?.playback?.state?.value
         updates(context).update { shown ->
             if (live?.currentTrack?.identityKey != shown.trackKey) shown
-            else shown.copy(playing = live.isPlaying, progress = widgetProgress(live.positionMs, live.durationMs))
+            else shown.copy(
+                playing = live.isPlaying, progress = widgetProgress(live.positionMs, live.durationMs),
+                lyric = widgetLyric(live, lyricOffsetMs),
+            )
         }
     }
 
@@ -275,10 +295,35 @@ object CloudyWidgetUpdater {
     internal fun updateProgress(context: Context, state: PlaybackUiState) {
         val key = state.currentTrack?.identityKey ?: return
         val manager = AppWidgetManager.getInstance(context) ?: return
-        if (activeSpecs(context, manager).isEmpty()) return
         scope.launch {
-            updates(context).update { shown ->
-                if (shown.trackKey == key) shown.copy(progress = widgetProgress(state.positionMs, state.durationMs)) else shown
+            if (activeSpecs(context, manager).isEmpty()) {
+                largeActive = false
+                return@launch
+            }
+            updates(context).update(skipUnchanged = true) { shown ->
+                if (shown.trackKey == key) shown.copy(
+                    progress = widgetProgress(state.positionMs, state.durationMs),
+                    lyric = widgetLyric(state, lyricOffsetMs),
+                ) else shown
+            }
+        }
+    }
+
+    @Volatile private var largeActive = false
+    @Volatile private var lyricOffsetMs = 0L
+    private var lastLyricCheck = 0L
+
+    /** Called on the existing playback ticker. No new timer, disk writes or per-frame binder calls. */
+    internal fun updateLyric(context: Context, state: PlaybackUiState, now: Long) {
+        if (!largeActive || now - lastLyricCheck < 900L) return
+        lastLyricCheck = now
+        val shown = pushed?.first ?: return
+        if (shown.trackKey != state.currentTrack?.identityKey) return
+        val lyric = widgetLyric(state, lyricOffsetMs)
+        if (shown.lyric == lyric) return
+        scope.launch {
+            updates(context).update(skipUnchanged = true) {
+                if (it.trackKey == shown.trackKey) it.copy(lyric = lyric) else it
             }
         }
     }
@@ -294,18 +339,51 @@ object CloudyWidgetUpdater {
 
     @Volatile private var pushed: Pair<WidgetState, Boolean>? = null
 
+    /** Android 12+ launchers choose the matching tint on day/night changes. */
+    private fun progressColors(context: Context, cover: Bitmap?): Pair<Int, Int>? {
+        val app = context.applicationContext as? CloudyApp ?: return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        val preset = app.repository.getAccentPreset()
+        val custom = if (preset == AccentPreset.CUSTOM) Color(app.repository.getCustomAccent()) else null
+        val palette = if (preset == AccentPreset.COVER) CoverPaletteExtractor.extractFromBitmap(cover) else null
+        fun tint(dark: Boolean) = buildCloudyColors(
+            dark, preset, coverAccentLight = palette?.accentLight,
+            coverAccentDark = palette?.accentDark, customAccent = custom,
+        ).accent.toArgb()
+        return tint(false) to tint(true)
+    }
+
     private fun push(context: Context, state: WidgetState, cover: Bitmap?) {
         val manager = AppWidgetManager.getInstance(context) ?: return
-        val onlyProgress = pushed?.let { (before, hadCover) ->
-            before != state && before.copy(progress = state.progress) == state && hadCover == (cover != null)
-        } == true
-        for ((spec, ids) in activeSpecs(context, manager)) {
-            if (onlyProgress) {
+        val active = activeSpecs(context, manager)
+        largeActive = active.any { it.first.hasFavoriteAndAlbum }
+        if (active.isEmpty()) return
+        val before = pushed?.takeIf { it.second == (cover != null) }?.first
+        val partial = before != null && before != state &&
+            before.copy(progress = state.progress, lyric = state.lyric) == state
+        val colors = if (partial) null else progressColors(context, cover)
+        if (!partial && largeActive) {
+            val app = context.applicationContext as? CloudyApp
+            lyricOffsetMs = app?.repository?.loadLyricsPrefs()?.offsetFor(state.trackKey) ?: 0L
+        }
+        for ((spec, ids) in active) {
+            if (partial) {
+                val progressChanged = before?.progress != state.progress
+                val lineChanged = spec.hasFavoriteAndAlbum && before?.caption != state.caption
+                if (!progressChanged && !lineChanged) continue
                 val views = RemoteViews(context.packageName, spec.layoutRes)
-                views.setProgressBar(R.id.widget_progress, 1000, state.progress, false)
+                if (progressChanged) views.setProgressBar(R.id.widget_progress, 1000, state.progress, false)
+                if (lineChanged) views.setTextViewText(R.id.widget_album, state.caption)
                 manager.partiallyUpdateAppWidget(ids, views)
             } else {
-                manager.updateAppWidget(ids, buildRemoteViews(context, spec, state, cover))
+                val views = buildRemoteViews(context, spec, state, cover)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && colors != null) {
+                    views.setColorStateList(
+                        R.id.widget_progress, "setProgressTintList",
+                        ColorStateList.valueOf(colors.first), ColorStateList.valueOf(colors.second),
+                    )
+                }
+                manager.updateAppWidget(ids, views)
             }
         }
         pushed = state to (cover != null)
@@ -325,7 +403,7 @@ object CloudyWidgetUpdater {
         val subtitle = when {
             !state.hasTrack -> if (spec.hasPrevNext) "轻触打开播放器" else "轻触打开"
             state.artist.isNotBlank() -> state.artist
-            else -> "未知艺术家"
+            else -> com.markio520.cloudymusic.model.UNKNOWN_ARTIST
         }
         views.setTextViewText(R.id.widget_title, title)
         views.setTextViewText(R.id.widget_subtitle, subtitle)
@@ -367,18 +445,19 @@ object CloudyWidgetUpdater {
 
         // 大尺寸：专辑 / 品牌标签与红心收藏
         if (spec.hasFavoriteAndAlbum) {
-            val albumLabel = state.album.ifBlank { "Cloudy" }
-            views.setTextViewText(R.id.widget_album, albumLabel)
+            views.setTextViewText(R.id.widget_album, state.caption)
 
             val liked = state.favorite && state.hasTrack
-            views.setViewVisibility(R.id.widget_btn_fav, if (liked) View.GONE else View.VISIBLE)
-            views.setViewVisibility(R.id.widget_btn_fav_on, if (liked) View.VISIBLE else View.GONE)
-            for (id in intArrayOf(R.id.widget_btn_fav, R.id.widget_btn_fav_on)) {
-                views.setOnClickPendingIntent(
-                    id,
-                    actionPendingIntent(context, spec.providerClass, ACTION_WIDGET_TOGGLE_FAV, 104),
-                )
-            }
+            views.setImageViewResource(
+                R.id.widget_btn_fav, if (liked) R.drawable.widget_heart_filled else R.drawable.widget_heart_outline,
+            )
+            views.setContentDescription(
+                R.id.widget_btn_fav, context.getString(if (liked) R.string.widget_unlike else R.string.widget_like),
+            )
+            views.setOnClickPendingIntent(
+                R.id.widget_btn_fav,
+                actionPendingIntent(context, spec.providerClass, ACTION_WIDGET_TOGGLE_FAV, 104),
+            )
         }
 
         // 点击小组件主体进入播放页

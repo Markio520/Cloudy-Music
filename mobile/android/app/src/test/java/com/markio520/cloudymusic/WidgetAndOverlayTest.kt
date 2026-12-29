@@ -20,6 +20,7 @@ import com.markio520.cloudymusic.ui.player.wordProgress
 import com.markio520.cloudymusic.widget.CloudyWidgetUpdater
 import com.markio520.cloudymusic.widget.WidgetState
 import com.markio520.cloudymusic.widget.WidgetUpdates
+import com.markio520.cloudymusic.widget.widgetLyric
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -103,6 +104,28 @@ class WidgetAndOverlayTest {
     private fun playing(positionMs: Long, isPlaying: Boolean = true) = PlaybackUiState(
         currentTrack = TrackItem(identityKey = "t", title = "Title", artist = "Artist"), lyrics = lyrics, positionMs = positionMs, isPlaying = isPlaying,
     )
+
+    @Test
+    fun widgetUsesOneTimedLineAndFallsBackBetweenLines() {
+        assertEquals("", widgetLyric(playing(500L), 0L))
+        assertEquals("one", widgetLyric(playing(1_500L), 0L))
+        assertEquals("two", widgetLyric(playing(1_500L), 2_000L))
+        assertEquals("", widgetLyric(playing(4_500L), 0L))
+        assertEquals("", widgetLyric(playing(9_500L).copy(lyricsPlain = true), 0L))
+        val track = song("a").copy(album = "album")
+        assertEquals("album", track.caption)
+        assertEquals("line", track.copy(lyric = "line").caption)
+        assertEquals(track, WidgetState.fromJson(track.copy(lyric = "line").toJson()))
+    }
+
+    @Test
+    fun widgetLyricOnlyRedrawsWhenChangedAndDoesNotPersist() = runTest {
+        val home = Home(backgroundScope) { null }
+        home.updates.update { song("a").copy(coverUri = "") }
+        repeat(2) { home.updates.update(skipUnchanged = true) { it.copy(lyric = "live") } }
+        assertEquals(2, home.drawn.size)
+        assertEquals("", home.stored.lyric)
+    }
 
     @Test
     fun floatingLineFollowsPositionAndOffset() {

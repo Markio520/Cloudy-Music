@@ -12,7 +12,6 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -66,6 +65,7 @@ data class PlaybackUiState(
     val isActive: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playMode: PlayMode = PlayMode.SEQUENTIAL,
     val playbackSpeed: Float = 1.0f,
@@ -82,6 +82,8 @@ data class PlaybackUiState(
     val queueTotalDurationMs: Long = 0L,
     val fadeOnPlayPause: Boolean = true,
     val playSource: String = ListeningPlaySources.OTHER,
+    /** Media3's full permutation in queue indices. Empty until the matching timeline arrives. */
+    val shuffleOrder: List<Int> = emptyList(),
 )
 
 /** [label] says what was done, [id] tells one change from the next. */
@@ -102,9 +104,11 @@ internal data class QueueUndoSnapshot(
 internal fun PlaybackUiState.restoringQueue(snapshot: QueueUndoSnapshot, keep: Int?): PlaybackUiState =
     copy(
         queue = snapshot.queue,
+        shuffleOrder = snapshot.shuffle?.second?.toList().orEmpty(),
         currentIndex = keep ?: snapshot.currentIndex,
         currentTrack = if (keep != null) snapshot.queue[keep] else currentTrack,
         positionMs = if (keep != null) positionMs else snapshot.positionMs,
+        bufferedPositionMs = if (keep != null) bufferedPositionMs else 0L,
         playSource = snapshot.playSource,
         queueTotalDurationMs = snapshot.queue.totalDurationMs(),
         errorMessage = if (keep != null) errorMessage else null,
@@ -123,6 +127,7 @@ internal data class QueueInsertResult(
     val currentIndex: Int,
     val removedIndices: List<Int>,
     val inserted: List<TrackItem>,
+    val insertionIndex: Int,
 )
 
 internal data class QueueReorderResult(
@@ -156,6 +161,7 @@ class PlaybackController(
     private val streams: QueueStreams = QueueStreams(
         CoroutineScope(scope.coroutineContext + Dispatchers.IO),
         downloaded = { it.localFileUri() ?: downloadedFile(it.identityKey) },
+        elapsedMs = SystemClock::elapsedRealtime,
         resolve = { repository.resolveDeclarativeTrack(it, skippedSources(it.identityKey)) },
     )
     private val storageErrors = CoroutineExceptionHandler { _, error ->
@@ -174,7 +180,7 @@ class PlaybackController(
     private var lastSavedAt = 0L
     private fun skippedSources(key: String): Set<String> = streams.skippedSources(key)
 
-    private var retried = false
+    private val streamRetry = StreamRetry()
     private var recorded = false
     private var consecutiveFailureCount = 0
     private var lastHandledFailureTrackKey: String? = null
@@ -202,6 +208,9 @@ class PlaybackController(
     // Insertions meant to follow the current song, as the player will see them: at the end of the list
     // they look the same as songs added to the end of the queue.
     private val nextInsertions = ArrayDeque<Pair<Int, Int>>()
+    // Contiguous rows explicitly requested next, including the current song as anchor.
+    private var scheduled = IntRange.EMPTY
+    private var restoringShuffleMode = false
 
     /** Set by the activity and the floating lyrics: how fine the position updates need to be. */
     var screenVisible = false
@@ -330,6 +339,7 @@ class PlaybackController(
                     }
                 }
                 stopWaitingForNetwork()
+                streamRetry.retried = false
                 consecutiveFailureCount = 0
                 lastHandledFailureTrackKey = null
                 _state.update { it.copy(isPlaying = true, errorMessage = null, recoveryHint = null) }
@@ -381,10 +391,15 @@ class PlaybackController(
             _state.update {
                 it.copy(
                     isBuffering = isBuffering,
+                    bufferedPositionMs = ctrl.bufferedPosition.coerceAtLeast(0L),
                     durationMs = duration ?: it.durationMs,
                 )
             }
             if (playbackState == Player.STATE_READY) {
+                if (preparedOnly) {
+                    streamRetry.retried = false
+                    networkWaitSince = null
+                }
                 current(ctrl)?.let { track ->
                     useSpeedOf(ctrl, duration ?: track.durationMs)
                     maybeRestoreLongAudioResume(ctrl, track)
@@ -428,8 +443,9 @@ class PlaybackController(
             // A downloaded file that does not play falls back to the online song, which keeps its own retry.
             if (track.usesRemoteStream() && streams.skipLocalFile(track.identityKey)) {
                 resolveCurrent(ctrl, track, retry = true)
-            } else if (track.usesRemoteStream() && !retried && error.errorCode in retryableErrors) {
-                retried = true
+            } else if (track.usesRemoteStream() && error.errorCode in retryableErrors &&
+                streamRetry.tryRefresh(SystemClock.elapsedRealtime())
+            ) {
                 streams.invalidate(track.identityKey)
                 resolveCurrent(ctrl, track, retry = true)
             } else if (track.usesRemoteStream() && otherSourceMayHelp(error.errorCode) && streams.skipSource(track.identityKey)) {
@@ -477,6 +493,7 @@ class PlaybackController(
                 check(ctrl.isConnected)
                 controller = ctrl
                 nextInsertions.clear()
+                scheduled = IntRange.EMPTY
                 playerListener = listenerFor(ctrl).also(ctrl::addListener)
                 if (ctrl.mediaItemCount > 0) {
                     transition(ctrl, reconnecting = true)
@@ -538,6 +555,7 @@ class PlaybackController(
                         // Strictly stay paused on restore (never auto-play on launch).
                         ctrl.playWhenReady = false
                         pendingShuffle = shuffle
+                        restoringShuffleMode = shuffle != null && !ctrl.shuffleModeEnabled
                         ctrl.setMediaItems(restored.map(::buildMediaItem), index, position)
                         applyPlayMode(ctrl, snap.playMode)
                         applyPlaybackParameters(ctrl, speed, prefs.preservePitch)
@@ -579,6 +597,7 @@ class PlaybackController(
         queueSource = _state.value.reconnectedSource(queue)
         _state.value = PlaybackUiState(
             queue = proAudioProvider()?.applyTagOverrides(queue) ?: queue,
+            shuffleOrder = shuffleNow?.takeIf { it.first == queue.map { track -> track.identityKey } }?.second?.toList().orEmpty(),
             playSource = queueSource,
             playMode = mode,
             playbackSpeed = activeSpeed,
@@ -642,13 +661,13 @@ class PlaybackController(
 
     // All commands await the same connection. Only the last selection made during
     // startup can take effect, without a fixed delay or a second service binding.
-    private fun select(command: (MediaController) -> Unit) {
+    private fun select(enqueue: Boolean = false, command: (MediaController) -> Unit) {
         notePlaybackControl()
-        selectionJob?.cancel()
+        if (!enqueue) selectionJob?.cancel()
         connect()
         val ready = connection ?: return
         if (controller == null) _state.update { it.copy(isBuffering = true, errorMessage = null, recoveryHint = null) }
-        selectionJob = scope.launch {
+        val job = scope.launch {
             try {
                 val connected = ready.await()
                 if (controller === connected && connected.isConnected) command(connected)
@@ -658,6 +677,7 @@ class PlaybackController(
                 fail("播放未能开始，请重试", "请检查音频文件或网络连接")
             }
         }
+        if (!enqueue) selectionJob = job
     }
 
     /**
@@ -686,6 +706,7 @@ class PlaybackController(
             val reuse = ctrl.mediaItemCount == tracks.size &&
                 (if (position == null) st.queue.sameQueue(tracks) else st.queue.samePlaybackMedia(tracks))
             val newSource = ListeningPlaySources.normalize(source)
+            scheduled = IntRange.EMPTY
             if (reuse) {
                 queueSource = newSource
                 _state.update { it.copy(playSource = newSource) }
@@ -698,9 +719,13 @@ class PlaybackController(
                 queueSource = newSource
                 leavingKey = null
                 persistOnlineTracks(queue)
+                if (st.playMode == PlayMode.SHUFFLE) {
+                    pendingShuffle = queue.map { it.identityKey } to initialShuffleOrder(queue.size, index)
+                }
                 _state.update {
                     it.copy(
                         queue = queue,
+                        shuffleOrder = emptyList(),
                         playSource = newSource,
                         currentTrack = if (position != null && queue[index].identityKey == it.currentTrack?.identityKey) {
                             queue[index]
@@ -742,8 +767,8 @@ class PlaybackController(
         stopWaitingForNetwork()
         _state.update { it.copy(errorMessage = null, recoveryHint = null) }
         if (ctrl.playbackState == Player.STATE_IDLE) {
-            if (ctrl.playerError != null || retried) {
-                retried = false
+            if (ctrl.playerError != null || streamRetry.retried) {
+                streamRetry.reset()
                 current(ctrl)?.let { streams.invalidate(it.identityKey) }
             }
             ctrl.prepare()
@@ -795,15 +820,33 @@ class PlaybackController(
     }
 
     private fun buildMediaItem(track: TrackItem): MediaItem {
-        val metadata = MediaMetadata.Builder()
-            .setTitle(track.title)
-            .setArtist(track.artist)
-            .setAlbumTitle(track.album)
-            .apply { if (track.coverUri.isNotBlank()) setArtworkUri(Uri.parse(track.coverUri)) }
-            .build()
+        val metadata = track.mediaMetadataBuilder().build()
         return MediaItem.Builder().setMediaId(track.identityKey).setUri(track.playbackUri()).setMediaMetadata(metadata)
             .apply { track.clipping()?.let(::setClippingConfiguration) }
             .build()
+    }
+
+    /** Update every occurrence without replacing its media URI, clipping or playback position. */
+    internal fun onTagsChanged(edited: TrackItem) {
+        val state = _state.value
+        val rows = state.queue.indices.filter { state.queue[it].identityKey == edited.identityKey }
+        if (rows.isEmpty()) return
+        val queue = state.queue.toMutableList()
+        for (i in rows) {
+            queue[i] = queue[i].copy(
+                title = edited.title, artist = edited.artist, album = edited.album, coverUri = edited.coverUri,
+                trackNumber = edited.trackNumber, totalTrackCount = edited.totalTrackCount, year = edited.year,
+            )
+        }
+        _state.update { it.copy(queue = queue, currentTrack = if (it.currentIndex in rows) queue[it.currentIndex] else it.currentTrack) }
+        controller?.let { ctrl ->
+            for (i in rows) {
+                if (i < ctrl.mediaItemCount && ctrl.getMediaItemAt(i).mediaId == edited.identityKey) {
+                    ctrl.replaceMediaItem(i, buildMediaItem(queue[i]))
+                }
+            }
+        }
+        persistSnapshot()
     }
 
     private fun TrackItem.usesRemoteStream(): Boolean = rawSourceJson.isNotBlank()
@@ -856,7 +899,11 @@ class PlaybackController(
     }
 
     private fun prepareExternalQueue(tracks: List<TrackItem>, source: String) {
-        _state.update { it.copy(queue = tracks, queueTotalDurationMs = tracks.totalDurationMs(), playSource = source) }
+        scheduled = IntRange.EMPTY
+        val order = shuffleNow?.takeIf { it.first == tracks.map { track -> track.identityKey } }?.second?.toList().orEmpty()
+        _state.update {
+            it.copy(queue = tracks, shuffleOrder = order, queueTotalDurationMs = tracks.totalDurationMs(), playSource = source)
+        }
     }
 
     internal fun applyExternalEdit(ids: List<String>, additions: List<TrackItem>, index: Int) {
@@ -904,6 +951,7 @@ class PlaybackController(
 
     private fun transition(ctrl: MediaController, reconnecting: Boolean = false, completedPrevious: Boolean = false) {
         val track = current(ctrl) ?: return
+        scheduled = scheduled.remainingAfter(ctrl.currentMediaItemIndex)
         val previousState = _state.value
         val previousTrack = previousState.currentTrack
         if (completedPrevious && previousTrack != null) {
@@ -919,7 +967,7 @@ class PlaybackController(
         }
         streamJob?.cancel()
         lyricJob?.cancel()
-        retried = false
+        streamRetry.reset()
         lastHandledFailureTrackKey = null
         if (!reconnecting && previousTrack?.identityKey != track.identityKey) stopWaitingForNetwork()
         // A source left out for a song gets another chance the next time it is played.
@@ -946,6 +994,7 @@ class PlaybackController(
                 isActive = ctrl.runsOrLoads(),
                 isBuffering = isBuffering,
                 positionMs = ctrl.currentPosition.coerceAtLeast(0L),
+                bufferedPositionMs = ctrl.bufferedPosition.coerceAtLeast(0L),
                 durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: track.durationMs,
                 lyrics = emptyList(),
                 errorMessage = null,
@@ -982,7 +1031,7 @@ class PlaybackController(
                 // let ResolvingDataSource -> onPlayerError own the single retry and failure path
                 // so a single track failure is never double-counted.
                 if (retry || ctrl.playbackState == Player.STATE_IDLE || !ctrl.playWhenReady) {
-                    retried = true
+                    streamRetry.retried = true
                     handleUnrecoverableTrackFailure(
                         ctrl = ctrl,
                         track = track,
@@ -1049,6 +1098,8 @@ class PlaybackController(
     }
 
     private fun giveUpOn(ctrl: MediaController, message: String, recoveryHint: String) {
+        // A background refresh may prepare the same song, never skip ahead and start another one.
+        if (preparedOnly) return fail(message, recoveryHint)
         consecutiveFailureCount++
         val queueSize = _state.value.queue.size
         if (shouldAutoSkipAfterFailure(consecutiveFailureCount, queueSize, ctrl.hasNextMediaItem(), ctrl.repeatMode)) {
@@ -1145,11 +1196,11 @@ class PlaybackController(
             }
             NetworkBack.ASK -> select { ctrl ->
                 // Loading brings the paused media notification back, and a tap there may start playback.
-                stopWaitingForNetwork()
+                unregisterNetworkWait()
                 val track = current(ctrl) ?: return@select
                 consecutiveFailureCount = 0
                 lastHandledFailureTrackKey = null
-                retried = false
+                streamRetry.reset()
                 streams.invalidate(track.identityKey)
                 preparedOnly = true
                 fail("网络已恢复", "点播放继续《${track.title}》")
@@ -1167,7 +1218,7 @@ class PlaybackController(
         val track = current(ctrl) ?: return@select
         consecutiveFailureCount = 0
         lastHandledFailureTrackKey = null
-        retried = false
+        streamRetry.reset()
         streams.invalidate(track.identityKey)
         _state.update { it.copy(errorMessage = null, recoveryHint = null, isBuffering = true) }
         if (track.usesRemoteStream()) {
@@ -1215,7 +1266,7 @@ class PlaybackController(
         context.getSystemService(AudioManager::class.java)?.mode.let { it != null && it != AudioManager.MODE_NORMAL }
 
     private fun mayRecover(ctrl: MediaController): Boolean =
-        !preparedOnly && canRecoverPlayback(ctrl.playWhenReady, ctrl.playbackSuppressionReason, inCall())
+        canRefreshStream(preparedOnly, ctrl.playWhenReady, ctrl.playbackSuppressionReason, inCall())
 
     private fun playTap(ctrl: MediaController): PlayTap = playTapAction(
         playWhenReady = ctrl.playWhenReady,
@@ -1236,8 +1287,8 @@ class PlaybackController(
             val targetPos = positionMs.coerceIn(0L, duration ?: Long.MAX_VALUE)
             cancelResumeForCurrent()
             listenTracker.onSeek(targetPos)
-            _state.update { it.copy(positionMs = targetPos) }
             ctrl.seekTo(targetPos)
+            _state.update { it.copy(positionMs = targetPos, bufferedPositionMs = ctrl.bufferedPosition.coerceAtLeast(0L)) }
             persistSnapshot()
             saveLongAudioProgressForCurrent()
             com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
@@ -1513,41 +1564,25 @@ class PlaybackController(
         if (!track.playable) return notice("待匹配，请先添加对应音频并重新导入歌单")
         consecutiveFailureCount = 0
         lastHandledFailureTrackKey = null
+        if (!now) return scheduleNext(listOf(track), notice)
         select { ctrl ->
             val old = _state.value.queue
             val current = if (old.isEmpty()) -1 else ctrl.currentMediaItemIndex
             val from = old.matchForInsert(current, track)
             val queue = old.insertNext(current, track)
-            val target = if (from >= 0 && (from == current || from == current + 1)) from
-            else if (from in 0 until current) current else current + 1
-            if (ctrl.shuffleModeEnabled && from >= 0 && from != current && !now) {
-                if (ctrl.nextMediaItemIndex == from) return@select notice("已是下一首")
-                // QueueShuffleOrder places a single insertion after the preceding item.
-                // A move alone can keep the previous random successor.
-                val item = ctrl.getMediaItemAt(from)
-                ctrl.removeMediaItem(from)
-                nextInsertions += target to 1
-                ctrl.addMediaItem(target, item)
-                _state.update {
-                    it.copy(
-                        queue = queue,
-                        currentIndex = ctrl.currentMediaItemIndex,
-                        queueTotalDurationMs = queue.totalDurationMs(),
-                    )
-                }
-                persistSnapshot()
-                return@select notice("已安排下一首播放")
+            val target = when {
+                queue === old -> from
+                from in 0 until current -> current
+                else -> current + 1
             }
-            if (queue === old && !now) {
-                notice(if (target == current) "当前正在播放此曲" else "已是下一首")
-                return@select
-            }
+            scheduled = IntRange.EMPTY
             if (queue !== old) {
                 forgetUndo()
                 persistOnlineTracks(listOf(track))
                 _state.update {
                     it.copy(
                         queue = queue,
+                        shuffleOrder = emptyList(),
                         currentIndex = (target - 1).coerceAtLeast(0),
                         queueTotalDurationMs = queue.totalDurationMs(),
                     )
@@ -1557,35 +1592,52 @@ class PlaybackController(
                     ctrl.addMediaItem(target, buildMediaItem(track))
                 } else ctrl.moveMediaItem(from, target)
             }
-            if (now || old.isEmpty()) playIndex(ctrl, target)
-            else notice("已安排下一首播放")
+            playIndex(ctrl, target)
             persistSnapshot()
         }
     }
 
-    /** Schedules all [tracks] right after the current song, in the given order, as one queue change. */
     fun insertAllNext(tracks: List<TrackItem>, notice: (String) -> Unit) {
         val playable = tracks.filter { it.playable }
         if (playable.isEmpty()) return notice("所选歌曲均无法播放")
-        select { ctrl ->
+        scheduleNext(playable, notice)
+    }
+
+    private fun scheduleNext(tracks: List<TrackItem>, notice: (String) -> Unit) {
+        select(enqueue = true) { ctrl ->
             val old = _state.value.queue
-            val result = old.insertAllNext(if (old.isEmpty()) -1 else ctrl.currentMediaItemIndex, playable)
-            if (result.inserted.isEmpty()) return@select notice("当前正在播放此曲")
+            val current = if (old.isEmpty()) -1 else ctrl.currentMediaItemIndex
+            val tail = scheduled.remainingAfter(current).lastOrNull() ?: current
+            val result = old.insertAllNext(current, tracks, tail)
+            if (result.inserted.isEmpty()) {
+                return@select notice(if (tracks.all { it.identityKey == old.getOrNull(current)?.identityKey }) {
+                    "当前正在播放此曲"
+                } else "已安排下一首播放")
+            }
+            val target = result.insertionIndex
+            val block = result.currentIndex.coerceAtLeast(0)..(target + result.inserted.lastIndex)
+            // An already-adjacent row still reserves its place ahead of later requests.
+            if (!ctrl.shuffleModeEnabled && result.queue == old) {
+                scheduled = block
+                return@select notice("已安排下一首播放")
+            }
             forgetUndo()
             persistOnlineTracks(result.inserted)
             _state.update {
                 it.copy(
                     queue = result.queue,
+                    shuffleOrder = emptyList(),
                     currentIndex = result.currentIndex.coerceAtLeast(0),
                     queueTotalDurationMs = result.queue.totalDurationMs(),
                 )
             }
             result.removedIndices.asReversed().forEach(ctrl::removeMediaItem)
-            nextInsertions += result.currentIndex + 1 to result.inserted.size
-            ctrl.addMediaItems(result.currentIndex + 1, result.inserted.map(::buildMediaItem))
+            nextInsertions += target to result.inserted.size
+            ctrl.addMediaItems(target, result.inserted.map(::buildMediaItem))
             if (old.isEmpty()) playIndex(ctrl, 0)
+            scheduled = block
             persistSnapshot()
-            notice("已将 ${result.inserted.size} 首歌曲加入下一首播放")
+            notice(if (tracks.size == 1) "已安排下一首播放" else "已将 ${result.inserted.size} 首歌曲加入下一首播放")
         }
     }
 
@@ -1608,6 +1660,9 @@ class PlaybackController(
             persistOnlineTracks(newTracks)
             if (old.isEmpty()) {
                 val st = _state.value
+                if (st.playMode == PlayMode.SHUFFLE) {
+                    pendingShuffle = appended.map { it.identityKey } to initialShuffleOrder(appended.size, 0)
+                }
                 _state.update {
                     it.copy(
                         queue = appended,
@@ -1628,6 +1683,7 @@ class PlaybackController(
                 _state.update {
                     it.copy(
                         queue = appended,
+                        shuffleOrder = emptyList(),
                         queueTotalDurationMs = appended.totalDurationMs(),
                     )
                 }
@@ -1641,11 +1697,13 @@ class PlaybackController(
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val st = _state.value
         val reordered = reorderQueue(st.queue, st.currentIndex, fromIndex, toIndex) ?: return
+        scheduled = IntRange.EMPTY
         notePlaybackControl()
         forgetUndo()
         _state.update {
             it.copy(
                 queue = reordered.queue,
+                shuffleOrder = emptyList(),
                 currentIndex = reordered.currentIndex,
                 currentTrack = reordered.queue.getOrNull(reordered.currentIndex),
             )
@@ -1713,6 +1771,10 @@ class PlaybackController(
         val st = _state.value
         val result = removeRowsAt(st.queue, st.currentIndex, rows.toSet())
         val removedCurrent = st.currentIndex in rows
+        scheduled = if (removedCurrent || st.currentIndex !in scheduled) IntRange.EMPTY else {
+            val last = scheduled.last
+            result.currentIndex..(last - result.removedIndices.count { it <= last })
+        }
         if (undoLabel != null) rememberForUndo(undoLabel, removedCurrent, result.removedIndices) else forgetUndo()
         if (result.queue.isEmpty()) {
             emptyQueue()
@@ -1725,6 +1787,7 @@ class PlaybackController(
             _state.update {
                 it.copy(
                     queue = result.queue,
+                    shuffleOrder = emptyList(),
                     currentIndex = result.currentIndex,
                     currentTrack = if (removedCurrent) it.currentTrack else result.queue[result.currentIndex],
                     queueTotalDurationMs = result.queue.totalDurationMs(),
@@ -1739,9 +1802,11 @@ class PlaybackController(
             _state.update {
                 it.copy(
                     queue = result.queue,
+                    shuffleOrder = emptyList(),
                     currentIndex = result.currentIndex,
                     currentTrack = track,
                     positionMs = if (removedCurrent) 0L else it.positionMs,
+                    bufferedPositionMs = if (removedCurrent) 0L else it.bufferedPositionMs,
                     durationMs = if (removedCurrent) track.durationMs else it.durationMs,
                     lyrics = if (removedCurrent) emptyList() else it.lyrics,
                     queueTotalDurationMs = result.queue.totalDurationMs(),
@@ -1754,6 +1819,7 @@ class PlaybackController(
     }
 
     private fun emptyQueue(clearPlayer: Boolean = true) {
+        scheduled = IntRange.EMPTY
         queueSource = ListeningPlaySources.OTHER
         explicitStart = null
         pendingResume.cancel()
@@ -1774,12 +1840,14 @@ class PlaybackController(
             it.copy(
                 currentTrack = null,
                 queue = emptyList(),
+                shuffleOrder = emptyList(),
                 playSource = ListeningPlaySources.OTHER,
                 currentIndex = -1,
                 isPlaying = false,
                 isActive = false,
                 isBuffering = false,
                 positionMs = 0L,
+                bufferedPositionMs = 0L,
                 durationMs = 0L,
                 lyrics = emptyList(),
                 errorMessage = null,
@@ -1821,6 +1889,7 @@ class PlaybackController(
      */
     fun undoLastQueueChange(notice: (String) -> Unit) {
         val snap = undoSnapshot ?: return notice("没有可撤销的队列改动")
+        scheduled = IntRange.EMPTY
         forgetUndo()
         select { ctrl ->
             val st = _state.value
@@ -1954,7 +2023,7 @@ class PlaybackController(
                     if (track.rawSourceJson.isBlank()) return@withContext LocalAudioScanner.embeddedLyrics(context, track) to fromDb
                     val lyrics = repository.fetchDeclarativeLyrics(track).orEmpty()
                     if (lyrics.isNotBlank()) {
-                        withContext(writes) { repository.db.updateTrackLyrics(key, lyrics) }
+                        withContext(writes) { repository.db.storeTrackLyrics(track, lyrics) }
                     }
                     lyrics
                 }
@@ -1995,19 +2064,23 @@ class PlaybackController(
                 val isBuffering = ctrl.playbackState == Player.STATE_BUFFERING || streamJob?.isActive == true
                 listenTracker.onPlaybackStateChanged(isPlaying = ctrl.isPlaying, isBuffering = isBuffering)
                 val pos = ctrl.currentPosition.coerceAtLeast(0L)
+                if (!isFading()) sleepTimer.onTrackProgress(pos, ctrl.duration)
                 _state.update {
                     it.copy(
                         positionMs = pos,
+                        bufferedPositionMs = ctrl.bufferedPosition.coerceAtLeast(0L),
                         durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: it.durationMs,
                     )
                 }
                 val now = SystemClock.elapsedRealtime()
+                com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateLyric(context, _state.value, now)
                 if (now - lastSavedAt > 5_000L) {
                     persistSnapshot()
                     saveLongAudioProgressForCurrent()
                     com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
                 }
-                delay(progressIntervalMs(screenVisible, overlayVisible))
+                val interval = progressIntervalMs(screenVisible, overlayVisible)
+                delay(if (sleepTimer.stopsAfterThisTrack && sleepTimer.isFadingOut()) minOf(interval, 250L) else interval)
             }
         }
     }
@@ -2027,20 +2100,31 @@ class PlaybackController(
         pendingShuffle = shuffleOrderOf(timeline)
     }
 
+    /** Enabling shuffle from the app, car or notification starts a new round, except on resume. */
+    internal fun onServiceShuffleEnabled(size: Int, current: Int): IntArray? {
+        if (restoringShuffleMode) {
+            restoringShuffleMode = false
+            return null
+        }
+        if (current !in 0 until size) return null
+        val tail = scheduled.remainingAfter(current).lastOrNull()?.coerceAtMost(size - 1) ?: current
+        return initialShuffleOrder(size, current, tail)
+    }
+
     // Only the service's ExoPlayer knows the authoritative shuffle permutation.
     // Record it when the playlist changes, not on each position tick.
     internal fun onServicePlaylistChanged(timeline: Timeline): IntArray? {
         val restore = pendingShuffle
-        if (restore != null && timeline.windowCount == restore.first.size) {
-            val window = Timeline.Window()
-            if (restore.first.indices.all { timeline.getWindow(it, window).mediaItem.mediaId == restore.first[it] }) {
-                pendingShuffle = null
-                shuffleNow = restore
-                return restore.second
-            }
-        }
         val now = shuffleOrderOf(timeline) ?: return null
+        if (restore != null && restore.first == now.first) {
+            pendingShuffle = null
+            if (!restore.second.contentEquals(now.second)) return restore.second
+        }
         shuffleNow = now
+        val queue = _state.value.queue
+        if (now.first.size == queue.size && queue.indices.all { queue[it].identityKey == now.first[it] }) {
+            _state.update { it.copy(shuffleOrder = now.second.toList()) }
+        }
         // While an undo rebuilds the queue in several steps its order is still to come.
         if (pendingShuffle == null) scope.launch(writes + storageErrors) {
             repository.db.putState(SavedShuffle.KEY, SavedShuffle.encode(now.first, now.second))
@@ -2055,6 +2139,7 @@ class PlaybackController(
     }
 
     fun release() {
+        restoringShuffleMode = false
         notePlaybackControl()
         explicitStart = null
         pendingResume.cancel()
@@ -2113,6 +2198,8 @@ class PlaybackController(
         )
 
         val retryableErrors = setOf(
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
             PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
@@ -2141,6 +2228,29 @@ internal fun TrackItem.localFileUri(): String? {
             it.startsWith("file:", true) && Uri.parse(it).path?.let { path -> File(path).exists() } == true
     }
 }
+
+/** One automatic refresh per failure. A momentary success must not create a rapid retry loop. */
+internal class StreamRetry {
+    var retried = false
+    private var lastRefreshMs: Long? = null
+
+    fun tryRefresh(nowMs: Long): Boolean {
+        val last = lastRefreshMs
+        if (retried || last != null && nowMs - last < 5_000L) return false
+        retried = true
+        lastRefreshMs = nowMs
+        return true
+    }
+
+    fun reset() {
+        retried = false
+        lastRefreshMs = null
+    }
+}
+
+/** Only an explicit network-recovery preparation is allowed to refresh while paused. */
+internal fun canRefreshStream(preparedOnly: Boolean, playWhenReady: Boolean, suppression: Int, inCall: Boolean): Boolean =
+    if (preparedOnly) !playWhenReady else canRecoverPlayback(playWhenReady, suppression, inCall)
 
 internal enum class NetworkBack { RESUME, ASK, EXPIRED }
 
@@ -2340,16 +2450,35 @@ internal fun List<TrackItem>.insertNext(current: Int, track: TrackItem): List<Tr
     }
 }
 
-internal fun List<TrackItem>.insertAllNext(current: Int, tracks: List<TrackItem>): QueueInsertResult {
-    val playing = getOrNull(current)?.identityKey
-    val inserted = tracks.distinctBy { it.identityKey }.filter { it.identityKey != playing }
-    val moving = inserted.mapTo(HashSet()) { it.identityKey }
-    val removed = indices.filter { it != current && moving.remove(this[it].identityKey) }
+/** Once playback leaves the scheduled block, jumping back must not revive the old requests. */
+internal fun IntRange.remainingAfter(current: Int): IntRange =
+    if (current in this && current < last) current..last else IntRange.EMPTY
+
+/** Keep the current song and all explicit next requests ahead of the randomized remainder. */
+internal fun initialShuffleOrder(size: Int, current: Int, tail: Int = current, random: Random = Random.Default): IntArray {
+    require(current in 0..tail && tail < size)
+    val reserved = tail - current + 1
+    val remaining = IntArray(size - reserved) { if (it < current) it else it + reserved }
+    remaining.shuffle(random)
+    return IntArray(reserved) { current + it } + remaining
+}
+
+internal fun List<TrackItem>.insertAllNext(current: Int, tracks: List<TrackItem>, tail: Int = current): QueueInsertResult {
+    val reserved = (current..tail).mapNotNullTo(HashSet()) { getOrNull(it)?.identityKey }
+    val inserted = tracks.distinctBy { it.identityKey }.filter { it.identityKey !in reserved }
+    val removed = if (inserted.size == 1 && getOrNull(tail + 1)?.identityKey == inserted.single().identityKey) {
+        // A duplicate before the current song must stay there if the requested copy is already next.
+        listOf(tail + 1)
+    } else {
+        val moving = inserted.mapTo(HashSet()) { it.identityKey }
+        indices.filter { it != current && moving.remove(this[it].identityKey) }
+    }
     val gone = removed.toHashSet()
     val index = current - removed.count { it < current }
     val queue = filterIndexedTo(ArrayList(size + inserted.size)) { i, _ -> i !in gone }
-    queue.addAll(index + 1, inserted)
-    return QueueInsertResult(queue, index, removed, inserted)
+    val target = index + (tail - current) + 1
+    queue.addAll(target, inserted)
+    return QueueInsertResult(queue, index, removed, inserted, target)
 }
 
 internal fun List<TrackItem>.appendUnique(additions: List<TrackItem>): List<TrackItem> {

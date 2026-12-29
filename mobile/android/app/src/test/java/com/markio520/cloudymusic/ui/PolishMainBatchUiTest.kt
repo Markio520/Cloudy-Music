@@ -53,7 +53,7 @@ class PolishMainBatchUiTest {
     @Test fun aDelayedSuccessCannotExitASecondSelectionOfTheSameTrack() {
         open()
         ui.onNodeWithText("晨光").performClick()
-        ui.onNodeWithText("加入歌单").performClick()
+        ui.onNodeWithText("加歌单").performClick()
         assertEquals(listOf(listOf("晨光")), requests)
         exit.performClick()
         enter()
@@ -62,7 +62,7 @@ class PolishMainBatchUiTest {
         ui.runOnIdle { completions.first()() }
         screen.shot("M-recent-late-320-light-140")
         exit.assertIsDisplayed()
-        ui.onNodeWithText("加入歌单").performClick()
+        ui.onNodeWithText("加歌单").performClick()
         assertEquals(2, completions.size)
         ui.runOnIdle { completions.last()() }
         ui.onNodeWithContentDescription("批量管理").assertIsDisplayed()
@@ -72,17 +72,18 @@ class PolishMainBatchUiTest {
         open()
         ui.onNodeWithText("晨光").performClick()
         screen.shot("M-recent-part-320-light-140")
-        ui.onNodeWithText("全选当前(4)").performClick()
+        ui.onNodeWithText("已选 1 / 4 首").assertIsDisplayed()
+        ui.onNodeWithText("全选").performClick()
         screen.shot("M-recent-all-320-light-140")
-        ui.onNodeWithText("加入歌单").performClick()
+        ui.onNodeWithText("加歌单").performClick()
         assertEquals(listOf("山岚", "晨光", "山岚", "薄雾"), requests.single())
         ui.onNodeWithText("取消全选").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         ui.onNodeWithText("反选").assertDoesNotExist()
         ui.onNodeWithText("取消全选").performClick()
         ui.onNodeWithText("晨光").performClick()
         ui.onNodeWithText("反选").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performClick()
-        ui.onNodeWithText("下一首播").assertHeightIsAtLeast(48.dp)
-        ui.onNodeWithText("加入歌单").performClick()
+        ui.onNodeWithText("下一首").assertHeightIsAtLeast(48.dp)
+        ui.onNodeWithText("加歌单").performClick()
         assertEquals(listOf("山岚", "山岚", "薄雾"), requests.last())
     }
 }

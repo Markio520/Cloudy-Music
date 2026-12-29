@@ -96,7 +96,7 @@ internal class LyricStage(private val screen: ComposeScreen) {
                         ),
                         position = { reported }, isFavorite = false, defaultStage = stage, swipeToSkip = true,
                         ambient = CoverPaletteExtractor.fallbackFor("preview"), onQueueChange = {}, onDismiss = {},
-                        onCycleStageStyle = {}, onTogglePlay = {}, onNext = {}, onPrevious = {},
+                        onTogglePlay = {}, onNext = {}, onPrevious = {},
                         onSeek = { seeks += it; seek(it) }, onCyclePlayMode = {}, onToggleFavorite = {}, onAddToPlaylist = {},
                         lyricsPrefs = prefs, sceneSource = scene,
                     )

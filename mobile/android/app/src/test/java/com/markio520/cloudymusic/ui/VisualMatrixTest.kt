@@ -30,7 +30,6 @@ import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.ui.components.CapsuleBottomBar
-import com.markio520.cloudymusic.ui.components.FloatingMiniPlayer
 import com.markio520.cloudymusic.ui.player.EnhancedQueueSheet
 import com.markio520.cloudymusic.ui.player.NowPlayingScreen
 import com.markio520.cloudymusic.ui.screens.CloudPairingSection
@@ -101,7 +100,7 @@ class VisualMatrixTest {
                     ) else state,
                     position = { 37_123_000L }, isFavorite = false, defaultStage = stage, swipeToSkip = true,
                     ambient = CoverPaletteExtractor.fallbackFor("sim"), onQueueChange = {}, onDismiss = {},
-                    onCycleStageStyle = {}, onTogglePlay = {}, onNext = {}, onPrevious = {}, onSeek = {},
+                    onTogglePlay = {}, onNext = {}, onPrevious = {}, onSeek = {},
                     onCyclePlayMode = {}, onToggleFavorite = {}, onAddToPlaylist = {},
                 )
             }
@@ -138,7 +137,7 @@ class VisualMatrixTest {
 
     @Test
     @Config(qualifiers = "zh-rCN-w320dp-h640dp-port-mdpi", fontScale = 1.3f)
-    fun homeAndMiniPlayer() {
+    fun homeAndCenterDisc() {
         lateinit var sink: Backdrop
         compose.setContent {
             CloudyMusicTheme(ThemePreference.LIGHT) {
@@ -147,14 +146,11 @@ class VisualMatrixTest {
                     CompositionLocalProvider(LocalSceneFallbackSink provides sink) {
                         DiscoverScreen(
                             MainUiState(libraryReady = true, localTracks = listOf(song)), HomeLibrary(), song.identityKey,
-                            false, 144.dp, SceneSource.Builtin("sunny"), false, emptyList(), null,
+                            false, 100.dp, SceneSource.Builtin("sunny"), false, emptyList(), null,
                             {}, {}, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, {}, {},
                         )
                     }
-                    Column(Modifier.align(Alignment.BottomCenter)) {
-                        FloatingMiniPlayer(song, false, { 0.45f }, {}, {}, {}, {}, bottomGap = 6.dp)
-                        CapsuleBottomBar(MainTab.HOME, {})
-                    }
+                    CapsuleBottomBar(MainTab.HOME, {}, Modifier.align(Alignment.BottomCenter), track = song, progress = { 0.45f })
                 }
             }
         }
@@ -165,7 +161,8 @@ class VisualMatrixTest {
         (entries + listOf("首页", "音乐库", "搜索", "我的")).forEach { readable(it, singleLine = true) }
         val bottoms = entries.map { compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.bottom }
         assertTrue("Entry subtitles must align: $bottoms", bottoms.max() - bottoms.min() <= 1f)
-        compose.onNodeWithContentDescription("队列").assertIsDisplayed()
+        compose.onNodeWithContentDescription("打开播放页").assertIsDisplayed()
+        compose.onNodeWithContentDescription("队列").assertDoesNotExist()
     }
 
     @Test

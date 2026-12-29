@@ -34,6 +34,9 @@ import com.markio520.cloudymusic.ui.screens.ListAction
 import com.markio520.cloudymusic.ui.screens.addEntry
 import com.markio520.cloudymusic.ui.screens.homeLibraryFlow
 import com.markio520.cloudymusic.ui.screens.letterSections
+import com.markio520.cloudymusic.ui.screens.buildLibraryListing
+import com.markio520.cloudymusic.ui.screens.folderParents
+import com.markio520.cloudymusic.ui.screens.libraryGridColumns
 import com.markio520.cloudymusic.ui.screens.libraryArtists
 import com.markio520.cloudymusic.ui.screens.libraryFormats
 import com.markio520.cloudymusic.ui.screens.listAction
@@ -52,6 +55,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryListsTest {
+    @Test
+    fun collectionIndexesUseTheDisplayedRowsAndGridAdaptsToWidth() {
+        val songs = List(24) { i ->
+            val prefix = if (i < 12) "A" else "Z"
+            TrackItem("id$i", "Title $i", "$prefix Artist $i", album = "$prefix Album $i")
+        }
+        val extra = com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata(emptyMap(), emptyMap(), emptyMap())
+        for (tab in listOf("albums", "artists")) {
+            val prefs = CategorySortFilterPrefs(LibrarySortField.TITLE, ascending = true)
+            val listing = buildLibraryListing(tab, songs, "", prefs, emptyList(), extra)
+            assertEquals(listOf('A' to 0, 'Z' to 12), listing.letters)
+        }
+        assertEquals(2, libraryGridColumns(360))
+        assertEquals(3, libraryGridColumns(640))
+        assertEquals(4, libraryGridColumns(800))
+        assertEquals(listOf("全部文件夹" to "", "A" to "A", "B" to "A/B"), folderParents("A/B/C"))
+    }
+
     @Test
     fun sortingTurnsAroundAndCountsPlays() {
         fun t(id: String) = TrackItem(id, id, "歌手")

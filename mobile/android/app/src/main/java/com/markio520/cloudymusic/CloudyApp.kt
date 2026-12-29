@@ -24,12 +24,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 
 class CloudyApp : Application(), ImageLoaderFactory {
+    internal val externalAudioCopies by lazy { com.markio520.cloudymusic.data.ExternalAudioCopies.of(this) }
 
     val coverCache: CoverCache by lazy {
         CoverCache(File(cacheDir, CacheDirectoryPolicy.COVER_CACHE_DIR), getSharedPreferences("cover_cache", MODE_PRIVATE))
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .crossfade(true)
         .components { add(LocalAudioScanner.ArtworkFetcherFactory()) }
         .diskCache { coverCache.disk }
         .build()

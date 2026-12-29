@@ -64,7 +64,7 @@ class PolishPlayerSheetReadabilityTest {
                     onSetSpeed = { s, _ -> actions += "speed/$s" }, onResetSpeed = { actions += "reset" },
                     onBindLocalLyrics = {}, onUnbindLocalLyrics = {}, onSetLyricFontScale = {},
                     onSetLyricDisplayMode = { actions += it.label }, onRefetchLyrics = { actions += "match" },
-                    onCopyLyricsFeedback = {}, onOpenAudioEffects = {}, onDownloadTrack = {}, onAddToPlaylist = {},
+                    onCopyLyricsFeedback = {}, onOpenAudioEffects = {}, onDownloadTrack = {},
                     onUpdateLyricsPrefs = { prefs = it(prefs) }, onExportLyrics = { actions += "export" },
                     loadLyricVersions = { listOf(LyricVersion("样本版本", "内嵌", "text", false, false)) },
                     loadPickedLyrics = { "text" }, onPickLyrics = { actions += it },

@@ -6,6 +6,7 @@ import com.markio520.cloudymusic.core.ImportManifest
 import com.markio520.cloudymusic.core.PlaylistImportEntry
 import com.markio520.cloudymusic.core.PlaylistImportPreview
 import com.markio520.cloudymusic.core.PlaylistMatch
+import com.markio520.cloudymusic.data.discovery.SmartDiscoveryEngine
 
 internal fun playlistFileName(displayName: String): String =
     displayName.substringBeforeLast('.').trim()
@@ -23,7 +24,7 @@ data class ImportPlan(
     val rows: List<ImportRow> = tracks.mapIndexed { i, track ->
         ImportRow(
             PlaylistImportEntry(
-                i + 1, track.title, listOf(track.artist).filter { it.isNotBlank() && it != UNKNOWN_ARTIST },
+                i + 1, track.title, listOf(track.artist).filterNot { it.isUnknownArtist() },
                 track.album, track.durationMs, track.sourceId, track.sourceKey,
             ),
             if (track.playable) ImportTrackStatus.MATCHED else ImportTrackStatus.PENDING,
@@ -34,7 +35,8 @@ data class ImportPlan(
     val pending get() = tracks.count { !it.playable }
 }
 
-internal const val UNKNOWN_ARTIST = "未知艺术家"
+internal const val UNKNOWN_ARTIST = "未知歌手"
+internal fun String.isUnknownArtist(): Boolean = isBlank() || this == UNKNOWN_ARTIST || this == "未知艺术家" || this == "<unknown>"
 private const val ARTIST_JOINER = " / "
 
 /** Same rule as Fold in the desktop importer: full-width forms, letter case and spaces do not matter. */
@@ -48,7 +50,7 @@ internal fun foldTitle(raw: String): String = buildString {
 
 /** This row as the line of a file, to look for it again. */
 internal fun ImportTrackRecord.toEntry() = PlaylistImportEntry(
-    0, rawTitle, artists().filter { it != UNKNOWN_ARTIST }, rawAlbum, durationMs, rawSourceId, rawSourceKey, path = rawPath,
+    0, rawTitle, artists().filterNot { it.isUnknownArtist() }, rawAlbum, durationMs, rawSourceId, rawSourceKey, path = rawPath,
 )
 
 internal fun TrackItem.toLibrarySong(path: String) = LibrarySong(sourceId, sourceKey, title, artist, album, durationMs, path)
@@ -236,18 +238,21 @@ internal fun TrackItem.mediaStoreAlbumId(): Long? {
         .toLongOrNull()?.takeIf { it > 0 }
 }
 
-private fun TrackItem.albumGroup(): String? {
-    if (album.isBlank() || album == "未知专辑") return null
-    mediaStoreAlbumId()?.let { return "media:$it" }
-    return listOf(album.trim(), artist.trim()).joinToString("\u001f").lowercase()
-}
+internal fun TrackItem.albumGroup(): String? =
+    SmartDiscoveryEngine.resolveAlbumKey(this).takeUnless { it == "album:unknown" }
+
+internal fun TrackItem.albumCredit(): String =
+    albumArtist.trim().takeUnless { it.isUnknownArtist() } ?: SmartDiscoveryEngine.splitArtists(artist).first()
 
 internal fun List<TrackItem>.albumsMatching(matches: List<TrackItem>): List<AlbumSummary> {
     val groups = groupBy { it.albumGroup() }
     return matches.mapNotNull { it.albumGroup() }.distinct().mapNotNull { key ->
-        val songs = groups[key] ?: return@mapNotNull null
+        val songs = groups[key]?.sortedWith(compareBy<TrackItem> { it.discNumber.coerceAtLeast(1) }
+            .thenBy { it.trackNumber.takeIf { number -> number > 0 } ?: Int.MAX_VALUE }) ?: return@mapNotNull null
         val first = songs.first()
-        AlbumSummary(first.album, if (songs.any { it.artist != first.artist }) "合辑" else first.artist,
+        val credit = first.albumCredit()
+        val compilation = key.startsWith("album:media:") && songs.any { it.albumCredit() != credit }
+        AlbumSummary(first.album, if (compilation) "合辑" else credit,
             songs.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty(), first.qualityBadge, songs)
     }
 }

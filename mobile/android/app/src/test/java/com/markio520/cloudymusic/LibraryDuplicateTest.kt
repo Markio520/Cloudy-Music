@@ -15,6 +15,8 @@ import android.provider.OpenableColumns
 import com.markio520.cloudymusic.data.CloudyRepository
 import com.markio520.cloudymusic.data.local.LibraryManager
 import com.markio520.cloudymusic.data.local.ScanFolderEntry
+import com.markio520.cloudymusic.data.local.observeExternalAudio
+import com.markio520.cloudymusic.data.local.excludedTreePath
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -60,6 +62,8 @@ class FakeMediaStore : ReadOnlyProvider() {
                 MediaStore.Audio.Media.TITLE to path.substringAfterLast('/').substringBeforeLast('.'),
                 MediaStore.Audio.Media.ARTIST to "歌手",
                 MediaStore.Audio.Media.DURATION to 200_000L,
+                MediaStore.Audio.Media.IS_RECORDING to if (path.endsWith("/voice.dsf")) 1 else 0,
+                MediaStore.Audio.Media.SIZE to if (path.endsWith("/tiny.dsf")) 1023L else 1024L,
                 MediaStore.Audio.Media.DISPLAY_NAME to path.substringAfterLast('/'),
                 MediaStore.Audio.Media.RELATIVE_PATH to path.substringBeforeLast('/') + "/",
                 MediaStore.MediaColumns.VOLUME_NAME to if (volume == "primary") "external_primary" else volume.lowercase(),
@@ -82,6 +86,7 @@ class FakeDocuments : ReadOnlyProvider() {
                     DocumentsContract.Document.COLUMN_DISPLAY_NAME to name,
                     DocumentsContract.Document.COLUMN_MIME_TYPE to if (folder) DocumentsContract.Document.MIME_TYPE_DIR else "",
                     DocumentsContract.Document.COLUMN_LAST_MODIFIED to 1_000L,
+                    DocumentsContract.Document.COLUMN_SIZE to if (name == "tiny.dsf") 1023L else 1024L,
                 )
             })
         }
@@ -123,6 +128,80 @@ class LibraryDuplicateTest {
     private fun scan(incremental: Boolean = false) = runBlocking { repo.rescanManagedFolders(incremental) }
 
     private fun library() = repo.db.getAllLocalTracks().map { "${it.identityKey.substringBeforeLast(':')}/${it.title}" }.sorted()
+
+    @Test
+    fun mediaRecordingsAndSmallFilesAreFilteredBeforeProbing() {
+        files["primary:Music/voice.dsf"] = ""
+        files["primary:Music/tiny.dsf"] = ""
+        files["primary:Music/music.dsf"] = ""
+        allowAudio()
+        val result = runBlocking {
+            com.markio520.cloudymusic.data.local.LocalAudioScanner.listMediaStore(app, minFileSizeKb = 1)
+        }
+        assertEquals(listOf("music"), result.pending.map { it.known?.title })
+        assertEquals(2, result.filteredUris.size)
+        val folder = runBlocking {
+            com.markio520.cloudymusic.data.local.LocalAudioScanner.listSafFolder(
+                app, DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", "primary:Music"),
+                com.markio520.cloudymusic.data.local.ScanConfig(minFileSizeKb = 1),
+            )
+        }
+        assertEquals(1, folder.filteredUris.size)
+        assertEquals(2, folder.pending.size)
+    }
+
+    @Test
+    fun hiddenAndNomediaFoldersSkipTheWholeSubtreeIncludingAlreadyListedFiles() {
+        files["primary:Music/visible.dsf"] = ""
+        files["primary:Music/.hidden/song.dsf"] = ""
+        files["primary:Music/drop/first.dsf"] = ""
+        files["primary:Music/drop/deeper/last.dsf"] = ""
+        files["primary:Music/drop/.nomedia"] = ""
+        addFolder("primary:Music")
+        scan()
+        assertEquals(listOf("local:saf/visible"), library())
+        files.remove("primary:Music/drop/.nomedia")
+        scan(incremental = true)
+        assertEquals(3, library().size)
+        files["primary:Music/drop/.nomedia"] = ""
+        scan(incremental = true)
+        assertEquals(listOf("local:saf/visible"), library())
+    }
+
+    @Test
+    fun safSidecarsAreCaseInsensitiveAndKeepLrcPriority() {
+        for (extension in listOf("LRC", "yrc", "SRT", "ttml")) {
+            files["primary:Music/$extension.dsf"] = ""
+            files["primary:Music/$extension.$extension"] = "synthetic-$extension"
+        }
+        files["primary:Music/LRC.yrc"] = "other"
+        addFolder("primary:Music")
+        scan()
+        val rows = repo.db.getAllLocalTracks()
+        assertEquals(4, rows.size)
+        for (song in rows) assertEquals("synthetic-${song.title}", song.lyricsText)
+        assertEquals("Music/Live", excludedTreePath("primary:Music/Live"))
+        assertEquals("Documents/Live", excludedTreePath("home:Live"))
+    }
+
+    @Test
+    fun observerReceivesExternalAudioRowsAndStopsAfterUnregister() {
+        val resolver = app.contentResolver
+        val row = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "75")
+        var calls = 0
+        val observer = requireNotNull(observeExternalAudio(resolver) { calls++ })
+        try {
+            resolver.notifyChange(row, null, android.content.ContentResolver.NOTIFY_INSERT)
+            resolver.notifyChange(row, null, android.content.ContentResolver.NOTIFY_DELETE)
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals(2, calls)
+        } finally {
+            resolver.unregisterContentObserver(observer)
+        }
+        resolver.notifyChange(row, null)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(2, calls)
+    }
 
     @Test
     fun aFolderAndTheSystemLibraryGiveOneSongPerFile() {

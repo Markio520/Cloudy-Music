@@ -11,6 +11,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 internal const val STREAM_SCHEME = "cloudy-stream"
+internal const val STREAM_URL_TTL_MS = 15 * 60_000L
 
 // The Media3 loader can ask for the next item before its transition callback.
 // Share the request and its short-lived URL with that callback and subsequent range reads.
@@ -18,9 +19,10 @@ internal class QueueStreams(
     private val scope: CoroutineScope,
     /** Address of the downloaded file of an online song, null without a readable one. */
     private val downloaded: suspend (TrackItem) -> String? = { null },
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val resolve: suspend (TrackItem) -> ResolvedStream?,
 ) {
-    private data class Lookup(val stream: ResolvedStream, val local: Boolean)
+    private data class Lookup(val stream: ResolvedStream, val resolvedAtMs: Long? = null)
     private val requests = LinkedHashMap<String, Deferred<Lookup?>>(8, 0.75f, true)
     private val localFiles = HashMap<String, String>()
     private val brokenFiles = HashMap<String, String>()
@@ -30,7 +32,36 @@ internal class QueueStreams(
 
     suspend fun get(track: TrackItem): ResolvedStream? {
         if (track.rawSourceJson.isBlank()) return null
-        val request = synchronized(requests) {
+        val key = track.identityKey
+        while (true) {
+            val request = requestFor(track)
+            val result = try {
+                request.await()
+            } catch (e: CancellationException) {
+                // Dropping a lookup does not cancel the loader that was waiting for it.
+                currentCoroutineContext().ensureActive()
+                null
+            }
+            val expired = result?.resolvedAtMs?.let { elapsedMs() - it >= STREAM_URL_TTL_MS } == true
+            // A retired loader must never evict a replacement or publish stale fallback state.
+            synchronized(requests) {
+                if (requests[key] === request) {
+                    localFiles.remove(key)
+                    usedSources.remove(key)
+                    when {
+                        result == null || expired -> requests.remove(key)
+                        result.resolvedAtMs == null -> localFiles[key] = result.stream.url
+                        else -> usedSources[key] = result.stream.sourceId
+                    }
+                }
+            }
+            if (!expired) return result?.stream
+            currentCoroutineContext().ensureActive()
+        }
+    }
+
+    private fun requestFor(track: TrackItem): Deferred<Lookup?> =
+        synchronized(requests) {
             requests.getOrPut(track.identityKey) {
                 if (requests.size >= 8) {
                     val eldest = requests.keys.first()
@@ -42,9 +73,9 @@ internal class QueueStreams(
                     try {
                         val file = downloaded(track).orEmpty()
                         if (file.isNotBlank() && synchronized(requests) { brokenFiles[track.identityKey] != file }) {
-                            Lookup(ResolvedStream(file, "", 0, 0, "", false), local = true)
+                            Lookup(ResolvedStream(file, "", 0, 0, "", false))
                         } else {
-                            resolve(track)?.takeIf { it.url.isNotBlank() }?.let { Lookup(it, local = false) }
+                            resolve(track)?.takeIf { it.url.isNotBlank() }?.let { Lookup(it, elapsedMs()) }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -54,29 +85,6 @@ internal class QueueStreams(
                 }
             }
         }
-        val result = try {
-            request.await()
-        } catch (e: CancellationException) {
-            // The request was dropped, or this caller was: only the second one goes on as a cancellation.
-            currentCoroutineContext().ensureActive()
-            null
-        }
-        // A retired loader can finish its own read. It no longer owns the fallback state,
-        // even if a new lookup of the exact same track has already finished.
-        val key = track.identityKey
-        synchronized(requests) {
-            if (requests[key] === request) {
-                localFiles.remove(key)
-                usedSources.remove(key)
-                when {
-                    result == null -> requests.remove(key)
-                    result.local -> localFiles[key] = result.stream.url
-                    else -> usedSources[key] = result.stream.sourceId
-                }
-            }
-        }
-        return result?.stream
-    }
 
     /** The song failed to play. True when that was its downloaded file: the next request goes online. */
     fun skipLocalFile(key: String): Boolean = synchronized(requests) {

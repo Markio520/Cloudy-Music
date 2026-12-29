@@ -19,6 +19,24 @@ import org.junit.Test
 class LibraryManagerTest {
 
     @Test
+    fun scanDefaultsAndSizeRulesRespectSavedChoicesAndUnknownProviderSizes() {
+        val store = InMemoryKvStore()
+        assertEquals(30, LibraryManager.loadScanConfig(store).minDurationSec)
+        for (sec in listOf(0, 5, 30, 85)) {
+            LibraryManager.saveMinDurationSec(store, sec)
+            assertEquals(sec, LibraryManager.loadScanConfig(store).minDurationSec)
+        }
+        LibraryManager.saveMinFileSizeKb(store, 512)
+        val kb = LibraryManager.loadScanConfig(store).minFileSizeKb
+        assertEquals(512, kb)
+        assertTrue(LibraryManager.isSizeEligible(null, kb))
+        assertTrue(LibraryManager.isSizeEligible(512L * 1024, kb))
+        assertFalse(LibraryManager.isSizeEligible(512L * 1024 - 1, kb))
+        assertTrue(LibraryManager.isSizeEligible(1, 0))
+        assertFalse(LibraryManager.isSizeEligible(1024, Int.MAX_VALUE))
+    }
+
+    @Test
     fun incrementalScanRequiresKnownStableMetadataAndFullScanAlwaysReprobes() {
         val existing = track("local:ms:42", "original")
         val index = ScanIndex(mapOf(existing.uri to existing), 12_000L)

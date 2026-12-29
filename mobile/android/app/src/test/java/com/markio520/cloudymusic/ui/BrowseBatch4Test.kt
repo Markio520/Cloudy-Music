@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -145,6 +146,7 @@ class BrowseBatch4Test {
             )
         }
         compose.onNodeWithText("歌曲").performClick()
+        compose.onNodeWithText("歌曲").assertIsSelected()
         compose.onNodeWithContentDescription("排序与筛选").performClick()
         screen.settle()
         sheetShot("曲库-排序")

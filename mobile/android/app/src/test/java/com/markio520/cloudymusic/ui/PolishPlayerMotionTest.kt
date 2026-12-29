@@ -96,7 +96,7 @@ class PolishPlayerMotionTest {
                             ),
                             position = { position }, isFavorite = favorite, defaultStage = stage, swipeToSkip = true,
                             ambient = CoverPaletteExtractor.fallbackFor(song.identityKey),
-                            onQueueChange = {}, onDismiss = { open = false }, onCycleStageStyle = {},
+                            onQueueChange = {}, onDismiss = { open = false },
                             onTogglePlay = { playing = !playing }, onNext = { index++ }, onPrevious = { index-- },
                             onSeek = { seeks += it; position = it }, onCyclePlayMode = {},
                             onToggleFavorite = { likes += it.identityKey; favorite = !favorite },
@@ -129,6 +129,39 @@ class PolishPlayerMotionTest {
         frame("expand-return", 416)
         compose.onNodeWithContentDescription("收起播放页").assertDoesNotExist()
         compose.onNodeWithText(tracks[0].title).assertIsDisplayed()
+    }
+
+    @Test
+    fun stageSwipeCancelsThenSlidesInBothDirections() {
+        player(PlayerStageStyle.SCENE)
+        compose.runOnIdle { position = 100L }
+        frame("stage-start", 400)
+        val first = compose.onNodeWithText("Sample 1")
+        first.performTouchInput {
+            down(center)
+            moveBy(Offset(-96f, 0f))
+            cancel()
+        }
+        frame("stage-cancel", 320)
+        assertEquals(0, index)
+        first.performTouchInput {
+            down(center)
+            moveBy(Offset(-96f, 0f))
+            up()
+        }
+        frame("stage-exit", 64)
+        assertEquals(0, index)
+        frame("stage-enter", 160)
+        frame("stage-next", 480)
+        assertEquals(1, index)
+        compose.onNodeWithText("Sample 2").performTouchInput {
+            down(center)
+            moveBy(Offset(96f, 0f))
+            up()
+        }
+        frame("stage-previous", 640)
+        assertEquals(0, index)
+        first.assertIsDisplayed()
     }
 
     @Test
@@ -231,12 +264,16 @@ class PolishPlayerMotionTest {
         frame("queue-2", 720)
         val settled = compose.onNodeWithText("播放队列").fetchSemanticsNode().boundsInRoot.top
         assertTrue("Queue stopped at $settled after entering at $entering", entering > settled)
+        val locate = compose.onNodeWithContentDescription("定位当前播放").fetchSemanticsNode().boundsInRoot
+        val clear = compose.onNodeWithText("停止并清空").fetchSemanticsNode().boundsInRoot
+        assertTrue("Queue actions should share the header at 360dp", clear.center.y in locate.top..locate.bottom)
         click("队列操作")
         screen.settle()
         compose.mainClock.advanceTimeBy(640)
         screen.settle()
         compose.onNodeWithText("调整顺序").performClick()
         frame("reorder-0", 640)
+        compose.onNodeWithContentDescription("移除第 1 首：原点").assertDoesNotExist()
         val handle = compose.onAllNodesWithContentDescription("拖动调整顺序", useUnmergedTree = true)[1]
         fun preview() {
             handle.performTouchInput { down(center); moveTo(center + Offset(0f, 58f)) }

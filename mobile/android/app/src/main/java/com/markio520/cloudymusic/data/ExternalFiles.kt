@@ -9,18 +9,26 @@ import android.provider.OpenableColumns
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import com.markio520.cloudymusic.CloudyApp
+import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.playback.PlaybackUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** What a file handed over by another app is, judged by its name, then its first bytes, then the stated type. */
 internal enum class ExternalKind { PLAYLIST, AUDIO, UNKNOWN }
 
-private val PlaylistExtensions = setOf("m3u", "m3u8", "csv", "json", "txt")
+internal val playlistExtensions = listOf("m3u", "m3u8", "csv", "xlsx", "json", "txt")
+internal const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 private val AudioExtensions = setOf(
     "mp3", "flac", "wav", "m4a", "m4b", "aac", "ogg", "oga", "opus", "ape", "dsf", "dff", "wma", "aif", "aiff", "amr", "mka", "mp4",
 )
 
 internal fun externalKind(displayName: String, mime: String, head: ByteArray): ExternalKind {
     val extension = displayName.substringAfterLast('.', "").lowercase()
-    if (extension in PlaylistExtensions) return ExternalKind.PLAYLIST
+    if (extension in playlistExtensions) return ExternalKind.PLAYLIST
     if (extension in AudioExtensions) return ExternalKind.AUDIO
     fun has(text: String, at: Int = 0) =
         head.size >= at + text.length && text.indices.all { head[at + it] == text[it].code.toByte() }
@@ -32,7 +40,7 @@ internal fun externalKind(displayName: String, mime: String, head: ByteArray): E
     ) return ExternalKind.AUDIO
     val type = mime.substringBefore(';').trim().lowercase()
     return when {
-        "mpegurl" in type || type in setOf("text/csv", "text/comma-separated-values", "application/json") -> ExternalKind.PLAYLIST
+        "mpegurl" in type || type in setOf("text/csv", "text/comma-separated-values", "application/json", XLSX_MIME) -> ExternalKind.PLAYLIST
         type.startsWith("audio/") || type == "application/ogg" || type == "application/flac" -> ExternalKind.AUDIO
         else -> ExternalKind.UNKNOWN
     }
@@ -64,6 +72,23 @@ internal fun ContentResolver.displayName(uri: Uri): String {
  * stays while its song is in the queue or in the library (「加入曲库」); everything else is removed.
  */
 internal class ExternalAudioCopies(private val dir: File, private val limitBytes: Long = 1L shl 30) {
+    // A copy isn't visible in either the queue or the library until the importing operation finishes.
+    internal val operations = Mutex()
+
+    suspend fun pruneUnused(app: CloudyApp) = withContext(Dispatchers.IO) {
+        if (app.playback.awaitConnected() == null || !dir.isDirectory) return@withContext
+        operations.withLock {
+            val library = app.repository.getAllTracks()
+            prune(library, app.playback.state.value)
+        }
+    }
+
+    internal fun prune(library: List<TrackItem>, playback: PlaybackUiState) {
+        val keep = library.mapTo(HashSet()) { it.uri }
+        playback.queue.mapTo(keep) { it.uri }
+        playback.currentTrack?.let { keep.add(it.uri) }
+        prune(keep)
+    }
 
     /** Returns null when there is no room left; the song then plays from where it is. */
     @Synchronized
@@ -110,7 +135,7 @@ internal class ExternalAudioCopies(private val dir: File, private val limitBytes
         }
     }
 
-    private fun size() = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    fun size() = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     private fun key(source: String) =
         MessageDigest.getInstance("SHA-256").digest(source.toByteArray()).take(12).joinToString("") { "%02x".format(it) }

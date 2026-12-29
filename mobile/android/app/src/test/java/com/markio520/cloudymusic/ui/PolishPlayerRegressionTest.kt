@@ -70,8 +70,9 @@ class PolishPlayerRegressionTest {
                 CompositionLocalProvider(LocalReduceMotion provides true) {
                     NowPlayingScreen(
                         playback, { 37_123_000L }, false, PlayerStageStyle.LYRICS, true,
-                        CoverPaletteExtractor.fallbackFor("motion"), {}, {}, {}, {},
-                        { actions += "next" }, {}, { actions += "seek" }, {}, {}, {},
+                        CoverPaletteExtractor.fallbackFor("motion"), onQueueChange = {}, onDismiss = {}, onTogglePlay = {},
+                        onNext = { actions += "next" }, onPrevious = {}, onSeek = { actions += "seek" },
+                        onCyclePlayMode = {}, onToggleFavorite = {}, onAddToPlaylist = {},
                         onRetryPlayback = { actions += "retry" }, onDismissError = { actions += "close" },
                     )
                 }

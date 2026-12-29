@@ -202,15 +202,14 @@ class TitleBadgeTest {
         assertTrue(bounds("新入库").top >= bounds("Hi-Res").bottom - 1f)
     }
 
-    /** 12 characters wide at most, and the badge right after, even with room to spare. */
+    /** On a tablet the whole title fits, with the badge immediately after it. */
     @Test @Config(qualifiers = "zh-rCN-w800dp-h700dp-land-xhdpi", fontScale = NORMAL_TEXT)
-    fun titleIsCappedAtTwelveCharacters() {
+    fun wideRowUsesTheAvailableWidthForTheFullTitle() {
         row(LONG)
         assertTitleLine(LONG, "Hi-Res")
-        assertTrue(layout(LONG).isLineEllipsized(0))
         val drawn = layout(LONG)
-        val shown = drawn.getLineEnd(0, visibleEnd = true)
-        assertTrue("$shown characters shown, ${bounds(LONG).width} px", shown in 10..12)
+        assertFalse(drawn.isLineEllipsized(0))
+        assertEquals(LONG.length, drawn.getLineEnd(0, visibleEnd = true))
         // The 6dp gap and the tag's 4dp padding, at 2px a dp.
         assertEquals(20f, bounds("Hi-Res").left - bounds(LONG).right, 2f)
     }

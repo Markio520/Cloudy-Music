@@ -14,6 +14,19 @@ import org.junit.Test
 
 class MotionPolicyTest {
     @Test
+    fun discStartsGraduallyAndCoastsToRestEvenIfPlayIsInterrupted() {
+        val halfway = MotionPolicy.discSpeed(0f, 210_000_000L, playing = true)
+        assertEquals(0.5f, halfway, 0.001f)
+        val slowing = MotionPolicy.discSpeed(halfway, 190_000_000L, playing = false)
+        assertEquals(0.25f, slowing, 0.001f)
+        val resumed = MotionPolicy.discSpeed(slowing, 210_000_000L, playing = true)
+        assertEquals(0.75f, resumed, 0.001f)
+        assertEquals(1f, MotionPolicy.discSpeed(resumed, 420_000_000L, true), 0f)
+        assertEquals(0f, MotionPolicy.discSpeed(1f, 800_000_000L, false), 0f)
+        assertEquals(resumed, MotionPolicy.discSpeed(resumed, -1L, false), 0f)
+    }
+
+    @Test
     fun reduceMotionFollowsAnimatorScale() {
         assertTrue(MotionPolicy.reduceMotion(0f))
         assertTrue(MotionPolicy.reduceMotion(Float.NaN))
@@ -79,7 +92,23 @@ class MotionPolicyTest {
     }
 
     @Test
-    fun playerMorphStartsOnSourceAndEndsFullScreen() {
+    fun playerContentFadesInDuringSecondHalf() {
+        assertEquals(0f, PlayerMotionMath.contentAlpha(0f), 0f)
+        assertEquals(0f, PlayerMotionMath.contentAlpha(0.5f), 0f)
+        assertEquals(0.5f, PlayerMotionMath.contentAlpha(0.75f), 0f)
+        assertEquals(1f, PlayerMotionMath.contentAlpha(1f), 0f)
+    }
+
+    @Test
+    fun stageSwipeRequiresThresholdAndExitsTowardFinger() {
+        for (direction in listOf(-1f, 1f)) {
+            assertEquals(0f, PlayerMotionMath.swipeTarget(direction * 56f, 56f, 360f), 0f)
+            assertEquals(direction * 360f, PlayerMotionMath.swipeTarget(direction * 57f, 56f, 360f), 0f)
+        }
+    }
+
+    @Test
+    fun coverMorphStartsOnSourceAndEndsInArtworkSlot() {
         val w = 824f
         val h = 1830f
         val disc = Rect(left = 385f, top = 1700f, right = 439f, bottom = 1754f)

@@ -268,6 +268,38 @@ class LibraryPagesTest {
         }
         screen.shot("导入管理")
         compose.onNode(hasText("稻香 (Live)", substring = true)).assertIsDisplayed()
+        compose.onNodeWithContentDescription("重新导入").assertIsDisplayed()
+        compose.onNodeWithText("待匹配 (1)").performClick()
+        compose.onNodeWithText("晴天").assertDoesNotExist()
+        compose.onNodeWithText("全部 (4)").performClick()
+        compose.onNodeWithText("待匹配 (1)").assertIsDisplayed()
+    }
+
+    @Test
+    fun importSearchUsesOnlineCandidatesOnlyAfterAnExplicitTap() {
+        val placeholder = song("import:x", "待查", "合成", playable = false)
+        val record = ImportPlan(listOf(placeholder), 0, 0).importRecord("p", null, "合成", 1L)
+        val remote = placeholder.copy(identityKey = "remote", title = "在线候选", rawSourceJson = "{}")
+        val queries = mutableListOf<String>()
+        var replacement: TrackItem? = null
+        var rematches = 0
+        show {
+            PlaylistImportManageScreen(
+                "合成", record, songs, 0.dp, {}, { _, candidate -> replacement = candidate }, {}, {}, false, {}, {},
+                suggest = { emptyList() }, onRematchOnline = { rematches++ },
+                searchOnline = { query -> queries += query; listOf(remote) },
+            )
+        }
+        compose.onNodeWithText("联网重配").performClick()
+        assertEquals(1, rematches)
+        compose.onNodeWithContentDescription("手动替换匹配").performClick()
+        screen.settle()
+        assertTrue(queries.isEmpty())
+        compose.onNodeWithText("联网搜索").performClick()
+        screen.settle()
+        assertEquals(listOf("待查"), queries)
+        compose.onNodeWithText("在线候选").performClick()
+        assertEquals(remote, replacement)
     }
 
     @Test

@@ -89,7 +89,7 @@ class PolishMainArtworkTest {
                     playback = if (ready) state else state.copy(currentTrack = song.copy(coverUri = "")),
                     position = { 15_200L }, isFavorite = false, defaultStage = stage,
                     swipeToSkip = true, ambient = palette, onQueueChange = {}, onDismiss = {},
-                    onCycleStageStyle = {}, onTogglePlay = {}, onNext = {}, onPrevious = {},
+                    onTogglePlay = {}, onNext = {}, onPrevious = {},
                     onSeek = {}, onCyclePlayMode = {}, onToggleFavorite = {}, onAddToPlaylist = {},
                     sceneSource = backdrop,
                 )
@@ -126,6 +126,21 @@ class PolishMainArtworkTest {
         ui.onNodeWithText("Type specimen 3").assertIsDisplayed()
         ui.onNodeWithContentDescription("播放进度").assertIsDisplayed()
         ui.onNodeWithContentDescription("播放队列").assertIsDisplayed()
+    }
+
+    @Test fun complementaryCoverKeepsBothHuesAndDarkBackground() {
+        val bitmap = Bitmap.createBitmap(12, 12, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.RED)
+        for (x in 8 until 12) for (y in 0 until 12) bitmap.setPixel(x, y, Color.CYAN)
+        val palette = checkNotNull(CoverPaletteExtractor.extractFromBitmap(bitmap))
+        assertTrue(palette.primaryGlow.red > 0.4f && palette.primaryGlow.green < 0.15f)
+        assertTrue(palette.secondaryGlow.green > 0.24f && palette.secondaryGlow.red < 0.12f)
+        assertTrue(palette.secondaryGlow.blue > 0.24f)
+        assertTrue(palette.deepBase.red < 0.12f)
+        bitmap.eraseColor(Color.WHITE)
+        val neutral = checkNotNull(CoverPaletteExtractor.extractFromBitmap(bitmap))
+        assertEquals(neutral.primaryGlow.red, neutral.primaryGlow.blue, 0.03f)
+        bitmap.recycle()
     }
 
     @Test fun transparentAreaDoesNotChangeThePaletteAndEmptyArtworkFallsBack() {

@@ -6,5 +6,6 @@
     <color name="widget_ink">#1D1D1F</color>
     <color name="widget_ink_secondary">#993C3C43</color>
     <color name="widget_accent">#E14249</color>
+    <color name="widget_progress_track">#1A000000</color>
     <drawable name="widget_cloudy_cover">@drawable/ic_cloudy_brand_light</drawable>
 </resources>

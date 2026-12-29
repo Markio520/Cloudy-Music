@@ -9,6 +9,8 @@ import com.markio520.cloudymusic.data.ExternalKind
 import com.markio520.cloudymusic.data.externalKind
 import com.markio520.cloudymusic.data.externalUris
 import com.markio520.cloudymusic.data.isForeignFile
+import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.playback.PlaybackUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -36,6 +38,9 @@ class ExternalFilesTest {
     @Test
     fun nameThenBytesThenTypeDecide() {
         assertEquals(ExternalKind.PLAYLIST, kind("我的歌单.M3U8"))
+        assertEquals(ExternalKind.PLAYLIST, kind("歌单.XLSX"))
+        assertEquals(ExternalKind.PLAYLIST, kind("12", com.markio520.cloudymusic.data.XLSX_MIME))
+        assertEquals(ExternalKind.PLAYLIST, kind("本地歌单.txt", "text/plain"))
         assertEquals(ExternalKind.PLAYLIST, kind("1000012345", "text/plain", "\u00EF\u00BB\u00BF#EXTM3U\n"))
         assertEquals(ExternalKind.AUDIO, kind("1000012345", head = "ID3\u0004"))
         assertEquals(ExternalKind.AUDIO, kind("无扩展名", head = "\u0000\u0000\u0000\u0020ftypM4A "))
@@ -75,6 +80,24 @@ class ExternalFilesTest {
         copies.prune(setOf(Uri.fromFile(first).toString()))
         assertTrue(first.exists())
         assertFalse(second!!.exists())
+    }
+
+    @Test
+    fun cacheCleanupKeepsCurrentQueueAndImportedTracks() {
+        val copies = ExternalAudioCopies(temp.newFolder("external_audio"))
+        fun song(id: String): TrackItem {
+            val file = copies.copy(id, "$id.mp3") { ByteArray(100).inputStream() }!!
+            return TrackItem(identityKey = id, title = id, artist = "测试", uri = Uri.fromFile(file).toString())
+        }
+        val playing = song("playing")
+        val queued = song("queued")
+        val saved = song("saved")
+        val expired = song("expired")
+        assertEquals(400L, copies.size())
+        copies.prune(listOf(saved), PlaybackUiState(currentTrack = playing, queue = listOf(queued)))
+        assertEquals(300L, copies.size())
+        for (track in listOf(playing, queued, saved)) assertTrue(File(Uri.parse(track.uri).path!!).isFile)
+        assertFalse(File(Uri.parse(expired.uri).path!!).exists())
     }
 
     @Test

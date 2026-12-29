@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasScrollAction
@@ -36,6 +38,7 @@ import com.markio520.cloudymusic.model.LyricsUserPrefs
 import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
+import com.markio520.cloudymusic.overlay.FloatingLyricsPermission
 import com.markio520.cloudymusic.overlay.FloatingStyle
 import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.system.AppIcon
@@ -104,12 +107,16 @@ class SettingsAndIslandTest {
         compose.setContent { Settings() }
         screen.shot("设置-1-外观")
         scrollTo("应用图标")
-        scrollTo("悬浮岛")
+        scrollTo("后台耗电限制")
         screen.shot("设置-2-播放")
         compose.onNodeWithText("无法播放时换源").performClick()
+        scrollTo("设置")
+        compose.onNode(hasSetTextAction()).performTextReplacement("音质")
         compose.onNodeWithText("在线音质").performClick()
         screen.settle()
         compose.onNodeWithText("Hi-Res 优先").performClick()
+        screen.settle()
+        compose.onNode(hasSetTextAction()).performTextReplacement("")
         scrollTo("桌面歌词")
         compose.onNodeWithText("播放页歌词").performClick()
         compose.onNodeWithText("桌面歌词").performClick()
@@ -122,8 +129,49 @@ class SettingsAndIslandTest {
     fun darkAndLargeType() {
         compose.setContent { Settings(ThemePreference.DARK, MainUiState(accentPreset = AccentPreset.CUSTOM, accentCustom = 0xFF7A2FD0)) }
         screen.shot("设置-深色-自定义色")
-        scrollTo("悬浮岛")
+        scrollTo("高级与诊断")
+        compose.onNodeWithText("高级与诊断").performClick()
+        screen.settle()
+        compose.onNodeWithText("悬浮岛").assertIsDisplayed()
         screen.shot("设置-深色-播放")
+    }
+
+    @Test
+    fun searchStillOpensShortcutsAndBatteryIsAlwaysVisible() {
+        assertTrue(SettingsRow.BATTERY in SettingsRow.visible(""))
+        assertEquals(setOf(SettingsRow.BATTERY), SettingsRow.visible("保活"))
+        for ((query, row) in listOf(
+            "私人云" to SettingsRow.CLOUD, "下载与缓存" to SettingsRow.CACHE, "在线音质" to SettingsRow.QUALITY,
+            "悬浮岛" to SettingsRow.ISLAND, "导出诊断" to SettingsRow.DIAGNOSTICS,
+        )) {
+            assertFalse(row in SettingsRow.visible("  "))
+            assertEquals(setOf(row), SettingsRow.visible(query))
+        }
+    }
+
+    @Test
+    fun appearanceRowsChangeLiveWithoutLosingSearch() {
+        val prefs = UiPrefs(app)
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(com.markio520.cloudymusic.ui.theme.LocalUiPrefs provides prefs) {
+                Settings()
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextReplacement("动画")
+        compose.onNodeWithText("关闭").performClick()
+        screen.settle()
+        assertEquals(MotionLevel.OFF, prefs.motion)
+        assertEquals(0f, prefs.animationScale, 0f)
+        compose.onNodeWithText("精简").performClick()
+        assertEquals(MotionLevel.CALM, prefs.motion)
+        compose.onNode(hasSetTextAction()).performTextReplacement("缩放")
+        compose.onNodeWithText("字号").performClick()
+        screen.settle()
+        compose.onNodeWithText("115%").performClick()
+        screen.settle()
+        assertEquals(1.15f, prefs.fontScale, 0f)
+        compose.onNodeWithText("115%").assertIsDisplayed()
+        compose.onNodeWithText("场景").assertDoesNotExist()
     }
 
     @Test
@@ -143,6 +191,21 @@ class SettingsAndIslandTest {
         screen.settle()
         compose.onNodeWithText("使用此颜色").performClick()
         assertEquals(0xFF2E6AC6.toInt().toDouble(), picked.toInt().toDouble(), 2.0)
+    }
+
+    @Test
+    fun allThreeColourControlsUpdateTheSavedColour() {
+        var picked = 0L
+        compose.setContent { CloudyMusicTheme(ThemePreference.DARK) { CustomAccentSheet(0xFF2E6AC6, { picked = it }, {}) } }
+        screen.settle()
+        for ((label, target) in listOf("色相" to 120f, "饱和度" to 1f, "明度" to 0.8f)) {
+            compose.onNodeWithContentDescription(label).performSemanticsAction(SemanticsActions.SetProgress) { it(target) }
+        }
+        screen.settle()
+        compose.onNodeWithText("120°").assertIsDisplayed()
+        compose.onNodeWithText("80%").assertIsDisplayed()
+        compose.onNodeWithText("使用此颜色").performClick()
+        assertEquals(0xFF00CC00L, picked)
     }
 
     @Test
@@ -250,7 +313,8 @@ class SettingsAndIslandTest {
         screen.shot("桌面歌词-浅色胶囊")
         compose.onNodeWithText("无底描边").performScrollTo().performClick()
         assertEquals(FloatingStyle.OUTLINE, config.style)
-        compose.onNodeWithContentDescription("暖黄").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("暖黄").performScrollTo()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
         assertEquals("#FFDB88", config.textColorHex)
         screen.shot("桌面歌词-描边")
     }
@@ -263,6 +327,21 @@ class SettingsAndIslandTest {
         prefs = prefs.copy(wholeLine = true)
         screen.settle()
         compose.onNodeWithText("逐字动效").assertDoesNotExist()
+    }
+
+    @Test
+    fun overlayLockRequiresPermissionAndAnAvailableUnlockChannel() {
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        shadowOf(app).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        assertFalse(FloatingLyricsPermission.canLock(app))
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(manager).setNotificationsEnabled(true)
+        assertTrue(FloatingLyricsPermission.canLock(app))
+        manager.createNotificationChannel(android.app.NotificationChannel(
+            FloatingLyricsPermission.CHANNEL, "解锁提示", android.app.NotificationManager.IMPORTANCE_NONE,
+        ))
+        assertFalse(FloatingLyricsPermission.canLock(app))
+        assertEquals(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS, FloatingLyricsPermission.notificationSettings(app).action)
     }
 
     @Test

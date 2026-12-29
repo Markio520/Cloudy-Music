@@ -114,14 +114,15 @@ class ApprovedSheetsAndStatesTest {
             onStartSleepAfterCurrent = {}, onStartSleepAfterTracks = { _, _ -> }, onToggleSleepFade = {}, onExtendSleepTimer = {},
             onCancelSleepTimer = {}, onSetSpeed = { _, _ -> }, onResetSpeed = {}, onBindLocalLyrics = {}, onUnbindLocalLyrics = {},
             onSetLyricFontScale = {}, onSetLyricDisplayMode = {}, onRefetchLyrics = {}, onCopyLyricsFeedback = {},
-            onOpenAudioEffects = {}, onDownloadTrack = {}, onAddToPlaylist = {},
+            onOpenAudioEffects = {}, onDownloadTrack = {},
         )
     }
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h700dp-port-xhdpi", fontScale = 2f)
     fun theMoreMenuKeepsItsLabelsWholeOnANarrowScreenWithLargeText() {
         moreMenu()
-        listOf("歌手", "专辑", "歌曲信息", "下载", "加到歌单", "音效", "定时关闭").forEach(::whole)
+        listOf("歌手", "专辑", "歌曲信息", "下载", "音效", "定时关闭", "分享…").forEach(::whole)
+        ui.onNodeWithText("加到歌单").assertDoesNotExist()
         assertTrue(top("歌曲信息") > top("歌手"))
         assertTrue(top("定时关闭") > top("下载"))
     }

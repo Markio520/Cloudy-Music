@@ -90,16 +90,29 @@ class PolishDailyPagesTest {
         assertEquals(text, text.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
     }
 
-    private fun home(empty: Boolean, onAdd: () -> Unit = {}, onPlay: (List<TrackItem>) -> Unit = {}) {
+    private fun home(
+        empty: Boolean,
+        onAdd: () -> Unit = {},
+        onPlay: (List<TrackItem>) -> Unit = {},
+        actions: MutableList<String> = mutableListOf(),
+    ) {
         lateinit var sink: Backdrop
         show(if (empty) ThemePreference.LIGHT else ThemePreference.DARK) {
             sink = rememberBackdrop()
             CompositionLocalProvider(LocalSceneFallbackSink provides sink) {
                 DiscoverScreen(
-                    MainUiState(libraryReady = true, localTracks = if (empty) emptyList() else tracks),
+                    MainUiState(
+                        libraryReady = true, localTracks = if (empty) emptyList() else tracks,
+                        playlists = if (empty) emptyList() else listOf(PlaylistItem("one", "我的合成歌单")),
+                        recentTracks = if (empty) emptyList() else tracks,
+                    ),
                     HomeLibrary(), null, false, 144.dp, SceneSource.Builtin("sunny"), false,
                     if (empty) emptyList() else listOf(RecommendedTrack(song, 1.0, "最近常听")), null,
-                    {}, onPlay, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, onAdd, {},
+                    {}, onPlay, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, onAdd, { actions += "cloud" },
+                    onScan = { actions += "scan" },
+                    onContinue = { actions += it.identityKey },
+                    onOpenPlaylist = { actions += it.id },
+                    onOpenMostPlayed = { actions += "frequent" },
                 )
             }
         }
@@ -128,10 +141,46 @@ class PolishDailyPagesTest {
     @Config(qualifiers = "zh-rCN-w360dp-h800dp-port-mdpi", fontScale = 1f)
     fun emptyHomeOpensLocalImportWithoutCloud() {
         var added = 0
-        home(true, onAdd = { added++ })
+        val actions = mutableListOf<String>()
+        home(true, onAdd = { added++ }, actions = actions)
         screen.shot("A-home-empty-360-light")
+        compose.onNodeWithText("扫描本机音乐").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("连接私人云").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(listOf("scan", "cloud"), actions)
+        assertEquals(0, added)
         compose.onNodeWithText("添加音乐…").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(1, added)
+    }
+
+    @Test
+    fun homeOpensFrequentAndPersonalPlaylistsAndContinuesTheMostRecentSong() {
+        val actions = mutableListOf<String>()
+        home(false, actions = actions)
+        for (label in listOf("继续播放", "常听", "我的合成歌单")) {
+            compose.onNodeWithText(label).performScrollTo().performClick()
+        }
+        assertEquals(listOf(song.identityKey, "frequent", "one"), actions)
+    }
+
+    @Test
+    fun pullRefreshRunsOnceAndIgnoresFurtherPullsWhileBusy() {
+        var calls = 0
+        val busy = mutableStateOf(false)
+        show {
+            com.markio520.cloudymusic.ui.components.CloudyRefresh(
+                refreshing = busy.value,
+                onRefresh = { calls++; busy.value = true },
+            ) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    androidx.compose.material3.Text("刷新测试")
+                }
+            }
+        }
+        repeat(2) {
+            compose.onRoot().performTouchInput { swipeDown() }
+            screen.settle()
+            assertEquals(1, calls)
+        }
     }
 
     @Test
@@ -164,12 +213,52 @@ class PolishDailyPagesTest {
         }
         screen.settle()
         screen.shot("A-mine-320-light-140")
-        intact("仅本地 · 连接私人云")
+        intact("仅在本机使用")
+        intact("连接私人云")
         compose.onNodeWithText("我").performClick()
         assertEquals(1, avatar)
         assertEquals(0, cloud)
-        compose.onNodeWithText("仅本地 · 连接私人云").performClick()
+        compose.onNodeWithText("连接私人云").assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(1, cloud)
+    }
+
+    @Test
+    fun localNicknameEditsAreSeparateFromCloudAndCanBeCleared() {
+        val nickname = mutableStateOf("")
+        var cloud = 0
+        show {
+            MineScreen(
+                MainUiState(localNickname = nickname.value), 76.dp, {}, {}, { cloud++ }, {}, {}, {},
+                onSaveLocalNickname = { nickname.value = it },
+            )
+        }
+        target("编辑本地昵称").performClick()
+        screen.settle()
+        compose.onNode(hasSetTextAction()).performTextReplacement("  小云  ")
+        compose.onNodeWithText("保存").performClick()
+        screen.settle()
+        compose.onNodeWithText("小云").assertIsDisplayed()
+        compose.onNodeWithText("小").assertIsDisplayed()
+        target("编辑本地昵称").performClick()
+        screen.settle()
+        compose.onNode(hasSetTextAction()).performTextClearance()
+        compose.onNodeWithText("保存").performClick()
+        screen.settle()
+        compose.onNodeWithText("本地听众").assertIsDisplayed()
+        assertEquals(0, cloud)
+    }
+
+    @Test
+    fun smartHubKeepsFullSizeNavigationAndRuleCreation() {
+        var back = 0
+        show {
+            SmartPlaylistsHubScreen(DiscoveryContext(tracks), emptyList(), { back++ }, {}, {}, {}, {}, { _, _ -> })
+        }
+        screen.settle()
+        target("返回").performClick()
+        assertEquals(1, back)
+        compose.onNodeWithText("智能歌单").assertIsDisplayed()
+        compose.onNodeWithText("新建规则").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
     }
 
     @Test
@@ -180,10 +269,13 @@ class PolishDailyPagesTest {
                 CloudPairingSection(false, {}, {}, { _, _, _ -> }, { _, _ -> })
             }
         }
-        compose.onNodeWithText("粘贴").performScrollTo().performClick()
-        compose.onNodeWithText("剪贴板里没有配对码或链接").assertExists()
+        compose.onNodeWithText("粘贴").assertDoesNotExist()
+        compose.onNodeWithText("使用完整邀请链接").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("完整邀请链接").performTextInput("不是链接")
+        compose.onNodeWithText("请输入有效的完整邀请链接").assertExists()
+        compose.onNodeWithText("使用六位配对码").performScrollTo().performClick()
         compose.onNodeWithContentDescription("6 位配对码").performClick().performTextInput("012345")
-        compose.onNodeWithText("剪贴板里没有配对码或链接").assertDoesNotExist()
+        compose.onNodeWithText("请输入有效的完整邀请链接").assertDoesNotExist()
         compose.onNodeWithText("确认配对").performScrollTo().assertIsNotEnabled()
         screen.shot("A-pair-320-dark-140")
         compose.onNodeWithText("账号登录").performScrollTo().performClick()
@@ -378,6 +470,45 @@ class PolishDailyPagesTest {
         }
         if (short) screen.shot("A-download-actions-640x320-light-130")
         assertEquals(listOf("retry:id0", "pause:id1", "resume:id2"), actions)
+    }
+
+    @Test
+    fun artistTabsStayPinnedWhenSwitchingFromManySongsToAnEmptyTab() {
+        val artist = ArtistDetailModel(
+            "合成演奏者", "", List(80) { song.copy(identityKey = "song-$it", title = "录音 $it") },
+            emptyList(), emptyList(), emptyList(), emptyList(),
+        )
+        show {
+            ArtistDetailScreen(artist, null, false, emptySet(), {}, {}, {}, {}, { _, _ -> }, {}, {}, onMore = {})
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(30)
+        screen.settle()
+        val albums = compose.onNodeWithText("专辑").assertIsDisplayed()
+        val top = albums.fetchSemanticsNode().boundsInRoot.top
+        albums.performClick()
+        screen.settle()
+        compose.onNodeWithText("暂无专辑").assertIsDisplayed()
+        assertEquals(top, compose.onNodeWithText("专辑").fetchSemanticsNode().boundsInRoot.top, 1f)
+    }
+
+    @Test
+    fun albumShowsTaggedTrackNumberAndAddsEveryDiscInOrder() {
+        val first = TrackItem("a1", "A", "artist", trackNumber = 17)
+        val second = TrackItem("a2", "B", "artist", trackNumber = 8, discNumber = 2)
+        val album = AlbumDetailModel("album", "合辑", "artist", 2026, "", 100_000, mapOf(2 to listOf(second), 1 to listOf(first)), false, false)
+        var added = emptyList<TrackItem>()
+        show {
+            AlbumDetailScreen(
+                album, null, false, emptySet(), false, {}, {}, {}, {}, {}, { _, _ -> }, {}, {},
+                onMore = {}, onAddAllToPlaylist = { added = it },
+            )
+        }
+        screen.settle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("17"))
+        compose.onNodeWithText("17").assertIsDisplayed()
+        compose.onNode(hasContentDescription("更多") and !hasAnyAncestor(hasScrollToIndexAction())).performClick()
+        compose.onNodeWithText("全部加入歌单…").performClick()
+        assertEquals(listOf(first, second), added)
     }
 
     @Test

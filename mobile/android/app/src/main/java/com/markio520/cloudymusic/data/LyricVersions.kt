@@ -5,6 +5,8 @@ import com.markio520.cloudymusic.core.CloudyCore
 import com.markio520.cloudymusic.core.LyricLine
 import com.markio520.cloudymusic.data.local.LocalAudioScanner
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.model.LyricDisplayMode
+import com.markio520.cloudymusic.model.formatLyricsForCopy
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -17,6 +19,8 @@ data class LyricVersion(
     val text: String,
     val byWord: Boolean,
     val translated: Boolean,
+    /** Plain text from the same parse as the format badges. The original is kept for playback. */
+    val preview: String = text,
 )
 
 /** How many search results are asked for their lyrics. */
@@ -40,6 +44,7 @@ internal suspend fun readLyricOffers(
                 offer.title, offer.detail, text,
                 byWord = lines.any { it.words.isNotEmpty() },
                 translated = lines.any { it.translation.isNotBlank() },
+                preview = formatLyricsForCopy(lines, LyricDisplayMode.BILINGUAL),
             )
         }
 }

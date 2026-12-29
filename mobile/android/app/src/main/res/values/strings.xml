@@ -8,8 +8,6 @@
     <string name="widget_toggle">播放或暂停</string>
     <string name="widget_like">喜欢</string>
     <string name="widget_unlike">取消喜欢</string>
-    <string name="widget_heart_outline" translatable="false">♡</string>
-    <string name="widget_heart_filled" translatable="false">♥</string>
     <string name="shortcut_search_short">搜索</string>
     <string name="shortcut_search_long">快速搜索音乐</string>
     <string name="shortcut_favorites_short">我喜欢</string>

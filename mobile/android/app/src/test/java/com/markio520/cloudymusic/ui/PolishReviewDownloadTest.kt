@@ -5,6 +5,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextInput
 import com.markio520.cloudymusic.data.download.CacheStats
 import com.markio520.cloudymusic.data.download.DownloadSettings
 import com.markio520.cloudymusic.data.download.DownloadStatus
@@ -27,6 +29,41 @@ class PolishReviewDownloadTest {
     @get:Rule val rules = screen.rules
     private val compose = screen.compose
     private val calls = mutableListOf<String>()
+
+    @Test
+    fun completedSearchPlayAllAndMultiSelectUseOnlyVisibleDownloads() {
+        val tasks = listOf("甲", "乙").map { name ->
+            DownloadTask(name, name, "歌曲$name", "歌手$name", status = DownloadStatus.COMPLETED, targetUri = "content://fixture/$name")
+        }
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                DownloadsScreen(
+                    tasks, DownloadSettings(), CacheStats(), MobileDataPromptState(), {}, {}, {}, {}, {}, {}, {},
+                    onDeleteRecordOnly = {}, onDeleteRecordAndFile = {}, onPlayDownloadedTrack = {},
+                    onToggleWifiOnly = {}, onSelectQuality = {}, onPickDownloadFolder = {}, onResetDownloadFolder = {},
+                    onAllowMobileDataOnce = {}, onDismissMobileDataPrompt = {}, onRefreshCacheStats = {},
+                    onSetMaxCacheMb = {}, onClearCoverCache = {}, onClearPlaybackTempCache = {}, onClearAllCache = {},
+                    onPlayDownloadSelection = { calls += it.joinToString("") },
+                )
+            }
+        }
+        compose.onNodeWithText("已完成 · 2").performClick()
+        compose.onNodeWithText("播放全部").performClick()
+        compose.onNodeWithContentDescription("搜索下载").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("歌手乙")
+        compose.onNodeWithText("歌曲甲").assertDoesNotExist()
+        compose.onNodeWithText("播放全部").performClick()
+        compose.onNodeWithContentDescription("更多操作").performClick()
+        compose.onNodeWithText("多选").performClick()
+        // The row menu selects its own song. It is the only visible match, so all are already selected.
+        compose.onNodeWithText("播放所选 · 1").assertIsDisplayed()
+        compose.onNodeWithContentDescription("取消全选").performClick()
+        compose.onNodeWithText("播放所选 · 0").assertIsDisplayed()
+        compose.onNodeWithContentDescription("全选").performClick()
+        compose.onNodeWithText("播放所选 · 1").performClick()
+        screen.settle()
+        assertEquals(listOf("甲乙", "乙", "乙"), calls)
+    }
 
     private fun openFailedDeletion() {
         val task = DownloadTask(

@@ -13,6 +13,7 @@ import com.markio520.cloudymusic.model.TrackItem
 import java.io.File
 import java.net.URLDecoder
 import com.markio520.cloudymusic.data.discovery.SearchNormalizer
+import com.markio520.cloudymusic.data.discovery.SmartDiscoveryEngine
 import java.text.CollationKey
 import java.text.Collator
 import java.util.Locale
@@ -64,6 +65,7 @@ data class ScanConfig(
     val excludedFolders: Set<String> = emptySet(),
     val minDurationSec: Int = LibraryManager.DEFAULT_MIN_DURATION_SEC,
     val lastStats: ScanResultStats? = null,
+    val minFileSizeKb: Int = 0,
 )
 
 data class ScanFilterResult(
@@ -182,9 +184,21 @@ data class MediaStoreExtraMetadata(
     val folderPaths: Map<String, String>,
     val fileSizes: Map<String, Long>,
     val trackNumbers: Map<String, Int>,
-    /** Only the system media library says when a song came out. */
     val years: Map<String, Int> = emptyMap(),
-)
+    val discNumbers: Map<String, Int> = emptyMap(),
+    val albumArtists: Map<String, String> = emptyMap(),
+) {
+    /** Older library rows can lack tags until their next scan. Keep local edits when present. */
+    internal fun enrich(track: TrackItem): TrackItem {
+        val id = track.identityKey
+        val disc = if (track.discNumber > 1) track.discNumber else discNumbers[id] ?: 1
+        val number = track.trackNumber.takeIf { it > 0 } ?: trackNumbers[id] ?: 0
+        val year = track.year.takeIf { it > 0 } ?: years[id] ?: 0
+        val artist = track.albumArtist.ifBlank { albumArtists[id].orEmpty() }
+        if (disc == track.discNumber && number == track.trackNumber && year == track.year && artist == track.albumArtist) return track
+        return track.copy(discNumber = disc, trackNumber = number, year = year, albumArtist = artist)
+    }
+}
 
 /**
  * Minimal key-value storage abstraction backed by `CloudyDatabase.kv_state`
@@ -210,10 +224,11 @@ fun CloudyDatabase.asKeyValueStore(): KeyValueStore = object : KeyValueStore {
  */
 object LibraryManager {
 
-    const val DEFAULT_MIN_DURATION_SEC = 5
+    const val DEFAULT_MIN_DURATION_SEC = 30
     const val KEY_SCAN_FOLDERS = "scan_folders_json"
     const val KEY_EXCLUDED_FOLDERS = "scan_excluded_folders_json"
     const val KEY_MIN_DURATION_SEC = "scan_min_duration_sec"
+    private const val KEY_MIN_FILE_SIZE_KB = "scan_min_file_size_kb"
     const val KEY_LAST_SCAN_STATS = "scan_last_stats_json"
     private const val KEY_SORT_FILTER_PREFIX = "library_sort_filter:"
 
@@ -452,6 +467,8 @@ object LibraryManager {
         val fileSizes = mutableMapOf<String, Long>()
         val trackNumbers = mutableMapOf<String, Int>()
         val years = mutableMapOf<String, Int>()
+        val discNumbers = mutableMapOf<String, Int>()
+        val albumArtists = mutableMapOf<String, String>()
 
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -465,6 +482,10 @@ object LibraryManager {
             MediaStore.Audio.Media.TRACK,
             MediaStore.Audio.Media.YEAR,
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            projection.add(MediaStore.MediaColumns.ALBUM_ARTIST)
+            projection.add(MediaStore.MediaColumns.DISC_NUMBER)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
         } else {
@@ -476,7 +497,7 @@ object LibraryManager {
             context.contentResolver.query(
                 collection,
                 projection.toTypedArray(),
-                "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+                mediaMusicSelection(Build.VERSION.SDK_INT),
                 null,
                 null,
             )?.use { c ->
@@ -484,6 +505,8 @@ object LibraryManager {
                 val sizeCol = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
                 val trackCol = c.getColumnIndex(MediaStore.Audio.Media.TRACK)
                 val yearCol = c.getColumnIndex(MediaStore.Audio.Media.YEAR)
+                val discCol = if (Build.VERSION.SDK_INT >= 30) c.getColumnIndex(MediaStore.MediaColumns.DISC_NUMBER) else -1
+                val artistCol = if (Build.VERSION.SDK_INT >= 30) c.getColumnIndex(MediaStore.MediaColumns.ALBUM_ARTIST) else -1
                 val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
                 } else {
@@ -498,12 +521,13 @@ object LibraryManager {
                         val size = c.getLong(sizeCol)
                         if (size > 0L) fileSizes[key] = size
                     }
-                    if (trackCol >= 0) {
-                        val rawTrack = c.getInt(trackCol)
-                        // MediaStore encodes disc*1000 + trackNumber
-                        val parsedTrack = if (rawTrack >= 1000) rawTrack % 1000 else rawTrack
-                        if (parsedTrack > 0) trackNumbers[key] = parsedTrack
-                    }
+                    val rawTrack = if (trackCol >= 0) c.getInt(trackCol) else 0
+                    val disc = mediaStoreDiscNumber(rawTrack, if (discCol >= 0) c.getString(discCol) else null)
+                    if (disc > 1) discNumbers[key] = disc
+                    val parsedTrack = mediaStoreTrackNumber(rawTrack)
+                    if (parsedTrack > 0) trackNumbers[key] = parsedTrack
+                    if (artistCol >= 0) c.getString(artistCol)?.trim()?.takeIf { it.isNotEmpty() && it != "<unknown>" }
+                        ?.let { albumArtists[key] = it }
                     if (yearCol >= 0) {
                         val year = c.getInt(yearCol)
                         if (year > 0) years[key] = year
@@ -526,6 +550,8 @@ object LibraryManager {
             fileSizes = fileSizes,
             trackNumbers = trackNumbers,
             years = years,
+            discNumbers = discNumbers,
+            albumArtists = albumArtists,
         )
     }
 
@@ -631,6 +657,7 @@ object LibraryManager {
         minDurationSec = store.get(KEY_MIN_DURATION_SEC, DEFAULT_MIN_DURATION_SEC.toString())
             .toIntOrNull()?.coerceAtLeast(0) ?: DEFAULT_MIN_DURATION_SEC,
         lastStats = decodeScanStats(store.get(KEY_LAST_SCAN_STATS)),
+        minFileSizeKb = store.get(KEY_MIN_FILE_SIZE_KB).toIntOrNull()?.coerceAtLeast(0) ?: 0,
     )
 
     fun loadScanConfig(db: CloudyDatabase): ScanConfig = loadScanConfig(db.asKeyValueStore())
@@ -655,6 +682,10 @@ object LibraryManager {
 
     fun saveMinDurationSec(db: CloudyDatabase, seconds: Int) =
         saveMinDurationSec(db.asKeyValueStore(), seconds)
+
+    fun saveMinFileSizeKb(store: KeyValueStore, kb: Int) {
+        store.put(KEY_MIN_FILE_SIZE_KB, kb.coerceAtLeast(0).toString())
+    }
 
     fun saveLastScanStats(store: KeyValueStore, stats: ScanResultStats) {
         store.put(KEY_LAST_SCAN_STATS, encodeScanStats(stats))
@@ -733,18 +764,24 @@ object LibraryManager {
         return durationMs >= minDurationSec * 1000L
     }
 
+    // A DocumentsProvider may not know the size until a remote file has been opened.
+    internal fun isSizeEligible(bytes: Long?, minFileSizeKb: Int) =
+        minFileSizeKb <= 0 || bytes == null || bytes < 0 || bytes >= minFileSizeKb * 1024L
+
     fun filterScannedTracks(
         candidates: List<TrackItem>,
         folderPathMap: Map<String, String> = emptyMap(),
         excludedFolders: Set<String> = emptySet(),
         minDurationSec: Int = DEFAULT_MIN_DURATION_SEC,
+        fileSizes: Map<String, Long> = emptyMap(),
+        minFileSizeKb: Int = 0,
     ): ScanFilterResult {
         val accepted = mutableListOf<TrackItem>()
         var skippedShort = 0
         var skippedExcluded = 0
         for (track in candidates) {
             val folderPath = resolveTrackFolderPath(track, folderPathMap)
-            if (isFolderExcluded(folderPath, excludedFolders)) {
+            if (isFolderExcluded(folderPath, excludedFolders) || !isSizeEligible(fileSizes[track.identityKey], minFileSizeKb)) {
                 skippedExcluded++
                 continue
             }
@@ -865,11 +902,15 @@ object LibraryManager {
         val direction = if (prefs.ascending) 1 else -1
 
         fun cmpText(a: String, b: String): Int = names.compare(a, b)
+        fun year(track: TrackItem) = trackYears[track.identityKey] ?: track.year
+        fun number(track: TrackItem) = (trackNumbers[track.identityKey] ?: track.trackNumber).takeIf { it > 0 } ?: Int.MAX_VALUE
+        val albumKeys = hashMapOf<String, String>()
+        fun albumKey(track: TrackItem) = albumKeys.getOrPut(track.identityKey) { SmartDiscoveryEngine.resolveAlbumKey(track) }
 
         val comparator = Comparator<TrackItem> { a, b ->
             // Songs without a year stay at the end in either direction.
-            if (prefs.sortField == LibrarySortField.YEAR && (a.identityKey in trackYears) != (b.identityKey in trackYears)) {
-                return@Comparator if (a.identityKey in trackYears) -1 else 1
+            if (prefs.sortField == LibrarySortField.YEAR && (year(a) > 0) != (year(b) > 0)) {
+                return@Comparator if (year(a) > 0) -1 else 1
             }
             val primary = when (prefs.sortField) {
                 LibrarySortField.TITLE -> cmpText(a.title, b.title)
@@ -877,16 +918,8 @@ object LibraryManager {
                     val c1 = cmpText(a.artist, b.artist)
                     if (c1 != 0) c1 else cmpText(a.title, b.title)
                 }
-                LibrarySortField.ALBUM -> {
-                    val c1 = cmpText(a.album, b.album)
-                    if (c1 != 0) c1 else {
-                        val n1 = trackNumbers[a.identityKey] ?: Int.MAX_VALUE
-                        val n2 = trackNumbers[b.identityKey] ?: Int.MAX_VALUE
-                        if (n1 != n2) n1.compareTo(n2) else cmpText(a.title, b.title)
-                    }
-                }
                 LibrarySortField.PLAY_COUNT -> (playCounts[a.identityKey] ?: 0).compareTo(playCounts[b.identityKey] ?: 0)
-                LibrarySortField.YEAR -> (trackYears[a.identityKey] ?: 0).compareTo(trackYears[b.identityKey] ?: 0)
+                LibrarySortField.YEAR -> year(a).compareTo(year(b))
                 LibrarySortField.ADDED_AT -> a.addedAt.compareTo(b.addedAt)
                 LibrarySortField.FILE_SIZE -> {
                     val s1 = trackFileSizes[a.identityKey] ?: 0L
@@ -899,16 +932,12 @@ object LibraryManager {
                     val t2 = recentPlayTimes[b.identityKey] ?: 0L
                     t1.compareTo(t2)
                 }
-                LibrarySortField.ALBUM_TRACK_ORDER -> {
-                    val albumCmp = cmpText(a.album, b.album)
-                    if (albumCmp != 0) {
-                        albumCmp
-                    } else {
-                        val n1 = trackNumbers[a.identityKey] ?: Int.MAX_VALUE
-                        val n2 = trackNumbers[b.identityKey] ?: Int.MAX_VALUE
-                        if (n1 != n2) n1.compareTo(n2) else cmpText(a.title, b.title)
-                    }
-                }
+                LibrarySortField.ALBUM, LibrarySortField.ALBUM_TRACK_ORDER ->
+                    cmpText(a.album, b.album).takeIf { it != 0 }
+                        ?: albumKey(a).compareTo(albumKey(b)).takeIf { it != 0 }
+                        ?: a.discNumber.coerceAtLeast(1).compareTo(b.discNumber.coerceAtLeast(1)).takeIf { it != 0 }
+                        ?: number(a).compareTo(number(b)).takeIf { it != 0 }
+                        ?: cmpText(a.title, b.title)
             }
             if (primary != 0) {
                 primary * direction
@@ -1133,7 +1162,7 @@ object LibraryManager {
         else -> null
     }
 
-    private fun parseTrackNumber(raw: String?): Int? {
+    internal fun parseTrackNumber(raw: String?): Int? {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty()) return null
         val numberPart = text.substringBefore('/').trim()

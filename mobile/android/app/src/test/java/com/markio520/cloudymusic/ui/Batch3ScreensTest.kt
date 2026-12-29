@@ -5,6 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -16,6 +21,8 @@ import com.markio520.cloudymusic.model.PlayerStageStyle
 import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.playback.PlaybackUiState
+import com.markio520.cloudymusic.playback.AudioEffectState
+import com.markio520.cloudymusic.ui.screens.EqualizerContent
 import com.markio520.cloudymusic.playback.SleepTimerState
 import com.markio520.cloudymusic.system.RingtoneKind
 import com.markio520.cloudymusic.ui.player.NowPlayingScreen
@@ -61,20 +68,21 @@ class Batch3ScreensTest {
         prefs: () -> LyricsUserPrefs = { LyricsUserPrefs() },
         update: ((LyricsUserPrefs) -> LyricsUserPrefs) -> Unit = {},
         done: MutableList<String> = mutableListOf(),
+        lines: List<LyricLine> = lyrics,
     ) = compose.setContent {
         CloudyMusicTheme(if (dark) ThemePreference.DARK else ThemePreference.LIGHT) {
             PlayerMoreBottomSheet(
                 track = track,
-                playback = PlaybackUiState(currentTrack = track, lyrics = lyrics),
+                playback = PlaybackUiState(currentTrack = track, lyrics = lines),
                 sleepTimer = SleepTimerState(),
                 lyricsPrefs = prefs(),
                 isDownloaded = false,
                 initialPanel = panel,
                 onDismiss = {}, onSelectPlayMode = {}, onStartSleepMinutes = { _, _ -> }, onStartSleepAfterCurrent = {},
                 onStartSleepAfterTracks = { _, _ -> }, onToggleSleepFade = {}, onExtendSleepTimer = {}, onCancelSleepTimer = {},
-                onSetSpeed = { _, _ -> }, onResetSpeed = {}, onBindLocalLyrics = {}, onUnbindLocalLyrics = {},
+                onSetSpeed = { _, _ -> }, onResetSpeed = {}, onBindLocalLyrics = { done += "import" }, onUnbindLocalLyrics = {},
                 onSetLyricFontScale = {}, onSetLyricDisplayMode = {}, onRefetchLyrics = {}, onCopyLyricsFeedback = {},
-                onOpenAudioEffects = {}, onDownloadTrack = {}, onAddToPlaylist = {},
+                onOpenAudioEffects = {}, onDownloadTrack = {},
                 onOpenArtist = { done += "artist" },
                 onOpenAlbum = { done += "album" },
                 onShowDetails = { done += "details" },
@@ -87,7 +95,7 @@ class Batch3ScreensTest {
                     done += "load:$it"
                     listOf(
                         LyricVersion("夜航星", "林予安 · 4:12 · 在线", "A", byWord = true, translated = false),
-                        LyricVersion("夜航星 (现场版)", "林予安 · 4:38 · 在线", "B", byWord = false, translated = true),
+                        LyricVersion("夜航星 (现场版)", "林予安 · 4:38 · 在线", "B", byWord = false, translated = true, preview = "预览正文"),
                         LyricVersion("夜航星", "内嵌歌词", "C", byWord = false, translated = false),
                     )
                 },
@@ -175,6 +183,36 @@ class Batch3ScreensTest {
     }
 
     @Test
+    fun equalizerPowerControlsBothPresetsAndSliders() {
+        var enabled by mutableStateOf(false)
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                EqualizerContent(AudioEffectState(supported = true, enabled = enabled), {}, {}, { _, _ -> }, {}, {})
+            }
+        }
+        val balance = SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(0f, -1f..1f))
+        compose.onNodeWithText("流行").assertIsNotEnabled()
+        compose.onNode(balance).assertIsNotEnabled()
+        compose.runOnIdle { enabled = true }
+        compose.onNodeWithText("流行").assertIsEnabled()
+        compose.onNode(balance).assertIsEnabled()
+    }
+
+    @Test
+    fun emptyLyricsShowSourcesFirstAndHideUnavailableActions() {
+        val done = mutableListOf<String>()
+        sheet(panel = PlayerMoreSubPanel.LYRICS, done = done, lines = emptyList())
+        screen.settle()
+        compose.onNodeWithText("搜索歌词").assertExists()
+        assertEquals(0, count("导出为 .lrc"))
+        assertEquals(0, count("歌词动效"))
+        compose.onNodeWithText("显示与动效").performClick()
+        compose.onNodeWithText("歌词动效").assertExists()
+        compose.onNodeWithText("导入本地歌词").performScrollTo().performClick()
+        assertEquals(listOf("import"), done)
+    }
+
+    @Test
     fun anotherVersionCanBePickedAndUndone() {
         val done = mutableListOf<String>()
         sheet(panel = PlayerMoreSubPanel.LYRICS, done = done)
@@ -182,6 +220,9 @@ class Batch3ScreensTest {
         compose.onNodeWithText("换一个版本…").performScrollTo().performClick()
         screen.settle()
         shot("b3-lyric-versions")
+        compose.onNodeWithContentDescription("预览夜航星 (现场版)歌词").performScrollTo().performClick()
+        compose.onNodeWithText("预览正文").assertExists()
+        assertEquals(listOf("load:夜航星 林予安"), done)
         compose.onNodeWithText("夜航星 (现场版)").performScrollTo().performClick()
         compose.onNodeWithText("恢复默认歌词").performScrollTo().performClick()
         assertEquals(listOf("load:夜航星 林予安", "pick:B", "pick:"), done)
@@ -196,7 +237,7 @@ class Batch3ScreensTest {
                 defaultStage = stage,
                 swipeToSkip = true,
                 ambient = CoverPaletteExtractor.fallbackFor("shot"),
-                onQueueChange = {}, onDismiss = {}, onCycleStageStyle = {}, onTogglePlay = {},
+                onQueueChange = {}, onDismiss = {}, onTogglePlay = {},
                 onNext = {}, onPrevious = {}, onSeek = {}, onCyclePlayMode = {},
                 onToggleFavorite = {}, onAddToPlaylist = {},
                 lyricsPrefs = prefs,

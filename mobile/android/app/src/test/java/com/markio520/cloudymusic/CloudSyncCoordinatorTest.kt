@@ -10,6 +10,7 @@ import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator
 import com.markio520.cloudymusic.data.cloud.CloudSyncScopePrefs
 import com.markio520.cloudymusic.data.cloud.ConflictCopyRecord
 import com.markio520.cloudymusic.data.cloud.PersonalBackupPreferences
+import com.markio520.cloudymusic.data.cloud.PersonalBackupSnapshot
 import com.markio520.cloudymusic.data.local.KeyValueStore
 import com.markio520.cloudymusic.model.InstalledSourcePack
 import com.markio520.cloudymusic.model.TrackItem
@@ -328,6 +329,48 @@ class CloudSyncCoordinatorTest {
         val entries = CloudSyncCoordinator.listLocalBackups(tempDir)
         assertEquals(1, entries.size)
         assertEquals(saved.name, entries.first().fileName)
+    }
+
+    @Test
+    fun exportedBackupPreviewsWithoutWritingAndRejectsUnsafeOrBrokenInput() = withTempDir { dir ->
+        val original = PersonalBackupSnapshot(createdAtMs = 1_700_000_000_000L, library = listOf(BackupList("one", "歌单")))
+        val sync = CloudSyncCoordinator
+        sync.saveLocalBackup(dir, original)
+        val entry = sync.listLocalBackups(dir).single()
+        val exported = sync.exportLocalBackup(dir, entry)
+        assertEquals(original, sync.readExternalBackup(exported.byteInputStream()))
+        for (bad in listOf(
+            "$exported trailing",
+            exported.replaceFirst("{", """{"token":"bad","""),
+            exported.replace("\"schemaVersion\":1", "\"schemaVersion\":999"),
+            exported.replace("\"swipeToSkip\":true", "\"swipeToSkip\":1"),
+            exported.replace("\"library\":[", "\"library\":false,\"ignored\":["),
+        )) {
+            assertTrue(runCatching { sync.readExternalBackup(bad.byteInputStream()) }.isFailure)
+        }
+        assertEquals(listOf(entry), sync.listLocalBackups(dir))
+    }
+
+    @Test
+    fun retentionIncludesAutomaticPointsAndDeleteTargetsOneLocalFile() = withTempDir { dir ->
+        val sync = CloudSyncCoordinator
+        val files = (1L..12L).map { number ->
+            val stamp = 1_700_000_000_000L + number * 2_000L
+            val data = PersonalBackupSnapshot(createdAtMs = stamp)
+            val file = if (number % 2L == 1L) sync.saveLocalBackup(dir, data) else {
+                sync.createLocalRestorePoint(dir, sync.serializeBackupSnapshot(data), nowMs = stamp)
+            }
+            assertTrue(file.setLastModified(stamp))
+            file
+        }
+        val entries = sync.listLocalBackups(dir)
+        assertEquals(files.takeLast(10).reversed().map { it.name }, entries.map { it.fileName })
+        val outside = File(dir, "outside.json").apply { writeText("unrelated") }
+        val fake = entries.first().copy(filePath = outside.absolutePath, fileName = "../outside.json", sizeBytes = outside.length())
+        assertTrue(runCatching { sync.deleteLocalBackup(dir, fake) }.isFailure)
+        assertEquals("unrelated", outside.readText())
+        assertTrue(sync.deleteLocalBackup(dir, entries[5]))
+        assertEquals(entries - entries[5], sync.listLocalBackups(dir))
     }
 
     @Test

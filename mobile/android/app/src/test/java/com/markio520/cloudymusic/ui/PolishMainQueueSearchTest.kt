@@ -24,6 +24,7 @@ import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.playback.QueueUndo
 import com.markio520.cloudymusic.ui.player.EnhancedQueueSheet
 import com.markio520.cloudymusic.ui.screens.SearchScreen
+import com.markio520.cloudymusic.ui.screens.validSourceSubscription
 import com.markio520.cloudymusic.ui.theme.CloudyMusicTheme
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.buildCloudyColors
@@ -56,6 +57,43 @@ class PolishMainQueueSearchTest {
     }
 
     private fun ratio(ink: Color, background: Color) = contrastRatio(ink.compositeOver(background), background)
+
+    @Test fun sourceAddressChecksSyntaxLocallyAndPreservesLoopbackSupport() {
+        listOf("https://example.invalid/pack", "http://127.0.0.1:8080/test", "http://[::1]/pack").forEach {
+            assertTrue(it, validSourceSubscription(it))
+        }
+        listOf(
+            "https://", "http://example.invalid/pack", "https://name@example.invalid/pack",
+            "https://example.invalid:99999/pack", "https://example.invalid/pack?k=v",
+            "https://example.invalid/test#id", "https://example.invalid/../pack", "file:///pack",
+        ).forEach { assertFalse(it, validSourceSubscription(it)) }
+    }
+
+    @Test fun typingAndChoosingSuggestionsStayLocalAndFiltersStackUntilDone() {
+        var state by mutableStateOf(MainUiState(libraryReady = true, searchHistory = listOf("风铃")))
+        val context = DiscoveryContext(tracks)
+        var submits = 0
+        ui.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                SearchScreen(
+                    state, null, false, 0.dp, null, { state = state.copy(searchQuery = it) },
+                    { state = state.copy(searchScope = it) }, { submits++ }, {}, {},
+                    { _, _ -> }, { _, _ -> }, {}, {}, {}, {}, discoveryContext = context,
+                )
+            }
+        }
+        ui.onNode(hasSetTextAction()).performTextInput("风")
+        ui.onNodeWithText("风铃").performClick()
+        assertEquals("风铃", state.searchQuery)
+        ui.onNodeWithContentDescription("搜索范围与筛选：全部").performClick()
+        listOf("Hi-Res", "无损 SQ+", "本地", "已下载").forEach {
+            ui.onNodeWithText(it).performScrollTo().performClick()
+        }
+        listOf("Hi-Res", "无损 SQ+", "本地", "已下载").forEach { ui.onNodeWithText(it).assertIsSelected() }
+        ui.onNodeWithText("完成").performClick()
+        ui.onNodeWithText("音质 · 可多选").assertDoesNotExist()
+        assertEquals(0, submits)
+    }
 
     @Test fun queueTitleAndUndoRemainReadableAndUndoOnlyOnce() {
         var night by mutableStateOf(false)

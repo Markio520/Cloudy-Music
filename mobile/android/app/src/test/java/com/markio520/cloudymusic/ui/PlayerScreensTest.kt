@@ -9,11 +9,15 @@ import com.markio520.cloudymusic.ui.player.LyricCardSheet
 import com.markio520.cloudymusic.model.LyricDisplayMode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import com.markio520.cloudymusic.model.PlayMode
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
@@ -29,6 +33,8 @@ import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.playback.QueueUndo
+import com.markio520.cloudymusic.playback.SleepTimerMode
+import com.markio520.cloudymusic.playback.SleepTimerState
 import com.markio520.cloudymusic.ui.components.CapsuleBottomBar
 import com.markio520.cloudymusic.ui.theme.CoverPaletteExtractor
 import com.markio520.cloudymusic.ui.player.EnhancedQueueSheet
@@ -65,24 +71,53 @@ class PlayerScreensTest {
         queueTotalDurationMs = 645_000L,
     )
 
-    private fun player(fm: Boolean) = compose.setContent {
+    private fun player(
+        fm: Boolean,
+        buffering: Boolean = false,
+        actions: MutableList<String> = mutableListOf(),
+        sleepTimer: SleepTimerState = SleepTimerState(),
+    ) = compose.setContent {
         CloudyMusicTheme(ThemePreference.DARK) {
             NowPlayingScreen(
-                playback = playback,
+                playback = playback.copy(isBuffering = buffering),
+                sleepTimer = sleepTimer,
+                onOpenMore = { actions += it.name },
+                bufferedPosition = { 100_000L },
                 position = { 61_000L },
                 isFavorite = false,
                 defaultStage = PlayerStageStyle.entries.first(),
                 swipeToSkip = true,
                 ambient = CoverPaletteExtractor.fallbackFor("shot"),
-                onQueueChange = {}, onDismiss = {}, onCycleStageStyle = {}, onTogglePlay = {},
+                onQueueChange = {}, onDismiss = {}, onTogglePlay = {},
                 onNext = {}, onPrevious = {}, onSeek = {}, onCyclePlayMode = {},
-                onToggleFavorite = {}, onAddToPlaylist = {},
+                onToggleFavorite = { actions += "heart" }, onAddToPlaylist = { actions += "add" },
+                onDownload = { actions += "download" }, onFmDislike = { actions += "dislike" },
                 isPrivateFm = fm,
             )
         }
     }
 
     private fun described(text: String) = compose.onAllNodesWithContentDescription(text).fetchSemanticsNodes().size
+
+    @Test
+    fun sleepTimerBadgeOpensTimerControls() {
+        val actions = mutableListOf<String>()
+        player(
+            fm = false, actions = actions,
+            sleepTimer = SleepTimerState(active = true, mode = SleepTimerMode.AFTER_N_TRACKS, remainingTracks = 3),
+        )
+        screen.settle()
+        compose.onNodeWithText("剩 3 首").assertIsDisplayed().performClick()
+        assertEquals(listOf("SLEEP_TIMER"), actions)
+    }
+
+    @Test
+    fun playerSplitsOnLandscapeAndUnfoldedTablets() {
+        assertTrue(com.markio520.cloudymusic.ui.player.playerUsesTwoColumns(840, 1100))
+        assertTrue(com.markio520.cloudymusic.ui.player.playerUsesTwoColumns(640, 360))
+        assertTrue(!com.markio520.cloudymusic.ui.player.playerUsesTwoColumns(360, 840))
+        assertTrue(!com.markio520.cloudymusic.ui.player.playerUsesTwoColumns(360, 420))
+    }
 
     @Test
     fun playPageHasAPreviousButton() {
@@ -93,14 +128,40 @@ class PlayerScreensTest {
     }
 
     @Test
-    fun privateFmHasPreviousAndQueueButtons() {
-        player(fm = true)
+    fun privateFmExposesFeedbackAndDownloadAlongsideTransport() {
+        val actions = mutableListOf<String>()
+        player(fm = true, actions = actions)
         screen.settle()
         assertEquals(1, described("上一首"))
         assertEquals(1, described("播放队列"))
-        assertEquals(0, described("下载"))
-        assertEquals(0, described("不喜欢（长按少推这位歌手）"))
+        listOf("喜欢", "加到歌单", "下载", "不喜欢这首").forEach {
+            compose.onNodeWithContentDescription(it).assertIsDisplayed().performClick()
+        }
+        assertEquals(listOf("heart", "add", "download", "dislike"), actions)
         screen.shot("play-now-playing-fm")
+    }
+
+    @Test
+    fun bufferingKeepsProgressAndTransportOnTheSameRow() {
+        player(fm = false, buffering = true)
+        screen.settle()
+        compose.onNodeWithContentDescription("正在缓冲").assertIsDisplayed()
+        val elapsed = compose.onNodeWithText("1:01").fetchSemanticsNode().boundsInRoot
+        val row = listOf("播放进度", "上一首", "播放", "下一首").map {
+            compose.onNodeWithContentDescription(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        assertTrue(elapsed.right <= row.first().left)
+        row.forEach { assertEquals(elapsed.center.y, it.center.y, 2f) }
+        row.zipWithNext().forEach { (left, right) -> assertTrue(left.right <= right.left) }
+        val actions = listOf("播放模式：顺序播放", "加到歌单", "喜欢", "播放队列").map {
+            compose.onNodeWithContentDescription(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        actions.forEach {
+            assertEquals(actions.first().center.y, it.center.y, 2f)
+            assertTrue(it.bottom <= row.first().top + 1f)
+        }
+        actions.zipWithNext().forEach { (left, right) -> assertTrue(left.right <= right.left) }
+        assertEquals(0, described("不喜欢这首"))
     }
 
     @Test
@@ -120,29 +181,64 @@ class PlayerScreensTest {
     }
 
     @Test
-    fun theMiniPlayerAboveTheBarPlaysSkipsAndOpensTheQueue() {
+    fun secondaryMiniPlayerAndPrimaryDiscKeepTheirOwnActions() {
         val done = mutableListOf<String>()
+        var secondary by mutableStateOf(true)
         compose.setContent {
             CloudyMusicTheme(ThemePreference.LIGHT) {
                 Box(Modifier.fillMaxSize()) {
-                    Column(Modifier.align(Alignment.BottomCenter)) {
+                    if (secondary) {
                         FloatingMiniPlayer(
                             tracks[0], false, { 0.3f }, { done += "open" }, { done += "toggle" }, { done += "next" },
-                            { done += "queue" }, bottomGap = 6.dp,
+                            { done += "queue" }, Modifier.align(Alignment.BottomCenter),
                         )
-                        CapsuleBottomBar(MainTab.HOME, { done += it.name })
+                    } else {
+                        CapsuleBottomBar(
+                            MainTab.HOME, { done += it.name }, Modifier.align(Alignment.BottomCenter),
+                            track = tracks[0], progress = { 0.3f },
+                            onOpenPlayer = { done += "open" }, onTogglePlay = { done += "toggle" },
+                            onPrevious = { done += "previous" }, onNext = { done += "next" },
+                        )
                     }
                 }
             }
         }
         screen.settle()
-        screen.shot("play-bottom-bar")
+        screen.shot("play-secondary-mini")
         compose.onNodeWithContentDescription("播放").performClick()
         compose.onNodeWithContentDescription("下一首").performClick()
-        compose.onNodeWithContentDescription("队列").performClick()
+        compose.onNodeWithContentDescription("队列").assertIsDisplayed().performClick()
         compose.onNodeWithText("晴天").performClick()
+        compose.runOnIdle { secondary = false }
+        screen.settle()
+        screen.shot("play-bottom-bar")
         compose.onNodeWithText("音乐库").performClick()
         assertEquals(listOf("toggle", "next", "queue", "open", "LIBRARY"), done)
+        compose.onNodeWithContentDescription("队列").assertDoesNotExist()
+        val disc = compose.onNodeWithContentDescription("打开播放页")
+        disc.performTouchInput { click() }
+        disc.performTouchInput { longClick() }
+        disc.performTouchInput { swipeLeft() }
+        disc.performTouchInput { swipeRight() }
+        assertEquals(listOf("open", "toggle", "next", "previous"), done.drop(5))
+    }
+
+    @Test
+    fun emptyQueueOffersImportOrLocalShuffle() {
+        val done = mutableListOf<String>()
+        var hasTracks by mutableStateOf(false)
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                CapsuleBottomBar(
+                    MainTab.LIBRARY, {}, hasLocalTracks = hasTracks,
+                    onAddMusic = { done += "add" }, onShuffle = { done += "shuffle" },
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("添加音乐").performClick()
+        compose.runOnIdle { hasTracks = true }
+        compose.onNodeWithContentDescription("随机播放").performClick()
+        assertEquals(listOf("add", "shuffle"), done)
     }
 
     @Test
@@ -161,6 +257,49 @@ class PlayerScreensTest {
         screen.shot("play-queue-mode", ShadowDialog.getLatestDialog().window!!.decorView)
         compose.onNodeWithContentDescription("播放模式：单曲循环").performClick()
         compose.onNodeWithText("随机").assertExists()
+        compose.onNodeWithText("接下来").assertDoesNotExist()
+    }
+
+    @Test
+    fun shufflePreviewWrapsAndKeepsDuplicatePositions() {
+        var state by mutableStateOf(playback.copy(
+            queue = tracks + tracks[0], currentIndex = 0, playMode = PlayMode.SHUFFLE,
+            shuffleOrder = listOf(2, 1, 0, 3),
+        ))
+        val selected = mutableListOf<Int>()
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                EnhancedQueueSheet(state, {}, { selected += it }, {}, { _, _ -> }, {}, {}, {}, {}, {}, {})
+            }
+        }
+        screen.settle()
+        compose.onNodeWithText("1 · 晴天").assertIsDisplayed().performClick()
+        compose.onNodeWithText("2 · 夜曲").assertIsDisplayed().performClick()
+        assertEquals(listOf(3, 2), selected)
+        compose.runOnIdle { state = state.copy(shuffleOrder = listOf(0, 1)) }
+        compose.onNodeWithText("接下来").assertDoesNotExist()
+    }
+
+    @Test
+    fun locateLeavesSearchAndTargetsTheCurrentOccurrence() {
+        val queue = listOf(tracks.first()) + List(30) { tracks.last() } + tracks.first()
+        var state by mutableStateOf(playback.copy(queue = queue))
+        val removed = mutableListOf<Int>()
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                EnhancedQueueSheet(state, {}, {}, { removed += it }, { _, _ -> }, {}, {}, {}, {}, {}, {})
+            }
+        }
+        screen.settle()
+        compose.onNodeWithContentDescription("搜索队列").performClick()
+        compose.onNodeWithContentDescription("按歌名或歌手搜索队列").performTextInput("夜曲")
+        compose.runOnIdle { state = state.copy(currentIndex = queue.lastIndex) }
+        compose.onNodeWithText("晴天").assertDoesNotExist()
+        compose.onNodeWithContentDescription("定位当前播放").performClick()
+        screen.settle()
+        compose.onNodeWithContentDescription("关闭搜索").assertDoesNotExist()
+        compose.onNodeWithContentDescription("移除第 32 首：晴天").assertIsDisplayed().performClick()
+        assertEquals(listOf(queue.lastIndex), removed)
     }
 
     @Test
@@ -172,7 +311,7 @@ class PlayerScreensTest {
                     playback = playback, position = { 61_000L }, isFavorite = false,
                     defaultStage = PlayerStageStyle.entries.first(), swipeToSkip = true,
                     ambient = CoverPaletteExtractor.fallbackFor("shot"),
-                    onQueueChange = {}, onDismiss = {}, onCycleStageStyle = {}, onTogglePlay = {},
+                    onQueueChange = {}, onDismiss = {}, onTogglePlay = {},
                     onNext = {}, onPrevious = {}, onSeek = {}, onCyclePlayMode = {},
                     onToggleFavorite = {}, onAddToPlaylist = {},
                     onOpenAlbum = { opened += "专辑 ${it.album}" },
@@ -207,7 +346,7 @@ class PlayerScreensTest {
                     playback = paused, position = { position }, isFavorite = false,
                     defaultStage = PlayerStageStyle.LYRICS, swipeToSkip = true,
                     ambient = CoverPaletteExtractor.fallbackFor("sim"),
-                    onQueueChange = {}, onDismiss = {}, onCycleStageStyle = {}, onTogglePlay = {},
+                    onQueueChange = {}, onDismiss = {}, onTogglePlay = {},
                     onNext = {}, onPrevious = {}, onSeek = {}, onCyclePlayMode = {},
                     onToggleFavorite = {}, onAddToPlaylist = {},
                     lyricsPrefs = com.markio520.cloudymusic.model.LyricsUserPrefs(wholeLine = true),

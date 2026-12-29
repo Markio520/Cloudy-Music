@@ -31,6 +31,9 @@ enum class ExportScope(val label: String) {
 
 /** Playlist files. Their text is made by the shared core, the same as on the desktop. */
 object PlaylistExporter {
+    fun summary(result: PlaylistExportResult): String =
+        if (result.skipped > 0) "${result.count} 首，跳过 ${result.skipped} 首无路径歌曲" else "共 ${result.count} 首"
+
 
     /** The clipboard passes everything through one small system buffer; a larger text ends the app. */
     fun fitsClipboard(text: String): Boolean = text.toByteArray().size <= 200 * 1024

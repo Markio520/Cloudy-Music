@@ -57,6 +57,51 @@ class PlaybackAndQueueTest {
     // --- P02: SleepTimerManager ---
 
     @Test
+    fun sleepTimerFadesOnlyTheFinalTrackAndRestoresAfterSeekingOrCompletion() {
+        var volume = 0.8f
+        var pauses = 0
+        val timer = SleepTimerManager(CoroutineScope(Dispatchers.Unconfined), { pauses++ }, { volume = it }, { volume })
+        timer.startAfterTracks(2)
+        assertEquals("剩 2 首", timer.state.value.badgeText())
+        timer.onTrackProgress(59_000, 60_000)
+        assertEquals(0.8f, volume, 0.001f)
+        assertFalse(timer.onTrackCompleted())
+        assertEquals("剩 1 首", timer.state.value.badgeText())
+        timer.onTrackProgress(55_000, 60_000)
+        assertEquals(0.4f, volume, 0.001f)
+        timer.onTrackProgress(5_000, 60_000)
+        assertEquals(0.8f, volume, 0.001f)
+        timer.onTrackProgress(60_000, 60_000)
+        assertEquals(0f, volume, 0.001f)
+        assertEquals(0, pauses)
+        assertTrue(timer.onTrackCompleted())
+        assertEquals(1, pauses)
+        assertEquals(0.8f, volume, 0.001f)
+        assertEquals("", timer.state.value.badgeText())
+    }
+
+    @Test
+    fun currentTrackFadeHonoursDisabledUnknownDurationAndMute() {
+        var volume = 0.6f
+        val timer = SleepTimerManager(CoroutineScope(Dispatchers.Unconfined), {}, { volume = it }, { volume })
+        timer.startAfterCurrentTrack()
+        timer.onTrackProgress(55_000, 60_000)
+        assertEquals(0.3f, volume, 0.001f)
+        timer.onTrackProgress(55_000, -1)
+        assertEquals(0.6f, volume, 0.001f)
+        timer.onTrackProgress(55_000, 60_000)
+        timer.setFadeOutEnabled(false)
+        timer.onTrackProgress(59_000, 60_000)
+        assertEquals(0.6f, volume, 0.001f)
+        volume = 0f
+        timer.setFadeOutEnabled(true)
+        timer.onTrackProgress(59_000, 60_000)
+        assertEquals(0f, volume, 0.001f)
+        timer.cancel()
+        assertEquals(0f, volume, 0.001f)
+    }
+
+    @Test
     fun sleepTimerDurationCountdownFadeOutAndVolumeRestore() {
         var now = 1_000_000L
         var paused = false
@@ -77,6 +122,7 @@ class PlaybackAndQueueTest {
             assertTrue(manager.state.value.active)
             assertEquals(SleepTimerMode.DURATION, manager.state.value.mode)
             assertEquals(60_000L, manager.state.value.remainingMs)
+            assertEquals("01:00", manager.state.value.badgeText())
             assertTrue(manager.state.value.summaryText.contains("后停止"))
 
             // 30 seconds left: outside 10s fade window, volume unchanged.

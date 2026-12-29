@@ -73,6 +73,8 @@ class Batch3LogicTest {
         assertEquals(listOf("a", "e"), versions.map { it.title })
         assertEquals(listOf(false, true), versions.map { it.byWord })
         assertEquals(listOf(false, true), versions.map { it.translated })
+        assertEquals(listOf("one", "x\n译"), versions.map { it.preview })
+        assertEquals("words", versions.last().text)
     }
 
     @Test

@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.markio520.cloudymusic.data.CloudyRepository
+import com.markio520.cloudymusic.data.discovery.SmartDiscoveryEngine
 import com.markio520.cloudymusic.model.TrackItem
 
 /**
@@ -53,7 +54,8 @@ object CloudyAutoBrowseTree {
                 pageOf(
                     repo.db.getAllLocalTracks()
                         .filter { it.playable }
-                        .groupBy { it.artist.ifBlank { "未知歌手" } }
+                        .flatMap { song -> SmartDiscoveryEngine.splitArtists(song.artist).map { it to song } }
+                        .groupBy({ it.first }, { it.second })
                         .entries
                         .sortedByDescending { it.value.size },
                     page,
@@ -72,17 +74,18 @@ object CloudyAutoBrowseTree {
                 pageOf(
                     repo.db.getAllLocalTracks()
                         .filter { it.playable }
-                        .groupBy { it.album.ifBlank { "未知专辑" } }
+                        .groupBy { SmartDiscoveryEngine.resolveAlbumKey(it) }
                         .entries
                         .sortedByDescending { it.value.size },
                     page,
                     pageSize,
                 )
-                    .map { (album, list) ->
+                    .map { (key, list) ->
+                        val first = list.first()
                         browsableItem(
-                            id = "$PREFIX_ALBUM$album",
-                            title = album,
-                            subtitle = "${list.firstOrNull()?.artist.orEmpty()} · ${list.size} 首",
+                            id = "$PREFIX_ALBUM$key",
+                            title = first.album.ifBlank { "未知专辑" },
+                            subtitle = "${first.albumCredit()} · ${list.size} 首",
                             mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
                         )
                     }
@@ -101,11 +104,16 @@ object CloudyAutoBrowseTree {
             repo.db.getPlaylistTracks(parentId.removePrefix(PREFIX_PLAYLIST)).filter { it.playable }
         parentId.startsWith(PREFIX_ARTIST) -> {
             val artist = parentId.removePrefix(PREFIX_ARTIST)
-            repo.db.getAllLocalTracks().filter { it.playable && it.artist.ifBlank { "未知歌手" }.equals(artist, ignoreCase = true) }
+            repo.db.getAllLocalTracks().filter { song ->
+                song.playable && SmartDiscoveryEngine.splitArtists(song.artist).any { it.equals(artist, ignoreCase = true) }
+            }
         }
         parentId.startsWith(PREFIX_ALBUM) -> {
             val album = parentId.removePrefix(PREFIX_ALBUM)
-            repo.db.getAllLocalTracks().filter { it.playable && it.album.ifBlank { "未知专辑" }.equals(album, ignoreCase = true) }
+            repo.db.getAllLocalTracks().filter { song ->
+                song.playable && if (album.startsWith("album:")) SmartDiscoveryEngine.resolveAlbumKey(song) == album
+                else song.album.ifBlank { "未知专辑" }.equals(album, ignoreCase = true)
+            }.sortedWith(compareBy({ it.discNumber }, { it.trackNumber.takeIf { n -> n > 0 } ?: Int.MAX_VALUE }))
         }
         else -> emptyList()
     }
@@ -153,6 +161,7 @@ object CloudyAutoBrowseTree {
             .filter { t ->
                 t.title.contains(q, ignoreCase = true) ||
                     t.artist.contains(q, ignoreCase = true) ||
+                    t.albumArtist.contains(q, ignoreCase = true) ||
                     t.album.contains(q, ignoreCase = true)
             }
             .take(50).toList()
@@ -182,11 +191,7 @@ object CloudyAutoBrowseTree {
     }
 
     fun playableItem(track: TrackItem): MediaItem {
-        val meta = MediaMetadata.Builder()
-            .setTitle(track.title)
-            .setArtist(track.artist)
-            .setAlbumTitle(track.album)
-            .setArtworkUri(track.coverUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+        val meta = track.mediaMetadataBuilder()
             .setIsBrowsable(false)
             .setIsPlayable(true)
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
@@ -197,6 +202,21 @@ object CloudyAutoBrowseTree {
             .build()
     }
 }
+
+private fun TrackItem.albumCredit(): String =
+    albumArtist.ifBlank { SmartDiscoveryEngine.splitArtists(artist).first() }
+
+/** Keep the session, Bluetooth metadata and Android Auto browse results in sync. */
+internal fun TrackItem.mediaMetadataBuilder(): MediaMetadata.Builder = MediaMetadata.Builder()
+    .setTitle(title)
+    .setArtist(artist)
+    .setAlbumTitle(album)
+    .setAlbumArtist(albumCredit())
+    .setTrackNumber(trackNumber.takeIf { it > 0 })
+    .setDiscNumber(discNumber.takeIf { it > 0 })
+    .setTotalTrackCount(totalTrackCount.takeIf { it > 0 && it >= trackNumber })
+    .setRecordingYear(year.takeIf { it > 0 })
+    .setArtworkUri(coverUri.takeIf { it.isNotBlank() }?.let(Uri::parse))
 
 /** Clients that do not page ask for everything at once. The system cuts such an answer to its size limit anyway. */
 private const val UNPAGED_LIMIT = 1_000

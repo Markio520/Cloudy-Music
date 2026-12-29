@@ -71,6 +71,7 @@
         android:layout_gravity="bottom"
         android:layout_marginHorizontal="16dp"
         android:layout_marginBottom="4dp"
-        android:progressTint="#E14249"
+        android:progressTint="@color/widget_accent"
+        android:progressBackgroundTint="@color/widget_progress_track"
         android:max="1000" />
 </FrameLayout>

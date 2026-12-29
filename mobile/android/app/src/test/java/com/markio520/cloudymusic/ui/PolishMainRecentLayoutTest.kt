@@ -77,7 +77,8 @@ class PolishMainRecentLayoutTest {
         }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("样本 0").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("批量管理").performClick()
-        ui.onNodeWithText("全选当前(500)").performClick()
+        ui.onNodeWithText("已选 0 / 500 首").assertIsDisplayed()
+        ui.onNodeWithText("全选").performClick()
         ui.onNodeWithText("样本 0").performClick()
         screen.shot("M-recent-499-320-dark-140")
         val count = ui.onNodeWithText("已选 499 首", useUnmergedTree = true).assertIsDisplayed()

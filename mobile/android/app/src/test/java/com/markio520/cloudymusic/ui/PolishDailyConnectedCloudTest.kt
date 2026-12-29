@@ -27,6 +27,7 @@ import com.markio520.cloudymusic.ui.screens.ConnectedCloudApprovals
 import com.markio520.cloudymusic.ui.screens.ConnectedCloudCopies
 import com.markio520.cloudymusic.ui.screens.ConnectedCloudDevices
 import com.markio520.cloudymusic.ui.screens.ConnectedCloudIdentity
+import com.markio520.cloudymusic.ui.screens.CloudCopyPreview
 import com.markio520.cloudymusic.ui.theme.CloudyMusicTheme
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import org.junit.Assert.assertEquals
@@ -95,7 +96,10 @@ class PolishDailyConnectedCloudTest {
 
     private fun identity(size: String) {
         show(ThemePreference.LIGHT) {
-            ConnectedCloudIdentity(state, true, false, 0L, { events.add("sync") }, { events.add("refresh") })
+            ConnectedCloudIdentity(state, true, false, 0L, { events.add("sync") }, { events.add("refresh") }) {
+                events.add("switch")
+                null
+            }
         }
         screen.shot("A-connected-identity-$size")
         readable(member.nickname, single = false)
@@ -103,23 +107,49 @@ class PolishDailyConnectedCloudTest {
         readable("https://example.invalid", single = false)
         button("立即双向同步").performClick()
         button("刷新状态").performClick()
+        button("切换服务器").performClick()
+        ui.onNodeWithText("切换服务器？").assertIsDisplayed()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(listOf("sync", "refresh"), events)
+        button("切换服务器").performClick()
+        ui.onNodeWithText("退出并切换").performClick()
+        screen.settle()
         state = state.copy(isSyncing = true)
         button("处理中…").assertIsNotEnabled()
-        assertEquals(listOf("sync", "refresh"), events)
+        button("切换服务器").assertIsNotEnabled()
+        assertEquals(listOf("sync", "refresh", "switch"), events)
     }
 
     private fun actions(size: String) {
         show(ThemePreference.DARK) {
             ConnectedCloudAccount(state, { events.add("name") }, { events.add("password") },
                 { events.add("invite") }, { events.add("quota") })
-            ConnectedCloudCopies(listOf(copy), { events.add("restore:" + it.id) }, { events.add("discard:" + it.id) })
+            ConnectedCloudCopies(listOf(copy), { events.add("restore:" + it.id) }, { events.add("discard:" + it.id) }) {
+                events.add("preview:" + it.id)
+            }
         }
         screen.shot("A-connected-account-$size")
-        listOf("修改昵称", "修改密码", "添加新设备", "申请提额", "恢复为新歌单", "不再保留").forEach { button(it).performClick() }
-        assertEquals(listOf("name", "password", "invite", "quota", "restore:copy", "discard:copy"), events)
+        listOf("修改昵称", "修改密码", "添加新设备", "申请提额", "预览", "恢复为新歌单", "不再保留").forEach { button(it).performClick() }
+        assertEquals(listOf("name", "password", "invite", "quota", "preview:copy", "restore:copy", "discard:copy"), events)
         state = state.copy(accountProfile = member.copy(hasPassword = false))
         button("补设密码").performClick()
         assertEquals("password", events.last())
+    }
+
+    @Test
+    fun conflictPreviewRetainsOrderAcrossMissingAndRepeatedSongs() {
+        ui.setContent {
+            CloudyMusicTheme(ThemePreference.DARK) {
+                CloudCopyPreview(copy, { listOf("甲 · 歌手", null, "甲 · 歌手") }, 20.dp) { events.add("back") }
+            }
+        }
+        screen.settle()
+        ui.onNodeWithText("共 3 首").assertIsDisplayed()
+        ui.onNodeWithText("1   甲 · 歌手").assertIsDisplayed()
+        ui.onNodeWithText("2   歌曲已不在本机曲库").assertIsDisplayed()
+        ui.onNodeWithText("3   甲 · 歌手").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回").assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(listOf("back"), events)
     }
 
     private fun deviceCard() {

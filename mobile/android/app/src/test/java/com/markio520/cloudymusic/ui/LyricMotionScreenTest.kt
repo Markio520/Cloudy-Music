@@ -279,6 +279,8 @@ class LyricMotionScreenTest {
         compose.runOnIdle { stage.lines = emptyList(); stage.plain = false }
         repeat(3) { stage.frame(16) }
         compose.onNodeWithText("纯音乐或暂无歌词").assertIsDisplayed()
+        compose.onNodeWithText("搜索歌词").assertDoesNotExist()
+        compose.onNodeWithText("导入本地歌词").assertDoesNotExist()
         // Only whole lines have times.
         compose.runOnIdle { stage.lines = song("甲").map { it.copy(timed = false) } }
         stage.play(500)

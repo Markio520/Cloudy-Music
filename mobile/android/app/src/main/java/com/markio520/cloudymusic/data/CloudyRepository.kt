@@ -117,6 +117,20 @@ internal fun sameRecording(a: CloudSong, b: CloudSong): Boolean =
 
 internal fun CloudSong.orderSong() = OrderSong(source, key)
 
+internal fun RemoteTrack.toSearchTrack() = TrackItem(
+    identityKey = "src:${sourceId.toByteArray().size}:$sourceId:$key",
+    title = title,
+    artist = artists.joinToString(" / ").ifBlank { com.markio520.cloudymusic.model.UNKNOWN_ARTIST },
+    album = album,
+    durationMs = durationMs,
+    coverUri = coverUrl,
+    sourceId = sourceId,
+    sourceKey = key,
+    format = codec.uppercase(),
+    bitrateKbps = bitrate,
+    rawSourceJson = rawJson,
+)
+
 internal fun mergePlaylistOrder(
     tracks: List<TrackItem>,
     remote: List<OrderSong>,
@@ -346,10 +360,13 @@ class CloudyRepository(private val context: Context) {
         }
         val allowed = LocalAudioScanner.hasAudioPermission(context)
         val media = if (!allowed) null else list("scan_mediastore") {
-            LocalAudioScanner.listMediaStore(context, config.minDurationSec * 1000L, config.excludedFolders, it, byUri)
+            LocalAudioScanner.listMediaStore(context, config.minDurationSec * 1000L, config.excludedFolders, it, byUri, config.minFileSizeKb)
         }
         if (media != null) libraryLock.withLock {
-            db.replaceMediaStoreTracks(media.ready + media.pending.mapNotNull { it.known }, incremental = true)
+            db.replaceMediaStoreTracks(
+                media.ready + media.pending.mapNotNull { it.known },
+                incremental = true, finishScan = false, filteredUris = media.filteredUris,
+            )
         }
         val bound = loadLyricsPrefs().boundLocalLyricsUri
         // A file of a chosen folder can be in the system library too. It is one song: the one the library
@@ -413,14 +430,21 @@ class CloudyRepository(private val context: Context) {
                     }
                 }
                 // A folder that was read to the end no longer has the files that did not turn up.
-                val gone = scanned.entries.sumOf { (root, source) ->
+                for ((root, source) in scanned) {
                     db.removeScannedTracks(root, songs.getValue(source).mapTo(hashSetOf()) { it.identityKey })
                 }
-                if (media != null) db.replaceMediaStoreTracks(songs.getValue(media), incremental = true)
+                if (media != null) db.replaceMediaStoreTracks(
+                    songs.getValue(media), incremental = true, finishScan = false, filteredUris = filtered,
+                )
+                val moves = db.linkForeignSongs(before, songs.values.flatten())
+                if (moves.isNotEmpty()) db.updateResumable()
                 val after = db.getAllLocalTracks().associateBy { it.identityKey }
                 val old = before.associateBy { it.identityKey }
                 val found = songs.values.asSequence().flatten()
-                    .filter { after[it.identityKey]?.uri == it.uri }.map { it.identityKey }.toSet()
+                    .mapNotNull { row ->
+                        val key = moves[row.identityKey] ?: row.identityKey
+                        key.takeIf { after[key]?.uri == row.uri }
+                    }.toSet()
                 val stats = ScanResultStats(
                     scannedAt = started,
                     totalFound = found.size,
@@ -429,7 +453,7 @@ class CloudyRepository(private val context: Context) {
                     skippedShort = short,
                     skippedExcluded = sources.values.sumOf { it.skippedExcluded },
                     invalidPermissionCount = folders.count { !it.permissionValid },
-                    removed = gone + (if (media == null) 0 else old.keys.count { it.startsWith("local:ms:") && it !in after }),
+                    removed = old.keys.count { it !in after },
                     skippedBroken = broken,
                     unsupported = found.count { after.getValue(it).unsupported },
                 )
@@ -574,6 +598,47 @@ class CloudyRepository(private val context: Context) {
                         removeSongs(sourceId, keys.map(source::getValue))
                     }
                     added
+                }
+            }
+        }
+
+    data class PlaylistMembership(val complete: Set<String>, val partial: Set<String>)
+
+    suspend fun playlistMembership(tracks: List<TrackItem>) = withContext(Dispatchers.IO) {
+        val keys = tracks.mapTo(linkedSetOf()) { it.identityKey }
+        val counts = mutableMapOf<String, Int>()
+        // Count visible songs only, with room below the SQLite parameter limit on older devices.
+        libraryLock.withLock {
+            for (chunk in keys.chunked(500)) {
+                val params = chunk.joinToString(",") { "?" }
+                db.readableDatabase.rawQuery(
+                    "SELECT pt.playlist_id, COUNT(*) FROM playlist_tracks pt JOIN tracks t ON t.identity_key=pt.identity_key " +
+                        "WHERE pt.identity_key IN ($params) GROUP BY pt.playlist_id",
+                    chunk.toTypedArray(),
+                ).use { rows ->
+                    while (rows.moveToNext()) {
+                        val id = rows.getString(0)
+                        counts[id] = counts.getOrDefault(id, 0) + rows.getInt(1)
+                    }
+                }
+            }
+        }
+        PlaylistMembership(counts.filterValues { it == keys.size }.keys, counts.filterValues { it < keys.size }.keys)
+    }
+
+    suspend fun updatePlaylistMembership(tracks: List<TrackItem>, add: Set<String>, remove: Set<String>) =
+        withContext(Dispatchers.IO) {
+            val songs = tracks.distinctBy { it.identityKey }
+            require(songs.isNotEmpty() && add.none { it in remove })
+            libraryLock.withLock {
+                db.writableDatabase.transaction {
+                    // A scan may have hidden a selected track since the picker opened. Keep its saved links.
+                    if (remove.isNotEmpty()) check(db.storedTracks(songs.map { it.identityKey }).size == songs.size)
+                    for (id in add) insertSongs(id, songs)
+                    for (id in remove) {
+                        // Removing an old selection must not delete the remaining subset after a concurrent edit.
+                        check(db.playlistExists(id) && removeSongs(id, songs).size == songs.size)
+                    }
                 }
             }
         }
@@ -818,12 +883,42 @@ class CloudyRepository(private val context: Context) {
     }
 
     /** The certain songs for the pending rows of [record] by row id, and how many other rows have similar songs. */
-    internal suspend fun matchPending(record: com.markio520.cloudymusic.model.PlaylistImportRecord): Pair<Map<String, TrackItem>, Int> {
+    internal suspend fun matchPending(
+        record: com.markio520.cloudymusic.model.PlaylistImportRecord,
+        online: (suspend (String) -> List<TrackItem>)? = null,
+    ): Pair<Map<String, TrackItem>, Int> {
         val rows = record.items.filter { it.status == com.markio520.cloudymusic.model.ImportTrackStatus.PENDING && !it.locked }
         if (rows.isEmpty()) return emptyMap<String, TrackItem>() to 0
         val (library, matches) = matchLibrary(rows.map { it.toEntry() })
-        val found = rows.zip(matches).mapNotNull { (row, match) -> match.certain(library)?.let { row.id to it } }.toMap()
-        return found to matches.count { it.status == "pending" }
+        val found = mutableMapOf<String, TrackItem>()
+        var similar = 0
+        for ((index, row) in rows.withIndex()) {
+            val local = matches.getOrNull(index)
+            var song = local?.certain(library)
+            var ambiguous = local?.status == "pending"
+            if (song == null && online != null && row.rawTitle.isNotBlank()) {
+                val entry = row.toEntry()
+                // Send only title and artist. Paths and source keys stay in the local matcher.
+                val candidates = online((listOf(entry.title) + entry.artists).joinToString(" ").trim())
+                if (candidates.isNotEmpty()) {
+                    val result = CloudyCore.matchPlaylist(listOf(entry), candidates.map { it.toLibrarySong("") })
+                    val match = result.data?.singleOrNull()?.takeIf { result.ok } ?: throw IOException(result.error)
+                    song = match.certain(candidates)
+                    ambiguous = ambiguous || match.status == "pending"
+                }
+            }
+            if (song != null) found[row.id] = song else if (ambiguous) similar++
+        }
+        return found to similar
+    }
+
+    internal suspend fun searchImportSources(query: String): List<TrackItem> = withContext(Dispatchers.IO) {
+        val packs = enabledSources().filter { it.children.isNotEmpty() }
+        if (query.isBlank() || packs.isEmpty()) return@withContext emptyList()
+        val result = CloudyCore.searchSources(query.trim(), packs)
+        val songs = result.data?.takeIf { result.ok } ?: throw IOException(result.error)
+        if (packs != enabledSources().filter { it.children.isNotEmpty() }) return@withContext emptyList()
+        songs.filter { it.sourceId.isNotBlank() && it.key.isNotBlank() }.map { it.toSearchTrack() }.distinctBy { it.identityKey }
     }
 
     /** Songs [row] may stand for, the most similar first. */
@@ -1654,7 +1749,7 @@ class CloudyRepository(private val context: Context) {
     private fun foreignTrack(identityKey: String, s: CloudSong) = TrackItem(
         identityKey = identityKey,
         title = s.title.ifBlank { s.key },
-        artist = s.artist.ifBlank { "未知艺术家" },
+        artist = s.artist.ifBlank { com.markio520.cloudymusic.model.UNKNOWN_ARTIST },
         album = s.album,
         durationMs = s.duration,
         sourceId = s.source,

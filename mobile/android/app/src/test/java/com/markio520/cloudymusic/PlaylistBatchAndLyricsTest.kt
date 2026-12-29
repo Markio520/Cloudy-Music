@@ -262,6 +262,11 @@ class PlaylistBatchAndLyricsTest {
             assertEquals(215_000L, songs.getJSONObject(0).getLong("durationMs"))
             assertTrue(songs.getJSONObject(0).toString().contains("a.flac"))
 
+            reply = """{"ok":true,"data":{"content":"#EXTM3U","extension":"m3u8","count":1,"skipped":1}}"""
+            val m3u8 = PlaylistExporter.export("My List", ExportFormat.M3U8, tracks, mapOf("k1" to "a.flac"))
+            assertEquals("1 首，跳过 1 首无路径歌曲", PlaylistExporter.summary(checkNotNull(m3u8.data)))
+            assertEquals("共 2 首", PlaylistExporter.summary(checkNotNull(result.data)))
+
             reply = """{"ok":false,"error":"没有歌曲"}"""
             val failed = PlaylistExporter.export("My List", ExportFormat.JSON, tracks)
             assertEquals(null, failed.data)

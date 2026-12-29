@@ -84,6 +84,19 @@ class CloudyDatabaseTest {
 
     /** Its import details are not read any more, but the library itself has to open. */
     @Test
+    fun lyricLookupCanFinishBeforeTheOnlineQueueWrite() {
+        val db = open()
+        val song = track("online:1").copy(sourceId = "online", rawSourceJson = "{}")
+        db.storeTrackLyrics(song, "[00:01]示例")
+        assertEquals("[00:01]示例", db.getTrack(song.identityKey)?.lyricsText)
+        db.upsertTracks(listOf(song.copy(lyricsText = "")))
+        assertEquals("[00:01]示例", db.getTrack(song.identityKey)?.lyricsText)
+        db.storeTrackLyrics(song.copy(title = "过期标题"), "新版本")
+        assertEquals(song.title, db.getTrack(song.identityKey)?.title)
+        assertEquals("新版本", db.getTrack(song.identityKey)?.lyricsText)
+    }
+
+    @Test
     fun aLibraryOfTheFirstVersionStillOpens() {
         val old = SQLiteDatabase(context.getDatabasePath("cloudy_music_library.db"))
         checkNotNull(javaClass.getResource("/library-v1.sql")).readText().split(";\n").filter { it.isNotBlank() }.forEach(old::execSQL)
@@ -114,6 +127,37 @@ class CloudyDatabaseTest {
             addedAt = db.getTrack("new")!!.addedAt), db.getTrack("new"))
         db.setFavorite("new", true)
         assertEquals("new", db.getFavoriteTracks().first().identityKey)
+    }
+
+    @Test
+    fun versionThreeKeepsListsAndStateAndAddsAlbumTags() {
+        val old = open()
+        val song = track("local:ms:99").copy(artist = "未知艺术家")
+        old.upsertTracks(listOf(song))
+        old.setFavorite(song.identityKey, true)
+        old.recordRecentPlay(song.identityKey)
+        old.putState("last_queue", "keep")
+        old.putState("scan_saf:folder", "1000")
+        // Only the isolated test database is stripped back to the previous table layout.
+        for (column in listOf("disc_number", "track_number", "album_artist", "year", "total_track_count")) {
+            old.writableDatabase.execSQL("ALTER TABLE tracks DROP COLUMN $column")
+        }
+        old.writableDatabase.execSQL("PRAGMA user_version = 3")
+        old.close()
+
+        val db = open()
+        assertEquals("keep", db.getState("last_queue"))
+        assertEquals("0", db.getState("scan_saf:folder"))
+        val migrated = song.copy(artist = "未知歌手")
+        assertEquals(migrated, db.getFavoriteTracks().single())
+        val updated = migrated.copy(discNumber = 2, trackNumber = 7, albumArtist = "群星", year = 2025, totalTrackCount = 12)
+        db.upsertTracks(listOf(updated))
+        val (recent, at) = db.getRecentTracksWithTimestamps().single()
+        assertEquals(updated, recent)
+        assertTrue(at > 0L)
+        db.removeTracks(listOf(song.identityKey))
+        val hidden = requireNotNull(db.hiddenTrack(song.identityKey))
+        assertEquals(updated.copy(uri = "", addedAt = hidden.addedAt), hidden)
     }
 
     @Test
@@ -350,6 +394,93 @@ class CloudyDatabaseTest {
 
     private fun scanned(id: Int) = TrackItem(identityKey = "local:ms:$id", title = "歌$id", artist = "歌手",
         uri = "content://media/external/audio/media/$id", sourceKey = "ms:$id")
+
+    @Test
+    fun movedRecordingRetainsLibraryIdentityAndLyricChoicesAcrossRepeatedScans() {
+        val repo = repository()
+        val db = repo.db
+        val old = scanned(1).copy(durationMs = 181234, addedAt = 42, lyricsText = "绑定的歌词")
+        val key = old.identityKey
+        val next = scanned(2).copy(title = "  歌1 ", durationMs = old.durationMs, lyricsText = "新旁挂")
+        db.upsertTracks(listOf(old))
+        db.setFavorite(key, true)
+        db.upsertPlaylist("p", "歌单")
+        db.addTrackToPlaylist("p", key)
+        db.recordRecentPlay(key)
+        db.savePlaybackSnapshot(listOf(key), 0, 321L, PlayMode.SEQUENTIAL)
+        repo.saveLyricsPrefs(repo.loadLyricsPrefs().bindLocalLyrics(key, "content://lyrics/1"))
+        repo.setPickedLyrics(key, "手选歌词")
+        repeat(2) {
+            db.replaceMediaStoreTracks(listOf(next), incremental = true)
+            val row = db.getAllLocalTracks().single()
+            assertEquals(key, row.identityKey)
+            assertEquals(old.sourceKey, row.sourceKey)
+            assertEquals(next.uri, row.uri)
+            assertEquals(42L, row.addedAt)
+            assertEquals(old.lyricsText, row.lyricsText)
+            assertEquals(row, db.getFavoriteTracks().single())
+            assertEquals(row, db.getPlaylistTracks("p").single())
+            assertEquals(row, db.getRecentTracks().single())
+            assertEquals(listOf(key), db.queueKeys())
+            assertTrue(db.hasResumableQueue())
+            assertEquals("content://lyrics/1", repo.loadLyricsPrefs().boundLocalLyricsUri[key])
+            assertEquals("手选歌词", repo.pickedLyrics(key))
+            assertNull(db.hiddenTrack(key))
+        }
+    }
+
+    @Test
+    fun laterScanRecoversHistoryOnlyAndLyricsOnlySongsWithNoFavoriteOrPlaylist() {
+        val repo = repository()
+        val db = repo.db
+        val old = (1..3).map { scanned(it).copy(durationMs = 80001L) }
+        db.upsertTracks(old)
+        db.recordRecentPlay(old[0].identityKey)
+        repo.setPickedLyrics(old[1].identityKey, "手选")
+        repo.saveLyricsPrefs(repo.loadLyricsPrefs().bindLocalLyrics(old[2].identityKey, "content://lyrics/3"))
+        db.replaceMediaStoreTracks(emptyList())
+        assertTrue(db.getAllLocalTracks().isEmpty())
+        val next = old.mapIndexed { i, song -> scanned(11 + i).copy(title = song.title, durationMs = song.durationMs) }
+        db.replaceMediaStoreTracks(next)
+        assertEquals(next.map { it.uri }, db.getTracks(old.map { it.identityKey }).map { it.uri })
+    }
+
+    @Test
+    fun manualRemovalFilteringAmbiguityAndConflictingEvidenceNeverStealANewFile() {
+        val db = open()
+        val old = (1..8).map { scanned(it).copy(durationMs = 187001, album = "专辑", coverUri = "cover;v=1.2.54321") }
+        db.upsertTracks(old)
+        old.forEach { db.setFavorite(it.identityKey, true) }
+        db.removeTracks(listOf(old[0].identityKey))
+        val next = old.mapIndexed { index, song ->
+            scanned(101 + index).copy(
+                title = song.title, album = if (index == 2) "其他专辑" else song.album,
+                durationMs = if (index == 3) 187002 else song.durationMs,
+                coverUri = if (index == 4) "cover;v=5.8.99999" else song.coverUri,
+                artist = if (index == 5) "其他歌手" else song.artist,
+            )
+        } + scanned(201).copy(title = old[6].title, durationMs = 187001)
+        db.upsertTracks(listOf(next[7])) // An existing copy is not a newly relocated recording.
+        db.replaceMediaStoreTracks(next, filteredUris = setOf(old[1].uri))
+        assertTrue(db.getFavoriteTracks().isEmpty())
+        assertEquals(next.map { it.identityKey }.toSet(), db.getAllLocalTracks().map { it.identityKey }.toSet())
+    }
+
+    @Test
+    fun safMoveWaitsForTheFullFolderScanAndCanUseSizeWhenDurationIsMissing() {
+        val db = open()
+        val old = track("local:saf:a").copy(scanRoot = "A", coverUri = "cover;v=10.65536.none")
+        val moved = old.copy(identityKey = "local:saf:b", uri = "content://tree/B", scanRoot = "B", coverUri = "cover;v=11.65536.none")
+        db.upsertTracks(listOf(old))
+        db.setFavorite(old.identityKey, true)
+        db.importSafTracks(listOf(moved), rescan = true)
+        db.removeScannedTracks("A", keep = emptySet())
+        assertTrue(db.getFavoriteTracks().isEmpty())
+        val remap = db.linkForeignSongs(listOf(old), listOf(moved))
+        assertEquals(mapOf(moved.identityKey to old.identityKey), remap)
+        assertEquals(moved.uri, db.getFavoriteTracks().single().uri)
+        assertEquals("B", db.getAllLocalTracks().single().scanRoot)
+    }
 
     private fun CloudyRepository.receive(kind: String, list: String, song: CloudSong) {
         val keys = db.alternateTrackKeys()

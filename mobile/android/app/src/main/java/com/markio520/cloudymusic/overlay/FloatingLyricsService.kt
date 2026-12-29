@@ -37,6 +37,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.PathParser
 import com.markio520.cloudymusic.CloudyApp
+import com.markio520.cloudymusic.MainActivity
+import com.markio520.cloudymusic.system.NotificationAccess
+import com.markio520.cloudymusic.widget.EXTRA_OPEN_NOW_PLAYING
 import com.markio520.cloudymusic.data.local.CloudyDatabase
 import com.markio520.cloudymusic.model.effectiveLyricPositionMs
 import com.markio520.cloudymusic.model.lyricIndexAt
@@ -149,6 +152,22 @@ enum class FloatingStyle(val label: String, val capsule: Long) {
 }
 
 object FloatingLyricsPermission {
+    internal const val CHANNEL = "floating_lyrics"
+
+    internal fun canLock(context: Context): Boolean =
+        NotificationAccess.current(context) == NotificationAccess.GRANTED &&
+            context.getSystemService(NotificationManager::class.java).getNotificationChannel(CHANNEL)?.importance !=
+                NotificationManager.IMPORTANCE_NONE
+
+    internal fun notificationSettings(context: Context): Intent {
+        val blocked = context.getSystemService(NotificationManager::class.java)
+            .getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE
+        return Intent(if (blocked) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
     fun canDrawOverlays(context: Context): Boolean {
         return Settings.canDrawOverlays(context)
     }
@@ -282,6 +301,7 @@ private class LineIcon(data: String, private val filled: Boolean) : Drawable() {
         fun play() = LineIcon("M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2z", true)
         fun pause() = LineIcon("M7 4.5h3a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1zM14 4.5h3a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1z", true)
         fun lock() = LineIcon("M6 10.5h12v9.5H6zM8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5", false)
+        fun player() = LineIcon("M14 4h6v6M20 4l-9 9M10 5H5v14h14v-5", false)
         fun close() = LineIcon("M6.5 6.5l11 11M17.5 6.5l-11 11", false)
     }
 }
@@ -318,15 +338,17 @@ class FloatingLyricsService : Service() {
         displayJob = scope.launch {
             config = withContext(Dispatchers.IO) {
                 val saved = FloatingLyricsConfig.load(app.repository.db)
-                if (unlock && saved.locked) saved.copy(locked = false).also { FloatingLyricsConfig.save(app.repository.db, it) } else saved
+                if (saved.locked && (unlock || !FloatingLyricsPermission.canLock(app))) {
+                    saved.copy(locked = false).also { FloatingLyricsConfig.save(app.repository.db, it) }
+                } else saved
             }
             if (!config.enabled || !FloatingLyricsPermission.canDrawOverlays(this@FloatingLyricsService)) {
                 stopSelf()
                 return@launch
             }
+            showUnlockNotice()
             ensureOverlayAttached()
             applyConfigToView()
-            showUnlockNotice()
             val view = overlayView ?: return@launch
             val prefs = app.repository.lyricsPrefs.onSubscription { emit(withContext(Dispatchers.IO) { app.repository.loadLyricsPrefs() }) }
             combine(app.playback.state, prefs) { playing, lyricsPrefs ->
@@ -405,11 +427,25 @@ class FloatingLyricsService : Service() {
         button(LineIcon.previous(), "上一首") { playback.skipToPrevious() }
         playButton = button(LineIcon.play(), "播放") { playback.togglePlayPause() }
         button(LineIcon.next(), "下一首") { playback.skipToNext() }
-        button(LineIcon.lock(), "锁定悬浮歌词") {
+        button(LineIcon.player(), "返回播放页") {
+            startActivity(Intent(this, MainActivity::class.java)
+                .putExtra(EXTRA_OPEN_NOW_PLAYING, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            toggleControls(show = false)
+        }
+        button(LineIcon.lock(), "锁定位置（防误触）") {
+            if (!FloatingLyricsPermission.canLock(this)) {
+                android.widget.Toast.makeText(this, "请先允许悬浮歌词通知，锁定后可从通知解锁", android.widget.Toast.LENGTH_LONG).show()
+                runCatching { startActivity(FloatingLyricsPermission.notificationSettings(this)) }
+                return@button
+            }
+            if (runCatching { postUnlockNotice(getSystemService(NotificationManager::class.java)) }.isFailure) {
+                android.widget.Toast.makeText(this, "无法显示解锁通知，已保留触摸操作", android.widget.Toast.LENGTH_SHORT).show()
+                return@button
+            }
             save(config.copy(locked = true))
             toggleControls(show = false)
             applyConfigToView()
-            showUnlockNotice()
         }
         button(LineIcon.close(), "关闭悬浮歌词") {
             val db = (application as CloudyApp).repository.db
@@ -533,6 +569,15 @@ class FloatingLyricsService : Service() {
     private fun showUnlockNotice() {
         val manager = getSystemService(NotificationManager::class.java)
         if (!config.locked) return manager.cancel(UNLOCK_ID)
+        if (!FloatingLyricsPermission.canLock(this) || runCatching { postUnlockNotice(manager) }.isFailure) {
+            save(config.copy(locked = false))
+        }
+    }
+
+    private fun postUnlockNotice(manager: NotificationManager) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) throw SecurityException("未授予解锁通知权限")
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "悬浮歌词", NotificationManager.IMPORTANCE_LOW))
         val unlock = PendingIntent.getService(
             this,
@@ -577,7 +622,7 @@ class FloatingLyricsService : Service() {
 
     private companion object {
         const val ACTION_UNLOCK = "com.markio520.cloudymusic.overlay.UNLOCK"
-        const val CHANNEL = "floating_lyrics"
+        const val CHANNEL = FloatingLyricsPermission.CHANNEL
         const val UNLOCK_ID = 1003
         const val CONTROLS_MS = 4_000L
     }

@@ -146,10 +146,13 @@ class LibraryAndAddSheetTest {
     private fun addSheet(
         included: Set<String>?, title: String = "添加到歌单", subtitle: String = "$longTitle · 未知艺术家",
         theme: ThemePreference = ThemePreference.LIGHT, list: List<PlaylistItem> = playlists,
+        partial: Set<String> = emptySet(),
     ) = show(theme) {
         AddToPlaylistFlow(
             title, subtitle, "", "seed", list, included, "新建歌单并加入",
-            onCreate = { picked += "new:$it" }, onPick = { picked += it.id }, onDismiss = { picked += "dismiss" },
+            onCreate = { picked += "new:$it" },
+            onApply = { add, remove -> picked += add; picked += remove.map { "-$it" } },
+            onDismiss = { picked += "dismiss" }, partial = partial,
         )
     }
 
@@ -159,8 +162,11 @@ class LibraryAndAddSheetTest {
         screen.settle()
         sheetShot("a5-add")
         compose.onNodeWithText("已添加", useUnmergedTree = true).assertExists()
-        compose.onNodeWithText("通勤路上").assertIsNotEnabled()
+        compose.onNodeWithText("通勤路上").assertIsOn()
+        compose.onNodeWithText("保存").assertIsNotEnabled()
         compose.onNodeWithText("跑步").performClick()
+        assertTrue(picked.isEmpty())
+        compose.onNodeWithText("保存").performClick()
         assertEquals(listOf("d"), picked)
     }
 
@@ -168,6 +174,7 @@ class LibraryAndAddSheetTest {
     fun nothingCanBePickedWhileMembershipIsUnknown() {
         addSheet(null)
         screen.settle()
+        compose.onNodeWithText("正在读取歌单…").assertIsDisplayed()
         compose.onNodeWithText("跑步").assertIsNotEnabled()
         compose.onNodeWithText("新建歌单").assertIsEnabled()
     }
@@ -197,7 +204,28 @@ class LibraryAndAddSheetTest {
         sheetShot("a5-batch")
         compose.onNodeWithText("12 首歌曲").assertIsDisplayed()
         compose.onNodeWithText("通勤路上").performClick()
+        compose.onNodeWithText("保存").performClick()
         assertEquals(listOf("b"), picked)
+    }
+
+    @Test
+    fun changesSurviveSearchAndPartialMembershipCanBeRestoredWithoutRemovingAnything() {
+        addSheet(setOf("a"), partial = setOf("b"))
+        screen.settle()
+        val mixed = SemanticsMatcher.expectValue(
+            androidx.compose.ui.semantics.SemanticsProperties.ToggleableState, androidx.compose.ui.state.ToggleableState.Indeterminate,
+        )
+        compose.onNodeWithText("通勤路上").assert(mixed).performClick()
+        compose.onNodeWithText("通勤路上").assertIsOn().performClick()
+        compose.onNodeWithText("通勤路上").assert(mixed)
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        compose.onNodeWithText("深夜无损精选").performClick()
+        compose.onNodeWithText("通勤路上").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("跑")
+        compose.onNodeWithText("通勤路上").assertDoesNotExist()
+        compose.onNodeWithText("跑步").performClick()
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(listOf("b", "d", "-a"), picked)
     }
 
     @Test @Config(qualifiers = NARROW, fontScale = 1.4f)
@@ -222,9 +250,10 @@ class LibraryAndAddSheetTest {
                     playback = playback, position = { 61_000L }, isFavorite = false,
                     defaultStage = PlayerStageStyle.entries.first(), swipeToSkip = true,
                     ambient = CoverPaletteExtractor.fallbackFor("shot"),
-                    onQueueChange = { done += "queue:$it" }, onDismiss = {}, onCycleStageStyle = {}, onTogglePlay = {},
+                    onQueueChange = { done += "queue:$it" }, onDismiss = {}, onTogglePlay = {},
                     onNext = {}, onPrevious = { done += "previous:$it" }, onSeek = {}, onCyclePlayMode = {},
-                    onToggleFavorite = {}, onAddToPlaylist = {}, isPrivateFm = true,
+                    onToggleFavorite = { done += "favorite" }, onAddToPlaylist = { done += "add" }, isPrivateFm = true,
+                    onFmDislike = { done += "dislike" }, onDownload = { done += "download" },
                 )
             }
         }
@@ -232,14 +261,69 @@ class LibraryAndAddSheetTest {
         screen.shot(shot)
         compose.onNodeWithContentDescription("上一首").assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription("播放队列").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("不喜欢这首").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("喜欢").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("加到歌单").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("下载").assertIsDisplayed().performClick()
         screen.settle()
-        assertEquals(listOf("previous:false", "queue:true"), done)
+        assertEquals(listOf("previous:false", "queue:true", "dislike", "favorite", "add", "download"), done)
     }
 
     @Test fun fmPlayerHasPreviousAndQueue() = fmPlayer("a4-fm")
 
+    @Test
+    fun portraitKeepsScrubberBesideTransportAndPreviewsWithoutSeeking() {
+        val actions = mutableListOf<String>()
+        show(ThemePreference.DARK) {
+            NowPlayingScreen(
+                playback = playback.copy(isBuffering = true, isActive = true, bufferedPositionMs = 135_000L),
+                position = { 0L }, isFavorite = false, defaultStage = PlayerStageStyle.VINYL, swipeToSkip = true,
+                ambient = CoverPaletteExtractor.fallbackFor("controls"),
+                onQueueChange = {}, onDismiss = {},
+                onTogglePlay = { actions += "toggle" }, onNext = {}, onPrevious = {},
+                onSeek = { actions += "seek" }, onCyclePlayMode = {}, onToggleFavorite = {}, onAddToPlaylist = {},
+                onOpenMore = { actions += it.name },
+                lyricsPrefs = LyricsUserPrefs(displayMode = LyricDisplayMode.ORIGINAL),
+            )
+        }
+        screen.settle()
+        val bar = compose.onNodeWithContentDescription("播放进度")
+        val play = compose.onNodeWithContentDescription("暂停")
+        val trackBounds = bar.assertWidthIsAtLeast(108.dp).fetchSemanticsNode().boundsInRoot
+        val controls = listOf(compose.onNodeWithContentDescription("上一首"), play, compose.onNodeWithContentDescription("下一首"))
+        var right = trackBounds.right
+        controls.forEach {
+            val button = it.assertWidthIsAtLeast(48.dp).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(right <= button.left)
+            assertEquals(trackBounds.center.y, button.center.y, 2f)
+            right = button.right
+        }
+        compose.onNodeWithContentDescription("正在缓冲", useUnmergedTree = true).assertIsDisplayed()
+        bar.performTouchInput { down(centerLeft); moveTo(center) }
+        screen.settle()
+        compose.onNodeWithText("第二句歌词").assertIsDisplayed()
+        assertTrue(actions.isEmpty())
+        bar.performTouchInput { up() }
+        screen.settle()
+        play.performClick()
+        listOf("在线音质：无损优先", "音效", "定时关闭", "切换舞台样式", "切换歌词显示：原文").forEach {
+            compose.onNodeWithContentDescription(it).assertDoesNotExist()
+        }
+        compose.onNodeWithContentDescription("更多播放选项").assertIsDisplayed().performClick()
+        assertEquals(listOf("seek", "toggle", "MENU"), actions)
+    }
+
     @Test @Config(qualifiers = NARROW, fontScale = 1.4f)
-    fun fmPlayerWithLargeText() = fmPlayer("a4-fm-big")
+    fun fmPlayerWithLargeText() {
+        fmPlayer("a4-fm-big")
+        val track = compose.onNodeWithContentDescription("播放进度").assertWidthIsAtLeast(160.dp).fetchSemanticsNode().boundsInRoot
+        val play = compose.onNodeWithContentDescription("播放").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(track.bottom <= play.top + 1f)
+        listOf("上一首", "下一首").forEach {
+            val button = compose.onNodeWithContentDescription(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertEquals(play.center.y, button.center.y, 2f)
+        }
+    }
 
     private val feedback = mutableListOf<String>()
 
@@ -249,24 +333,45 @@ class LibraryAndAddSheetTest {
             isDownloaded = false, onDismiss = {}, onSelectPlayMode = {}, onStartSleepMinutes = { _, _ -> },
             onStartSleepAfterCurrent = {}, onStartSleepAfterTracks = { _, _ -> }, onToggleSleepFade = {},
             onExtendSleepTimer = {}, onCancelSleepTimer = {}, onSetSpeed = { _, _ -> }, onResetSpeed = {},
-            onBindLocalLyrics = {}, onUnbindLocalLyrics = {}, onSetLyricFontScale = {}, onSetLyricDisplayMode = {},
-            onRefetchLyrics = {}, onCopyLyricsFeedback = {}, onOpenAudioEffects = {}, onDownloadTrack = {},
-            onAddToPlaylist = {},
-            onFmDislike = if (fm) ({ feedback += "dislike" }) else null,
-            onFmReduceArtist = { feedback += "artist" },
+            onBindLocalLyrics = {}, onUnbindLocalLyrics = {}, onSetLyricFontScale = {}, onSetLyricDisplayMode = { feedback += it.name },
+            onRefetchLyrics = {}, onCopyLyricsFeedback = {}, onOpenAudioEffects = { feedback += "eq" }, onDownloadTrack = {},
+            onSelectAudioQuality = { feedback += it.name }, onSelectStageStyle = { feedback += it.name },
+            onFmReduceArtist = if (fm) ({ feedback += "artist" }) else null,
         )
+    }
+
+    @Test
+    fun extendedPlaybackActionsAreReachableFromMore() {
+        more(fm = false)
+        screen.settle()
+        fun choose(label: String) {
+            compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
+            screen.settle()
+        }
+        choose("音质")
+        choose("高品质")
+        choose("播放器样式")
+        choose("黑胶")
+        choose("歌词")
+        choose("翻译")
+        choose("返回")
+        choose("定时关闭")
+        choose("返回")
+        choose("音效")
+        assertEquals(listOf("HIGH_QUALITY", "VINYL", "TRANSLATION", "eq"), feedback)
     }
 
     private fun fmMenu(shot: String) {
         more(fm = true)
         screen.settle()
         sheetShot(shot)
-        compose.onNodeWithText("不喜欢这首").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("不喜欢这首").assertDoesNotExist()
+        compose.onNodeWithText("加到歌单").assertDoesNotExist()
         compose.onNodeWithText("少推这位歌手").performScrollTo().assertIsDisplayed().performClick()
-        assertEquals(listOf("dislike", "artist"), feedback)
+        assertEquals(listOf("artist"), feedback)
     }
 
-    @Test fun fmMenuHasTheTwoDislikes() = fmMenu("a6-more")
+    @Test fun fmMenuKeepsArtistFeedbackOnly() = fmMenu("a6-more")
 
     @Test @Config(qualifiers = NARROW, fontScale = 1.4f)
     fun fmMenuWithLargeText() = fmMenu("a6-more-big")
@@ -276,5 +381,6 @@ class LibraryAndAddSheetTest {
         more(fm = false)
         screen.settle()
         assertEquals(0, compose.onAllNodesWithText("不喜欢这首").fetchSemanticsNodes().size)
+        compose.onNodeWithText("少推这位歌手").assertDoesNotExist()
     }
 }

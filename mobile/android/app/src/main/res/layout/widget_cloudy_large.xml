@@ -108,28 +108,16 @@
                     android:scaleType="fitCenter"
                     android:src="@drawable/widget_next" />
 
-                <TextView
+                <ImageButton
                     android:id="@+id/widget_btn_fav"
                     android:layout_width="36dp"
                     android:layout_height="34dp"
                     android:layout_marginStart="10dp"
                     android:contentDescription="@string/widget_like"
-                    android:gravity="center"
-                    android:text="@string/widget_heart_outline"
-                    android:textColor="@color/widget_ink_secondary"
-                    android:textSize="20sp" />
-
-                <TextView
-                    android:id="@+id/widget_btn_fav_on"
-                    android:layout_width="36dp"
-                    android:layout_height="34dp"
-                    android:layout_marginStart="10dp"
-                    android:contentDescription="@string/widget_unlike"
-                    android:gravity="center"
-                    android:text="@string/widget_heart_filled"
-                    android:textColor="@color/widget_accent"
-                    android:textSize="20sp"
-                    android:visibility="gone" />
+                    android:background="@android:color/transparent"
+                    android:padding="6dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/widget_heart_outline" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
@@ -141,6 +129,7 @@
         android:layout_gravity="bottom"
         android:layout_marginHorizontal="16dp"
         android:layout_marginBottom="4dp"
-        android:progressTint="#E14249"
+        android:progressTint="@color/widget_accent"
+        android:progressBackgroundTint="@color/widget_progress_track"
         android:max="1000" />
 </FrameLayout>

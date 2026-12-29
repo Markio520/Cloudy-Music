@@ -52,13 +52,21 @@ class ManifestRulesTest {
 
     @Test
     fun playlistsOpenUnderTheTypesOtherAppsUse() {
-        fun opens(action: String, type: String) = app.packageManager.resolveActivity(
+        fun opens(action: String, type: String, name: String = "1") = app.packageManager.resolveActivity(
             Intent(action).setPackage(app.packageName).apply {
-                if (action == Intent.ACTION_VIEW) setDataAndType(Uri.parse("content://files/1"), type) else setType(type)
+                if (action == Intent.ACTION_VIEW) setDataAndType(Uri.parse("content://files/$name"), type) else setType(type)
             }, 0,
         )
-        listOf("audio/x-mpegurl", "text/plain", "application/octet-stream", "text/csv", "application/json").forEach {
+        listOf("audio/x-mpegurl", "text/csv", "application/json", com.markio520.cloudymusic.data.XLSX_MIME).forEach {
             assertNotNull(it, opens(Intent.ACTION_VIEW, it))
+        }
+        for (type in listOf("text/plain", "application/octet-stream")) {
+            for (file in listOf("1", "notes.txt", "archive.bin", "file.csv.txt")) {
+                assertNull("$type $file", opens(Intent.ACTION_VIEW, type, file))
+            }
+            for (file in listOf("list.m3u8", "list.m3u", "list.csv", "list.json", "list.xlsx")) {
+                assertNotNull("$type $file", opens(Intent.ACTION_VIEW, type, file))
+            }
         }
         listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE).forEach { action ->
             listOf("audio/mpeg", "audio/x-mpegurl", "text/csv", "application/octet-stream").forEach { assertNotNull("$action $it", opens(action, it)) }

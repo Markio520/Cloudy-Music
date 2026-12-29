@@ -21,12 +21,14 @@ enum class DownloadStatus(val label: String) {
 }
 
 enum class DownloadQuality(val label: String, val coreQuality: String) {
+    HIRES_FIRST("Hi-Res 优先", "hires"),
     LOSSLESS_FIRST("无损优先", "lossless"),
     HIGH_QUALITY("高品质", "high"),
     ;
 
     companion object {
         fun fromStorage(raw: String): DownloadQuality = when (raw.uppercase(Locale.ROOT)) {
+            HIRES_FIRST.name, "HIRES" -> HIRES_FIRST
             HIGH_QUALITY.name, "HIGH", "STANDARD" -> HIGH_QUALITY
             else -> LOSSLESS_FIRST
         }
@@ -88,7 +90,7 @@ data class DownloadTask(
         get() {
             // Before validation the source's advertised format is only a hint.
             if (status != DownloadStatus.COMPLETED) {
-                return if (quality == DownloadQuality.LOSSLESS_FIRST) "无损优先" else "高品质优先"
+                return if (quality == DownloadQuality.HIGH_QUALITY) "高品质优先" else quality.label
             }
             return when (val fmt = format.trim().uppercase(Locale.ROOT)) {
                 "FLAC", "WAV", "ALAC", "APE", "DSD", "DFF", "DSF", "MP3", "AAC",
@@ -142,7 +144,7 @@ data class DownloadTask(
                 id = id,
                 trackIdentityKey = trackKey,
                 title = title,
-                artist = obj.optString("artist", "未知艺术家"),
+                artist = obj.optString("artist", com.markio520.cloudymusic.model.UNKNOWN_ARTIST),
                 album = obj.optString("album", ""),
                 coverUri = obj.optString("coverUri", ""),
                 durationMs = obj.optLong("durationMs", 0L),
@@ -217,9 +219,15 @@ data class CacheStats(
     /** Not cache and not in the total: pictures of downloaded songs and backgrounds the user chose. */
     val offlineCoverBytes: Long = 0L,
     val backgroundBytes: Long = 0L,
+    /** Part of playbackTempCacheBytes. Temporary download files are not subject to this limit. */
+    val streamCacheBytes: Long = 0L,
+    val maxStreamCacheMb: Int = 512,
+    val backupBytes: Long = 0L,
+    /** Included in playbackTempCacheBytes. Files referenced by the library or player are retained. */
+    val externalAudioBytes: Long = 0L,
 ) {
     val maxCacheBytes: Long
-        get() = maxCacheMb.coerceAtLeast(1).toLong() * 1024L * 1024L
+        get() = (maxCacheMb.coerceAtLeast(1).toLong() + maxStreamCacheMb.coerceAtLeast(1)) * 1024L * 1024L
 
     val usageRatio: Float
         get() = (totalCacheBytes.toFloat() / maxCacheBytes.toFloat()).coerceIn(0f, 1f)

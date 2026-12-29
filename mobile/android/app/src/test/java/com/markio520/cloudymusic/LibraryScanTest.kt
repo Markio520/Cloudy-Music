@@ -19,6 +19,10 @@ import com.markio520.cloudymusic.data.local.filePlace
 import com.markio520.cloudymusic.data.local.storagePlace
 import com.markio520.cloudymusic.data.local.musicPath
 import com.markio520.cloudymusic.data.local.parseCue
+import com.markio520.cloudymusic.data.local.mediaStoreDiscNumber
+import com.markio520.cloudymusic.data.local.mediaStoreTrackNumber
+import com.markio520.cloudymusic.data.local.metadataYear
+import com.markio520.cloudymusic.data.local.totalTracksFromTag
 import com.markio520.cloudymusic.data.local.readFiles
 import com.markio520.cloudymusic.data.local.scanMessage
 import com.markio520.cloudymusic.data.local.scanStart
@@ -176,8 +180,23 @@ class LibraryScanTest {
     }
 
     @Test
+    fun albumTagsRecogniseLegacyPackedNumbersAndExplicitTags() {
+        assertEquals(2, mediaStoreDiscNumber(2012, null))
+        assertEquals(12, mediaStoreTrackNumber(2012))
+        assertEquals(3, mediaStoreDiscNumber(2012, "03/05"))
+        assertEquals(1, mediaStoreDiscNumber(12, "0"))
+        assertEquals(0, mediaStoreTrackNumber(-1))
+        assertEquals(15, totalTracksFromTag("07 / 15"))
+        assertEquals(0, totalTracksFromTag("7"))
+        assertEquals(0, totalTracksFromTag("7/4"))
+        assertEquals(0, metadataYear("N/A"))
+        assertEquals(2021, metadataYear("2021-10-01"))
+    }
+
+    @Test
     fun cueSheetsSplitAnAlbumFile() {
         val sheet = """
+            REM DATE "2020-03-15"
             PERFORMER "白鸟乐队"
             TITLE "现场"
             FILE "live.flac" WAVE
@@ -186,6 +205,7 @@ class LibraryScanTest {
                 INDEX 01 00:00:00
               TRACK 02 AUDIO
                 TITLE "晴天"
+                REM DATE 2019
                 PERFORMER "周南"
                 INDEX 00 03:58:00
                 INDEX 01 04:00:75
@@ -197,6 +217,10 @@ class LibraryScanTest {
 
         val album = TrackItem("local:saf:ab", "live", "未知歌手", durationMs = 600_000, uri = "content://live", sourceKey = "saf:ab")
         val songs = album.splitBy(parts)
+        assertEquals(listOf(1, 2), songs.map { it.trackNumber })
+        assertTrue(songs.all { it.totalTrackCount == 2 })
+        assertTrue(songs.all { it.albumArtist == "白鸟乐队" })
+        assertEquals(listOf(2020, 2019), songs.map { it.year })
         assertEquals(listOf("local:saf:ab#1", "local:saf:ab#2"), songs.map { it.identityKey })
         assertEquals(listOf(240_200L, 359_800L), songs.map { it.durationMs })
         assertEquals(listOf(0L to 240_200L, 240_200L to 0L), songs.map { it.startMs to it.endMs })

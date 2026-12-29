@@ -45,6 +45,11 @@ class ArtworkDecodeTest {
             cursor(requireNotNull(projection), listOf(mapOf(
                 MediaStore.Audio.Media._ID to 64L,
                 MediaStore.Audio.Media.ALBUM_ID to 7L,
+                MediaStore.Audio.Media.TRACK to 2007,
+                MediaStore.MediaColumns.CD_TRACK_NUMBER to "07/14",
+                MediaStore.MediaColumns.DISC_NUMBER to "3/4",
+                MediaStore.MediaColumns.ALBUM_ARTIST to "合辑乐队",
+                MediaStore.Audio.Media.YEAR to 2023,
                 MediaStore.Audio.Media.DATE_MODIFIED to 10L,
                 MediaStore.MediaColumns.GENERATION_MODIFIED to generation,
                 MediaStore.MediaColumns.SIZE to bytes,
@@ -59,6 +64,12 @@ class ArtworkDecodeTest {
         val media = Robolectric.buildContentProvider(VersionedAudio::class.java).create("media").get()
         shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
         val original = requireNotNull(LocalAudioScanner.listMediaStore(app).pending.single().known)
+        assertEquals(3, original.discNumber)
+        assertEquals(7, original.trackNumber)
+        assertEquals(14, original.totalTrackCount)
+        assertEquals("合辑乐队", original.albumArtist)
+        assertEquals(2023, original.year)
+        assertEquals("未知歌手", original.artist)
         val index = ScanIndex(mapOf(original.uri to original), 100_000L)
         suspend fun rescan() = LocalAudioScanner.listMediaStore(app, index = index)
         assertEquals(original.coverUri, rescan().ready.single().coverUri)

@@ -152,19 +152,28 @@ class SleepTimerManager(
             triggerStop()
             return true
         }
-        if (current.fadeOutEnabled && remaining <= FADE_OUT_WINDOW_MS) {
-            if (!fadingOut) {
-                fadingOut = true
-                savedVolume = onGetVolume().coerceIn(0.05f, 1.0f)
-            }
-            val factor = computeFadeOutVolumeFactor(remaining, FADE_OUT_WINDOW_MS)
-            onSetVolume((savedVolume * factor).coerceIn(0f, 1f))
-        }
+        if (current.fadeOutEnabled) updateFade(remaining)
         _state.value = current.copy(
             remainingMs = remaining,
             summaryText = formatSleepTimerSummary(SleepTimerMode.DURATION, remaining, 0),
         )
         return false
+    }
+
+    /** Follow media position, including seeks. Only a natural completion consumes a track. */
+    internal fun onTrackProgress(positionMs: Long, durationMs: Long) {
+        if (!stopsAfterThisTrack || !_state.value.fadeOutEnabled) return
+        if (durationMs <= 0L) return restoreVolumeIfFading()
+        updateFade((durationMs - positionMs).coerceAtLeast(0L))
+    }
+
+    private fun updateFade(remainingMs: Long) {
+        if (remainingMs > FADE_OUT_WINDOW_MS) return restoreVolumeIfFading()
+        if (!fadingOut) {
+            fadingOut = true
+            savedVolume = onGetVolume().coerceIn(0f, 1f)
+        }
+        onSetVolume(savedVolume * computeFadeOutVolumeFactor(remainingMs))
     }
 
     /** True while the song now playing is the last one before the timer stops playback. */
@@ -202,7 +211,7 @@ class SleepTimerManager(
     private fun restoreVolumeIfFading() {
         if (fadingOut) {
             fadingOut = false
-            onSetVolume(savedVolume.coerceIn(0.05f, 1.0f))
+            onSetVolume(savedVolume)
         }
     }
 
@@ -242,16 +251,23 @@ internal fun formatSleepTimerSummary(mode: SleepTimerMode, remainingMs: Long, re
     SleepTimerMode.OFF -> ""
     SleepTimerMode.AFTER_CURRENT_TRACK -> "播完当前歌曲后停止"
     SleepTimerMode.AFTER_N_TRACKS -> "播完 $remainingTracks 首后停止"
-    SleepTimerMode.DURATION -> {
-        val totalSeconds = ((remainingMs + 999L) / 1000L).coerceAtLeast(0L)
-        val hours = totalSeconds / 3600L
-        val minutes = (totalSeconds % 3600L) / 60L
-        val seconds = totalSeconds % 60L
-        val clock = if (hours > 0L) {
-            "%d:%02d:%02d".format(hours, minutes, seconds)
-        } else {
-            "%02d:%02d".format(minutes, seconds)
-        }
-        "$clock 后停止"
+    SleepTimerMode.DURATION -> "${formatSleepClock(remainingMs)} 后停止"
+}
+
+internal fun SleepTimerState.badgeText(): String = when {
+    !active -> ""
+    mode == SleepTimerMode.DURATION -> formatSleepClock(remainingMs)
+    else -> "剩 $remainingTracks 首"
+}
+
+private fun formatSleepClock(remainingMs: Long): String {
+    val totalSeconds = ((remainingMs + 999L) / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%02d:%02d".format(minutes, seconds)
     }
 }

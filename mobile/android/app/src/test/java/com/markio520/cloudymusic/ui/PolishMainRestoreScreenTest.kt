@@ -33,6 +33,7 @@ import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import com.markio520.cloudymusic.ui.screens.CloudBackupRestoreScreen
 import com.markio520.cloudymusic.ui.screens.CloudSyncScopeAndAutoSection
+import com.markio520.cloudymusic.ui.screens.CloudSyncContentScreen
 import com.markio520.cloudymusic.ui.theme.CloudyMusicTheme
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.buildCloudyColors
@@ -55,6 +56,9 @@ class PolishMainRestoreScreenTest {
     private val file = LocalBackupEntry("test.json", "/test.json", 1_700_000_000_000, 2048, "手动备份", 1)
     private val callbacks = mutableListOf<BackupRestoreScope>()
     private val chosenFiles = mutableListOf<LocalBackupEntry>()
+    private val exported = mutableListOf<LocalBackupEntry>()
+    private val deleted = mutableListOf<LocalBackupEntry>()
+    private var imports = 0
     private val restoredLists = mutableListOf<ConflictCopyRecord>()
     private var dismissals = 0
     private var connected by mutableStateOf(true)
@@ -79,6 +83,7 @@ class PolishMainRestoreScreenTest {
                     localBackups = files, preMergeCopies = copies, onRestorePreMerge = { restoredLists += it },
                     selectedBackupEntry = if (local) file else null, selectedBackupPreview = if (local) data else null,
                     onBack = {}, onCreateLocalBackup = {}, onSyncCloudProfileNow = {}, onPreviewCloudRestore = {},
+                    onImportBackup = { imports++ }, onExportBackup = { exported += it }, onDeleteBackup = { deleted += it },
                     onSelectLocalBackup = { chosenFiles += it }, onConfirmRestoreLocal = { _, chosen -> callbacks += chosen },
                     onConfirmRestoreCloud = { callbacks += it }, onDismissPreview = { dismissals++ },
                 )
@@ -185,16 +190,20 @@ class PolishMainRestoreScreenTest {
         assertFalse(callbacks.single().restoreLibrary)
     }
 
-    @Test fun narrowSyncSettingsKeepRestartAndSyncSeparate() {
+    @Test fun narrowSyncSettingsSeparateRestartAndContentFromAutomaticSync() {
         var settings by mutableStateOf(CloudSyncScopePrefs())
+        var editing by mutableStateOf(false)
         var confirmed = 0
         var syncs = 0
         ui.setContent {
             CloudyMusicTheme(ThemePreference.DARK) {
-                Column(Modifier.fillMaxSize().background(CloudyTheme.colors.background).padding(18.dp).verticalScroll(rememberScrollState())) {
+                if (editing) {
+                    CloudSyncContentScreen(settings, { settings = it }, 20.dp) { editing = false }
+                } else Column(Modifier.fillMaxSize().background(CloudyTheme.colors.background).padding(20.dp).verticalScroll(rememberScrollState())) {
                     CloudSyncScopeAndAutoSection(
                         settings, AutoSyncStatus(lastError = "云端已恢复到更早的备份", errorCode = "cursor_rollback"),
                         onUpdateScope = { settings = it }, onSyncNow = { syncs++ }, onRestartSync = { confirmed++ },
+                        onOpenScope = { editing = true },
                     )
                 }
             }
@@ -202,15 +211,31 @@ class PolishMainRestoreScreenTest {
         screen.settle()
         screen.shot("M-sync-retry-320-dark-140")
         buttonFits("重新开始同步")
-        buttonFits("立即同步")
+        ui.onNodeWithText("立即同步").assertDoesNotExist()
+        ui.onNodeWithText("最近播放历史").assertDoesNotExist()
         ui.onNodeWithText("重新开始同步").performClick()
         ui.onNodeWithText("取消").performClick()
         assertEquals(0, confirmed)
-        ui.onNodeWithText("立即同步").performClick()
-        assertEquals(1, syncs)
+        ui.onNodeWithText("重新开始同步").performClick()
+        ui.onNodeWithText("重新开始").performClick()
+        assertEquals(1, confirmed)
+        assertEquals(0, syncs)
         ui.onNodeWithText("开启自动同步").performScrollTo().assertIsOn().performClick()
         ui.onNodeWithText("开启自动同步").assertIsOff()
         assertFalse(settings.autoSyncEnabled)
+        ui.onNodeWithText("同步内容").performScrollTo().performClick()
+        screen.settle()
+        listOf(
+            "我喜欢的音乐", "自建歌单", "曲目排序", "最近播放历史", "跨设备播放进度",
+            "播放队列", "歌词时间轴偏移", "可移植音源列表", "外观与播放偏好",
+        ).forEach { ui.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
+        ui.onNodeWithText("最近播放历史").performScrollTo().assertIsOff().performClick()
+        ui.onNodeWithContentDescription("返回").assertHeightIsAtLeast(48.dp).performClick()
+        screen.settle()
+        assertTrue(settings.syncHistory)
+        assertFalse(settings.autoSyncEnabled)
+        ui.onNodeWithText("已选 4 项").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("最近播放历史").assertDoesNotExist()
     }
 
     @Test fun failedRestoreIsVisibleInTheSheet() {
@@ -231,6 +256,21 @@ class PolishMainRestoreScreenTest {
         buttonFits("恢复为新歌单")
         ui.onNodeWithText("恢复为新歌单").performClick()
         assertEquals(listOf(list), restoredLists)
+    }
+
+    @Test fun fileActionsAreIndependentAndDeletingRequiresConfirmation() {
+        page()
+        ui.onNodeWithText("导入 JSON").performScrollTo().performClick()
+        assertEquals(1, imports)
+        ui.onNodeWithText("导出备份").performScrollTo().performClick()
+        assertEquals(listOf(file), exported)
+        ui.onNodeWithText("删除").performScrollTo().performClick()
+        screen.settle()
+        assertTrue(deleted.isEmpty())
+        ui.onNodeWithText("确认删除").performClick()
+        assertEquals(listOf(file), deleted)
+        assertTrue(chosenFiles.isEmpty())
+        assertTrue(callbacks.isEmpty())
     }
 
     @Test fun aBackupCardProvidesOneNamedPreviewAndBlocksInputWhenBusy() {

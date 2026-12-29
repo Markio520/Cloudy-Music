@@ -2,6 +2,8 @@ package com.markio520.cloudymusic.playback
 
 import com.markio520.cloudymusic.core.ResolvedStream
 import com.markio520.cloudymusic.model.TrackItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -83,6 +85,69 @@ class QueueStreamsTest {
         assertEquals("remote", fresh.await()?.url)
         assertNull(streams.localFileOf(track.identityKey))
         assertFalse(streams.skipLocalFile(track.identityKey))
+    }
+
+    @Test
+    fun expiredRangeAndAccessErrorsCanRefresh() {
+        assertTrue(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE in PlaybackController.retryableErrors)
+        assertTrue(PlaybackException.ERROR_CODE_IO_NO_PERMISSION in PlaybackController.retryableErrors)
+    }
+
+    @Test
+    fun successfulRetryAllowsLaterExpiryButNotRapidLoops() {
+        val retry = StreamRetry()
+        assertTrue(retry.tryRefresh(0L))
+        assertFalse(retry.tryRefresh(60_000L))
+        retry.reset()
+        assertTrue(retry.tryRefresh(60_000L))
+        retry.retried = false
+        assertFalse(retry.tryRefresh(64_999L))
+        assertTrue(retry.tryRefresh(65_000L))
+    }
+
+    @Test
+    fun pausedRecoveryMayRefreshWithoutAuthorizingAutomaticPlayback() {
+        val none = Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        assertTrue(canRefreshStream(preparedOnly = true, playWhenReady = false, suppression = none, inCall = false))
+        assertFalse(canRefreshStream(preparedOnly = false, playWhenReady = false, suppression = none, inCall = false))
+        assertFalse(canRefreshStream(preparedOnly = false, playWhenReady = true, suppression = none, inCall = true))
+        assertEquals(NetworkBack.ASK, networkBackAction(1_000L, 35, 100, wasPlaying = false))
+        assertEquals(NetworkBack.EXPIRED, networkBackAction(NETWORK_WAIT_LIMIT_MS + 1, 35, 100, wasPlaying = false))
+    }
+
+    @Test
+    fun remoteExpiryStartsAtResolutionAndConcurrentRangeReadsShareRefresh() = runTest {
+        var now = 0L
+        var requests = 0
+        val streams = QueueStreams(this, elapsedMs = { now }) {
+            val id = ++requests
+            yield()
+            now += 250L
+            stream("https://example.invalid/$id")
+        }
+        val first = streams.get(track)
+        now += STREAM_URL_TTL_MS - 1
+        assertEquals(first, streams.get(track))
+        now++
+        val loader = async { streams.get(track) }
+        val transition = async { streams.get(track) }
+        assertEquals("https://example.invalid/2", loader.await()?.url)
+        assertEquals(loader.await(), transition.await())
+        assertEquals(2, requests)
+    }
+
+    @Test
+    fun downloadIsNotAnExpiringStream() = runTest {
+        var now = 0L
+        var reads = 0
+        val streams = QueueStreams(this, downloaded = { reads++; "content://test/file" }, elapsedMs = { now }) {
+            error("The local file should always win")
+        }
+        assertEquals("content://test/file", streams.get(track)?.url)
+        now += STREAM_URL_TTL_MS * 8
+        assertEquals("content://test/file", streams.get(track)?.url)
+        assertEquals(1, reads)
+        assertTrue(streams.skipLocalFile(track.identityKey))
     }
 
     @Test

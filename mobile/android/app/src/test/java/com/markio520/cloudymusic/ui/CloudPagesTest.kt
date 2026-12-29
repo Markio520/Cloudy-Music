@@ -13,8 +13,6 @@ import androidx.compose.ui.test.performTextReplacement
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.data.cloud.RemoteContinuationInfo
 import com.markio520.cloudymusic.ui.screens.ContinuationPrompt
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +21,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import com.markio520.cloudymusic.ui.screens.FirstConnectMergePreviewDialog
+import com.markio520.cloudymusic.data.cloud.FirstConnectPreview
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.core.CloudSong
 import com.markio520.cloudymusic.data.cloud.BackupList
@@ -51,6 +52,26 @@ class CloudPagesTest {
     private val compose = screen.compose
 
     @Test
+    fun initialMergeKeepsExtraScopeAfterCollapsing() {
+        val preview = FirstConnectPreview(86, 24, 5, 3)
+        var confirmed = false
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                FirstConnectMergePreviewDialog(preview, {}, { confirmed = it.syncQueue }, {})
+            }
+        }
+        screen.settle()
+        compose.onNodeWithText("86 首").assertIsDisplayed()
+        compose.onNodeWithText("24 首").assertIsDisplayed()
+        compose.onNodeWithText("更多同步选项").performScrollTo().performClick()
+        compose.onNodeWithText("播放队列").performScrollTo().performClick()
+        compose.onNodeWithText("收起同步选项").performScrollTo().performClick()
+        compose.onNodeWithText("播放队列").assertDoesNotExist()
+        compose.onNodeWithText("创建恢复点并合并").assertIsDisplayed().performClick()
+        assertEquals(true, confirmed)
+    }
+
+    @Test
     fun aCopiedInviteIsPasted() {
         var paired = ""
         compose.setContent {
@@ -60,13 +81,14 @@ class CloudPagesTest {
                 }
             }
         }
-        val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
-        clipboard.setPrimaryClip(ClipData.newPlainText("", "今晚吃什么"))
-        compose.onNodeWithText("粘贴").performClick()
-        compose.onNodeWithText("剪贴板里没有配对码或链接").assertIsDisplayed()
+        compose.onNodeWithText("粘贴").assertDoesNotExist()
+        compose.onNodeWithText("使用完整邀请链接").performClick()
+        val field = compose.onNodeWithContentDescription("完整邀请链接")
+        field.performTextReplacement("今晚吃什么")
+        compose.onNodeWithText("请输入有效的完整邀请链接").assertIsDisplayed()
+        compose.onNodeWithText("确认配对").assertIsNotEnabled()
         screen.shot("私有云-粘贴配对码")
-        clipboard.setPrimaryClip(ClipData.newPlainText("", "加入我的私人云 https://cloud.invalid/#483920"))
-        compose.onNodeWithText("粘贴").performClick()
+        field.performTextReplacement("加入我的私人云 https://cloud.invalid/#483920")
         compose.onNodeWithText("确认配对").performClick()
         assertEquals("https://cloud.invalid/#483920", paired)
     }
@@ -184,7 +206,10 @@ class CloudPagesTest {
         }
         compose.onNodeWithContentDescription("6 位配对码").performClick().assertIsFocused().performTextInput("342816")
         compose.onNodeWithText("确认配对").assertIsNotEnabled()
-        compose.onAllNodes(hasSetTextAction())[1].performTextReplacement("cloud.invalid")
+        val address = compose.onAllNodes(hasSetTextAction())[0]
+        org.junit.Assert.assertTrue(address.fetchSemanticsNode().boundsInRoot.bottom <=
+            compose.onNodeWithContentDescription("6 位配对码").fetchSemanticsNode().boundsInRoot.top)
+        address.performTextReplacement("cloud.invalid")
         compose.onNodeWithText("确认配对").performClick()
         assertEquals(listOf("https://cloud.invalid#342816"), submissions)
     }

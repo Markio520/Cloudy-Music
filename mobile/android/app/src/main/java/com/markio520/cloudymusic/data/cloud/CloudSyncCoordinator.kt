@@ -384,7 +384,9 @@ object CloudSyncCoordinator {
     const val KEY_CONFLICT_COPIES = "cloud_sync_conflict_copies_json"
     const val KEY_FIRST_CONNECT_CONFIRMED = "cloud_first_connect_confirmed"
 
-    private const val BACKUPS_DIR_NAME = "backups"
+    internal const val BACKUPS_DIR_NAME = "backups"
+    internal const val LOCAL_BACKUP_LIMIT = 10
+    private const val MAX_IMPORT_BYTES = 16 * 1024 * 1024
     private const val CONFLICTS_DIR_NAME = "conflicts"
     private const val BACKOFF_BASE_MS = 5_000L
     private const val BACKOFF_MAX_MS = 30L * 60L * 1_000L
@@ -500,7 +502,7 @@ object CloudSyncCoordinator {
     ): File {
         val backupsDir = ensureBackupsDir(filesDir)
         val safeLabel = sanitizeFileLabel(label).ifBlank { "restore_point" }
-        return writeSnapshot(backupsDir, "restore_${safeLabel}_$nowMs", snapshotJson)
+        return writeLocalBackup(backupsDir, "restore_${safeLabel}_$nowMs", snapshotJson)
     }
 
     // -------------------------------------------------------------------------
@@ -966,8 +968,16 @@ object CloudSyncCoordinator {
         return obj.toString()
     }
 
-    fun parseBackupSnapshot(json: String): PersonalBackupSnapshot {
-        val obj = JSONObject(json)
+    private fun backupObject(json: String): JSONObject {
+        val input = org.json.JSONTokener(json)
+        val obj = JSONObject(input)
+        require(input.nextClean() == '\u0000') { "备份文件末尾有额外内容" }
+        return obj
+    }
+
+    fun parseBackupSnapshot(json: String): PersonalBackupSnapshot = parseBackupSnapshot(backupObject(json))
+
+    private fun parseBackupSnapshot(obj: JSONObject): PersonalBackupSnapshot {
         require(obj.optInt("schemaVersion", -1) == BACKUP_SCHEMA_VERSION &&
             obj.has("preferences") && obj.has("syncScope")) { "不支持此备份格式" }
         val srcArr = obj.optJSONArray("portableSources") ?: JSONArray()
@@ -997,11 +1007,14 @@ object CloudSyncCoordinator {
      * passwords, cookies, or local absolute paths.
      */
     fun validateBackupClean(json: String): BackupCleanValidation {
-        val violations = mutableListOf<String>()
-        val root = runCatching { JSONObject(json) }.getOrElse {
+        val root = runCatching { backupObject(json) }.getOrElse {
             return BackupCleanValidation(isClean = false, violations = listOf("无效的 JSON 格式"))
         }
+        return validateBackupClean(root)
+    }
 
+    private fun validateBackupClean(root: JSONObject): BackupCleanValidation {
+        val violations = mutableListOf<String>()
         fun inspectValue(path: String, value: Any?) {
             when (value) {
                 is JSONObject -> {
@@ -1052,7 +1065,71 @@ object CloudSyncCoordinator {
         }
         val backupsDir = ensureBackupsDir(filesDir)
         val safeLabel = sanitizeFileLabel(label).ifBlank { "manual" }
-        return writeSnapshot(backupsDir, "backup_${safeLabel}_${snapshot.createdAtMs}", json)
+        return writeLocalBackup(backupsDir, "backup_${safeLabel}_${snapshot.createdAtMs}", json)
+    }
+
+    // Both manual saves and automatic restore points share a budget. Prune only after publication.
+    @Synchronized
+    private fun writeLocalBackup(dir: File, name: String, json: String): File {
+        val saved = writeSnapshot(dir, name, json)
+        val previous = dir.listFiles().orEmpty().filter {
+            it != saved && it.isFile && it.extension == "json" &&
+                (it.name.startsWith("backup_") || it.name.startsWith("restore_"))
+        }
+        previous.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+            .drop(LOCAL_BACKUP_LIMIT - 1).forEach { it.delete() }
+        return saved
+    }
+
+    private fun localFile(filesDir: File, entry: LocalBackupEntry): File {
+        val dir = File(filesDir, BACKUPS_DIR_NAME)
+        val file = File(dir, entry.fileName)
+        require(file.name == entry.fileName && file.extension == "json" && file.absolutePath == entry.filePath &&
+            file.canonicalFile.parentFile == dir.canonicalFile && !Files.isSymbolicLink(file.toPath()) &&
+            file.isFile && file.length() == entry.sizeBytes) { "本地备份已改变，请重新预览" }
+        return file
+    }
+
+    @Synchronized
+    internal fun deleteLocalBackup(filesDir: File, entry: LocalBackupEntry): Boolean =
+        localFile(filesDir, entry).delete()
+
+    internal fun readLocalBackup(filesDir: File, entry: LocalBackupEntry): String =
+        localFile(filesDir, entry).readText(Charsets.UTF_8)
+
+    internal fun exportLocalBackup(filesDir: File, entry: LocalBackupEntry): String {
+        val obj = backupObject(readLocalBackup(filesDir, entry))
+        require(validateBackupClean(obj).isClean)
+        return serializeBackupSnapshot(parseBackupSnapshot(obj))
+    }
+
+    internal fun readExternalBackup(input: java.io.InputStream): PersonalBackupSnapshot {
+        val bytes = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            if (bytes.size() + count > MAX_IMPORT_BYTES) throw CloudSyncFailure("备份文件超过 16 MB")
+            bytes.write(buffer, 0, count)
+        }
+        val json = bytes.toByteArray().decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")
+        val obj = backupObject(json)
+        require(validateBackupClean(obj).isClean)
+        require(obj.getLong("createdAtMs") > 0L)
+        require(!obj.has("library") || obj.optJSONArray("library") != null)
+        require(!obj.has("portableSources") || obj.optJSONArray("portableSources") != null)
+        val prefs = obj.getJSONObject("preferences")
+        val defaults = PersonalBackupPreferences().toJson()
+        for (key in defaults.keys()) {
+            if (key == "lyricDisplayMode" && !prefs.has(key)) continue
+            val value = prefs.opt(key)
+            require(when (defaults.get(key)) {
+                is Boolean -> value is Boolean
+                is Number -> value is Number
+                else -> value is String
+            })
+        }
+        return parseBackupSnapshot(obj)
     }
 
     fun listLocalBackups(filesDir: File): List<LocalBackupEntry> {

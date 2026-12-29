@@ -163,6 +163,8 @@ class DownloadManagerTest {
     fun downloadBadgeSeparatesRequestedPreferenceFromValidatedFormat() {
         val queued = DownloadTask("task", "source:1", "synth", "test", format = "FLAC")
         assertEquals("无损优先", queued.qualityBadge)
+        assertEquals("Hi-Res 优先", queued.copy(quality = DownloadQuality.HIRES_FIRST).qualityBadge)
+        assertEquals("hires", DownloadQuality.fromStorage("HIRES_FIRST").coreQuality)
         assertEquals("高品质优先", queued.copy(quality = DownloadQuality.HIGH_QUALITY).qualityBadge)
         val completed = queued.copy(status = DownloadStatus.COMPLETED)
         assertEquals("FLAC", completed.qualityBadge)

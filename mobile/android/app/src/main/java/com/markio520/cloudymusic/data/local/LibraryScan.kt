@@ -15,6 +15,21 @@ import kotlinx.coroutines.launch
 internal const val SCAN_READERS = 4
 internal const val SCAN_BATCH = 50
 
+internal fun observeExternalAudio(
+    resolver: android.content.ContentResolver,
+    changed: () -> Unit,
+): android.database.ContentObserver? {
+    val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = changed()
+    }
+    return try {
+        resolver.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer)
+        observer
+    } catch (_: SecurityException) {
+        null
+    }
+}
+
 /** [total] counts the files that have to be opened; the rest is known from the last scan. */
 data class ScanProgress(val done: Int, val total: Int)
 
@@ -49,6 +64,21 @@ internal sealed interface FileResult {
 }
 
 internal class Sidecar(val modifiedMs: Long, val read: () -> String)
+
+internal fun mediaMusicSelection(api: Int): String = if (api >= 31) {
+    "is_music != 0 AND (is_recording IS NULL OR is_recording = 0)"
+} else "is_music != 0"
+
+/** Preserve the original LRC preference even if a provider returns files in a different order. */
+private val lyricFormats = listOf("lrc", "yrc", "srt", "ttml")
+internal fun lyricSidecarRank(name: String) = lyricFormats.indexOf(name.substringAfterLast('.', "").lowercase())
+
+internal fun isHiddenScanFolder(path: String) = path.split('/').any { it.startsWith('.') && it != "." }
+
+internal fun excludedTreePath(documentId: String): String {
+    val path = if (documentId.startsWith("home:")) "Documents/" + documentId.substringAfter(':') else documentId
+    return LibraryManager.normalizeFolderPath(path)
+}
 
 /** Name shared by a song and the lyrics file next to it. */
 internal fun sidecarName(folder: String, fileName: String): String =
@@ -123,15 +153,39 @@ internal fun scanMessage(result: ManagedScanResult): String {
     }.joinToString("，")
 }
 
+/** Older MediaStore versions pack disc and track together. Explicit disc tags can contain "2/3". */
+internal fun mediaStoreDiscNumber(rawTrack: Int, disc: String?): Int =
+    LibraryManager.parseTrackNumber(disc) ?: (rawTrack / 1000).coerceAtLeast(1)
+
+internal fun mediaStoreTrackNumber(rawTrack: Int): Int = rawTrack.coerceAtLeast(0) % 1000
+
+internal fun totalTracksFromTag(tag: String?): Int {
+    val number = LibraryManager.parseTrackNumber(tag) ?: return 0
+    return tag?.substringAfter('/', "")?.trim()?.toIntOrNull()?.takeIf { it >= number } ?: 0
+}
+
+internal fun metadataYear(raw: String?): Int =
+    raw?.trim()?.take(4)?.toIntOrNull()?.takeIf { it in 1000..9999 } ?: 0
+
 /** One track of a CUE sheet. [endMs] 0 means up to the end of the file. */
-internal data class CueTrack(val number: Int, val title: String, val artist: String, val album: String, val startMs: Long, val endMs: Long)
+internal data class CueTrack(
+    val number: Int, val title: String, val artist: String, val album: String,
+    val startMs: Long, val endMs: Long, val albumArtist: String = "", val year: Int = 0,
+    val totalTrackCount: Int = 0,
+)
 
 /** Tracks by the file they belong to, as the sheet names it. Sheets without usable times give nothing. */
 internal fun parseCue(text: String): Map<String, List<CueTrack>> {
-    class Draft(val file: String, val number: Int) { var title = ""; var artist = ""; var start = -1L }
+    class Draft(val file: String, val number: Int) {
+        var title = ""
+        var artist = ""
+        var start = -1L
+        var year = 0
+    }
     val drafts = mutableListOf<Draft>()
     var album = ""
     var albumArtist = ""
+    var year = 0
     var file = ""
     for (raw in text.removePrefix("\uFEFF").lineSequence()) {
         val line = raw.trim()
@@ -140,6 +194,10 @@ internal fun parseCue(text: String): Map<String, List<CueTrack>> {
         val value = if (rest.startsWith('"')) rest.drop(1).substringBefore('"') else rest
         val track = drafts.lastOrNull()?.takeIf { it.file == file }
         when (word) {
+            "REM" -> if (rest.substringBefore(' ').equals("DATE", ignoreCase = true)) {
+                val date = metadataYear(rest.substringAfter(' ').trim().trim('"'))
+                if (track == null) year = date else track.year = date
+            }
             "FILE" -> file = if (rest.startsWith('"')) value else rest.substringBeforeLast(' ')
             "TRACK" -> if (rest.uppercase().endsWith("AUDIO")) drafts += Draft(file, rest.substringBefore(' ').toIntOrNull() ?: (drafts.size + 1))
             "TITLE" -> if (track == null) album = value else track.title = value
@@ -147,10 +205,15 @@ internal fun parseCue(text: String): Map<String, List<CueTrack>> {
             "INDEX" -> if (track != null && rest.substringBefore(' ') == "01") track.start = cueTime(rest.substringAfter(' ')) ?: -1L
         }
     }
+    val total = if (drafts.withIndex().all { (index, t) -> t.number == index + 1 }) drafts.size else 0
     return drafts.groupBy { it.file }.mapValues { (_, tracks) ->
         val valid = tracks.isNotEmpty() && tracks.all { it.start >= 0 } && tracks.zipWithNext().all { (a, b) -> a.start < b.start }
         if (!valid) emptyList() else tracks.mapIndexed { i, t ->
-            CueTrack(t.number, t.title.ifBlank { "音轨 ${t.number}" }, t.artist.ifBlank { albumArtist }, album, t.start, tracks.getOrNull(i + 1)?.start ?: 0L)
+            CueTrack(
+                t.number, t.title.ifBlank { "音轨 ${t.number}" }, t.artist.ifBlank { albumArtist },
+                album, t.start, tracks.getOrNull(i + 1)?.start ?: 0L, albumArtist,
+                t.year.takeIf { it > 0 } ?: year, total,
+            )
         }
     }.filterValues { it.isNotEmpty() }
 }
@@ -170,6 +233,10 @@ internal fun TrackItem.splitBy(cue: List<CueTrack>): List<TrackItem> = cue.map {
         title = part.title,
         artist = part.artist.ifBlank { artist },
         album = part.album.ifBlank { album },
+        trackNumber = part.number,
+        totalTrackCount = part.totalTrackCount,
+        albumArtist = part.albumArtist.ifBlank { albumArtist },
+        year = part.year.takeIf { it > 0 } ?: year,
         durationMs = (end - part.startMs).coerceAtLeast(0L),
         startMs = part.startMs,
         endMs = part.endMs,

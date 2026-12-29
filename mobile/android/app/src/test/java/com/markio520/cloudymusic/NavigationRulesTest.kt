@@ -1,6 +1,8 @@
 package com.markio520.cloudymusic.playback
 
 import androidx.media3.exoplayer.source.ShuffleOrder
+import com.markio520.cloudymusic.ui.components.DiscSwipe
+import com.markio520.cloudymusic.ui.components.discSwipe
 import com.markio520.cloudymusic.ui.player.stageSwipeSkips
 import kotlin.random.Random
 import org.junit.Assert.assertArrayEquals
@@ -12,6 +14,15 @@ import org.junit.Test
 
 /** 「上一首」 and shuffle. */
 class NavigationRulesTest {
+
+    @Test
+    fun discSkipsOnlyAfterADeliberateHorizontalSwipe() {
+        assertEquals(DiscSwipe.NEXT, discSwipe(-12f))
+        assertEquals(DiscSwipe.PREVIOUS, discSwipe(12f))
+        assertNull(discSwipe(-11f))
+        assertNull(discSwipe(0f))
+        assertNull(discSwipe(11f))
+    }
 
     @Test
     fun buttonsRestartTheSongButASwipeGoesBack() {

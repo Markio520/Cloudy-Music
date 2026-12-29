@@ -34,6 +34,11 @@ data class TrackItem(
     /** A download keeps the identity of the online song it was made from, other devices know it by that. */
     val originSource: String = "",
     val originKey: String = "",
+    val discNumber: Int = 1,
+    val trackNumber: Int = 0,
+    val albumArtist: String = "",
+    val year: Int = 0,
+    val totalTrackCount: Int = 0,
 ) {
     val playable: Boolean get() = !unsupported && (uri.isNotBlank() || rawSourceJson.isNotBlank())
     val isLocal: Boolean get() = sourceId == "local"

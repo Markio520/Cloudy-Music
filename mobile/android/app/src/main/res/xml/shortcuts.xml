@@ -3,7 +3,7 @@
     <shortcut
         android:shortcutId="shortcut_search"
         android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@drawable/shortcut_search"
         android:shortcutShortLabel="@string/shortcut_search_short"
         android:shortcutLongLabel="@string/shortcut_search_long">
         <intent
@@ -14,7 +14,7 @@
     <shortcut
         android:shortcutId="shortcut_favorites"
         android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@drawable/shortcut_favorites"
         android:shortcutShortLabel="@string/shortcut_favorites_short"
         android:shortcutLongLabel="@string/shortcut_favorites_long">
         <intent
@@ -25,7 +25,7 @@
     <shortcut
         android:shortcutId="shortcut_recent"
         android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@drawable/shortcut_recent"
         android:shortcutShortLabel="@string/shortcut_recent_short"
         android:shortcutLongLabel="@string/shortcut_recent_long">
         <intent
@@ -36,7 +36,7 @@
     <shortcut
         android:shortcutId="shortcut_fm"
         android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@drawable/shortcut_fm"
         android:shortcutShortLabel="@string/shortcut_fm_short"
         android:shortcutLongLabel="@string/shortcut_fm_long">
         <intent

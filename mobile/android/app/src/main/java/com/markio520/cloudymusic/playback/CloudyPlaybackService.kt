@@ -14,7 +14,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -98,7 +97,7 @@ class CloudyPlaybackService : MediaLibraryService() {
 
         // ResolvingDataSource runs on Media3's loader thread, including during
         // pre-buffering. Never hand a placeholder URI to the network stack.
-        val source = ResolvingDataSource.Factory(DefaultDataSource.Factory(this)) { spec ->
+        val source = ResolvingDataSource.Factory(app.downloadManager.playbackCache.dataSourceFactory()) { spec ->
             if (spec.uri.scheme != STREAM_SCHEME) return@Factory spec
             val url = try {
                 runBlocking { playback.streamUrl(spec.uri.schemeSpecificPart.orEmpty()) }
@@ -107,7 +106,7 @@ class CloudyPlaybackService : MediaLibraryService() {
             } catch (_: CancellationException) {
                 throw InterruptedIOException()
             } ?: throw IOException("无法获取播放地址")
-            spec.withUri(Uri.parse(url))
+            spec.buildUpon().setUri(Uri.parse(url)).setKey(spec.uri.schemeSpecificPart).build()
         }
 
         fun renderers(processor: ChannelBalanceAudioProcessor) = object : DefaultRenderersFactory(this) {
@@ -444,6 +443,13 @@ class CloudyPlaybackService : MediaLibraryService() {
             .build()
 
         val listener = object : Player.Listener {
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                if (shuffleModeEnabled) {
+                    playback.onServiceShuffleEnabled(player.mediaItemCount, player.currentMediaItemIndex)
+                        ?.let { player.setShuffleOrder(queueOrder(it)) }
+                }
+            }
+
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 if (reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
                 val order = playback.onServicePlaylistChanged(timeline) ?: return
@@ -621,6 +627,10 @@ internal class QueueShuffleOrder(
 ) : ShuffleOrder by order {
     override fun cloneAndInsert(insertionIndex: Int, insertionCount: Int): ShuffleOrder {
         val next = followsCurrent(insertionIndex, insertionCount)
+        if (next && order.length == 0 && insertionIndex == 0) {
+            val requested = ShuffleOrder.DefaultShuffleOrder(IntArray(insertionCount) { it }, Random.nextLong())
+            return QueueShuffleOrder(requested, followsCurrent)
+        }
         if (insertionCount < 1 || insertionIndex <= 0 || insertionIndex >= order.length && !next) {
             return QueueShuffleOrder(order.cloneAndInsert(insertionIndex, insertionCount), followsCurrent)
         }

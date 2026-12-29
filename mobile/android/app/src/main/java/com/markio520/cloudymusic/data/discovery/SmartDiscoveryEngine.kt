@@ -3,6 +3,8 @@ package com.markio520.cloudymusic.data.discovery
 import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.model.mediaStoreAlbumId
+import com.markio520.cloudymusic.model.UNKNOWN_ARTIST
+import com.markio520.cloudymusic.model.isUnknownArtist
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.Charset
@@ -67,8 +69,17 @@ data class DiscoveryContext(
 
     private val emptyStats = TrackListeningStats()
 
-    fun statsOf(track: TrackItem): TrackListeningStats =
-        statsByTrackId[track.identityKey] ?: emptyStats
+    fun statsOf(track: TrackItem): TrackListeningStats {
+        val stats = statsByTrackId[track.identityKey] ?: emptyStats
+        // Some snapshots contain just listening counts. Those must not erase the file tags.
+        val untagged = stats.discNumber == 1 && stats.trackNumber == 0 && stats.albumArtist.isBlank() && stats.year == 0
+        val disc = if (untagged) track.discNumber else stats.discNumber
+        val number = stats.trackNumber.takeIf { it > 0 } ?: track.trackNumber
+        val artist = stats.albumArtist.ifBlank { track.albumArtist }
+        val year = stats.year.takeIf { it > 0 } ?: track.year
+        if (disc == stats.discNumber && number == stats.trackNumber && artist == stats.albumArtist && year == stats.year) return stats
+        return stats.copy(discNumber = disc, trackNumber = number, albumArtist = artist, year = year)
+    }
 
     fun isFavorite(track: TrackItem): Boolean =
         track.identityKey in favoriteIds || statsOf(track).favoritedAtMs > 0L
@@ -1384,27 +1395,27 @@ object SmartDiscoveryEngine {
     )
 
     fun splitArtists(rawArtist: String): List<String> {
-        if (rawArtist.isBlank()) return listOf("未知歌手")
+        if (rawArtist.trim().isUnknownArtist()) return listOf(UNKNOWN_ARTIST)
         if (rawArtist.trim().lowercase() in wholeArtistNames) return listOf(rawArtist.trim())
         val parts = artistSplitRegex.split(rawArtist)
             .map { it.trim().trim('(', ')', '（', '）') }
-            .filter { it.isNotEmpty() }
+            .filterNot { it.isUnknownArtist() }
             .distinctBy { SearchNormalizer.normalize(it) }
-        return parts.ifEmpty { listOf("未知歌手") }
+        return parts.ifEmpty { listOf(UNKNOWN_ARTIST) }
     }
 
     fun buildArtistDetail(
         artistName: String,
         context: DiscoveryContext,
     ): ArtistDetailModel {
-        val targetNorm = SearchNormalizer.normalize(artistName)
+        val targetNorm = SearchNormalizer.normalize(if (artistName.trim().isUnknownArtist()) UNKNOWN_ARTIST else artistName)
         val matchedTracks = context.tracks.filter { track ->
             splitArtists(track.artist).any { SearchNormalizer.normalize(it) == targetNorm }
         }
         val displayName = matchedTracks
             .flatMap { splitArtists(it.artist) }
             .firstOrNull { SearchNormalizer.normalize(it) == targetNorm }
-            ?: artistName.ifBlank { "未知歌手" }
+            ?: artistName.takeUnless { it.isUnknownArtist() } ?: UNKNOWN_ARTIST
 
         return artistDetail(displayName, matchedTracks, context)
     }
@@ -1520,21 +1531,21 @@ object SmartDiscoveryEngine {
     private fun albumLabels(key: String, tracks: List<TrackItem>, context: DiscoveryContext): Triple<String, String, Boolean> {
         val isUnknown = key == "album:unknown"
         val explicit = tracks.firstNotNullOfOrNull {
-            context.statsOf(it).albumArtist.trim().takeIf { s -> s.isNotEmpty() }
+            context.statsOf(it).albumArtist.trim().takeUnless { s -> s.isUnknownArtist() }
         }
         val isCompilation = key.startsWith("album:compilation:") || (key.startsWith("album:media:") &&
             (SearchNormalizer.normalize(explicit ?: tracks.first().artist) in compilationMarkers ||
-                (explicit == null && tracks.any { it.artist != tracks.first().artist })))
+                (explicit == null && tracks.any { splitArtists(it.artist).first() != splitArtists(tracks.first().artist).first() })))
         val title = if (isUnknown) {
             "未知专辑"
         } else {
             tracks.firstOrNull { it.album.isNotBlank() }?.album?.trim().orEmpty().ifBlank { "未知专辑" }
         }
         val albumArtist = when {
-            isUnknown -> "未知歌手"
+            isUnknown -> UNKNOWN_ARTIST
             explicit != null -> explicit
             isCompilation -> "群星"
-            else -> splitArtists(tracks.first().artist).firstOrNull().orEmpty().ifBlank { "未知歌手" }
+            else -> splitArtists(tracks.first().artist).first()
         }
         return Triple(title, albumArtist, isCompilation)
     }
@@ -1615,11 +1626,14 @@ object SmartDiscoveryEngine {
     }
 
     private inline fun albumKey(track: TrackItem, normAlbum: String, stats: TrackListeningStats, primary: () -> String): String {
-        if (track.album.isNotBlank() && track.album != "未知专辑") {
-            track.mediaStoreAlbumId()?.let { return "album:media:$it" }
-        }
         if (normAlbum in unknownAlbumMarkers) return "album:unknown"
-        val primaryArtist = SearchNormalizer.normalize(stats.albumArtist).ifBlank { primary() }
+        val explicit = stats.albumArtist.ifBlank { track.albumArtist }.trim()
+        // One compilation can span several MediaStore identifiers. Retain the edition ID
+        // for legacy rows without an explicit credit, even when singers differ.
+        val primaryArtist = if (explicit.isUnknownArtist()) {
+            track.mediaStoreAlbumId()?.let { return "album:media:$it" }
+            primary()
+        } else SearchNormalizer.normalize(explicit)
         return if (primaryArtist in compilationMarkers) "album:compilation:$normAlbum"
             else "album:$normAlbum::$primaryArtist"
     }

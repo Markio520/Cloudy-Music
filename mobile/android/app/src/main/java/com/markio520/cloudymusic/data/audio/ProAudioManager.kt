@@ -798,7 +798,7 @@ class LongAudioProgressStore(private val store: KeyValueStore) {
 }
 
 // =============================================================================
-// H04: Track Tag Overrides (read-only; existing kv_state entries still apply)
+// H04: Track Tag Overrides
 // =============================================================================
 
 data class TrackTagOverride(
@@ -814,6 +814,8 @@ data class TrackTagOverride(
     val customCoverUri: String = "",
     val customLyricsPath: String = "",
     val updatedAtMs: Long = System.currentTimeMillis(),
+    /** Earlier partial entries used blank fields for “unchanged”. The editor also supports clearing a field. */
+    val replaceTags: Boolean = false,
 )
 
 // =============================================================================
@@ -1213,6 +1215,32 @@ class ProAudioManager(private val store: KeyValueStore) {
     fun applyTagOverrides(tracks: List<TrackItem>): List<TrackItem> =
         applyOverrides(tracks, _tagOverrides.value)
 
+    /** Keep unrelated legacy settings, including a custom lyrics path, even after a file edit. */
+    @Synchronized
+    internal fun saveEditedTags(track: TrackItem, fileWritten: Boolean, newCover: Boolean) {
+        val key = track.identityKey
+        val previous = getTagOverride(key)
+        if (fileWritten && previous == null) return
+        val raw = store.get(KEY_TRACK_TAG_OVERRIDES, "").ifBlank { "[]" }
+        val rows = JSONArray(raw)
+        val row = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+            .firstOrNull { it.optString("identityKey") == key }
+            ?: JSONObject().put("identityKey", key).also { rows.put(it) }
+        row.put("updatedAtMs", System.currentTimeMillis())
+        if (fileWritten) {
+            for (field in listOf("title", "artist", "album", "year", "trackNumber", "replaceTags")) row.remove(field)
+            if (newCover) row.remove("customCoverUri")
+        } else {
+            row.put("replaceTags", true).put("title", track.title).put("artist", track.artist).put("album", track.album)
+            row.put("year", track.year.toString())
+            val total = if (track.totalTrackCount > 0) "/${track.totalTrackCount}" else ""
+            row.put("trackNumber", "${track.trackNumber}$total")
+            if (newCover) row.put("customCoverUri", track.coverUri)
+        }
+        store.put(KEY_TRACK_TAG_OVERRIDES, rows.toString())
+        _tagOverrides.value = loadTagOverrides()
+    }
+
     // --- H05: Duplicate Analysis ---
 
     fun analyzeDuplicates(tracks: List<TrackItem>): List<SmartDuplicateGroup> =
@@ -1311,6 +1339,7 @@ class ProAudioManager(private val store: KeyValueStore) {
                     discNumber = obj.optString("discNumber", ""),
                     customCoverUri = obj.optString("customCoverUri", ""),
                     customLyricsPath = obj.optString("customLyricsPath", ""),
+                    replaceTags = obj.optBoolean("replaceTags", false),
                     updatedAtMs = obj.optLong("updatedAtMs", 0L),
                 )
             }
@@ -1335,8 +1364,16 @@ class ProAudioManager(private val store: KeyValueStore) {
                 val ov = overrides[track.identityKey] ?: return@map track
                 track.copy(
                     title = ov.title.ifBlank { track.title },
-                    artist = ov.artist.ifBlank { track.artist },
-                    album = ov.album.ifBlank { track.album },
+                    artist = if (ov.replaceTags) ov.artist else ov.artist.ifBlank { track.artist },
+                    album = if (ov.replaceTags) ov.album else ov.album.ifBlank { track.album },
+                    albumArtist = ov.albumArtist.ifBlank { track.albumArtist },
+                    discNumber = ov.discNumber.substringBefore('/').trim().toIntOrNull()?.takeIf { it > 0 } ?: track.discNumber,
+                    trackNumber = ov.trackNumber.substringBefore('/').trim().toIntOrNull()?.takeIf { it > 0 }
+                        ?: if (ov.replaceTags) 0 else track.trackNumber,
+                    totalTrackCount = ov.trackNumber.substringAfter('/', "").trim().toIntOrNull()?.takeIf { it > 0 }
+                        ?: if (ov.replaceTags) 0 else track.totalTrackCount,
+                    year = ov.year.trim().toIntOrNull()?.takeIf { it in 1..9999 }
+                        ?: if (ov.replaceTags) 0 else track.year,
                     coverUri = ov.customCoverUri.ifBlank { track.coverUri },
                 )
             }

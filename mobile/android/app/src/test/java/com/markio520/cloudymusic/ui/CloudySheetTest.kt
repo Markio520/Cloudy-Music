@@ -18,6 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.height
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -30,6 +33,9 @@ import androidx.core.graphics.Insets
 import androidx.core.view.WindowInsetsCompat
 import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.ui.components.CloudyDialog
+import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.LocalMessageHosts
@@ -67,6 +73,37 @@ class CloudySheetTest {
     }
 
     private fun shown(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().size
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w320dp-h480dp-port-mdpi", fontScale = 2f)
+    fun insetMenusScrollAndLongConfirmationsKeepTheirActionsVisible() {
+        var confirming by mutableStateOf(false)
+        var saved = false
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                if (!confirming) {
+                    CloudyMenuSheet(true, {}) {
+                        repeat(4) { i ->
+                            CloudyMenuItem("第 ${i + 1} 项，显示更多播放选项", CloudyIcons.Play, { confirming = true })
+                        }
+                    }
+                } else {
+                    CloudyDialog(
+                        title = "确认修改这张歌单的播放顺序？", subtitle = "保留当前播放位置。".repeat(30),
+                        onDismissRequest = {}, confirmLabel = "确认", onConfirm = { saved = true },
+                    ) {}
+                }
+            }
+        }
+        screen.settle()
+        val first = compose.onNodeWithText("第 1 项，显示更多播放选项").getUnclippedBoundsInRoot()
+        assertTrue("menu bounds $first", first.left >= 12.dp && first.right <= 308.dp)
+        compose.onNodeWithText("第 4 项，显示更多播放选项").performScrollTo().assertIsDisplayed().performClick()
+        screen.settle()
+        compose.onNodeWithText("取消").assertIsDisplayed()
+        compose.onNodeWithText("确认").assertIsDisplayed().performClick()
+        assertTrue(saved)
+    }
 
     @Test
     fun backIsRefusedWhileTheFormIsSending() {

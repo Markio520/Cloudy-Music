@@ -53,6 +53,7 @@ class PolishDailyPlaylistHeaderTest {
             }
         }
         ui.onNodeWithText("歌单").performClick()
+        ui.onNodeWithText("歌单").assertIsSelected()
         ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription(sortLabel).fetchSemanticsNodes().isNotEmpty() }
         screen.settle()
     }

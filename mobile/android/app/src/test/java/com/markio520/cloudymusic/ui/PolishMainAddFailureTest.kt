@@ -16,6 +16,35 @@ import org.robolectric.annotation.Config
 class PolishMainAddFailureTest {
     private val songs = List(3) { TrackItem("local:$it", "合成 $it", "样本", uri = "content://test/$it", sourceKey = "id$it") }
 
+    @Test fun membershipEditsPreserveOrderAndRollBackWhenASelectionIsNoLongerComplete() = runBlocking {
+        val repo = CloudyRepository(RuntimeEnvironment.getApplication())
+        val db = repo.db
+        try {
+            val full = repo.createPopulatedPlaylist("全选", songs).id
+            val partial = repo.createPopulatedPlaylist("部分", listOf(songs[1], songs[2])).id
+            val empty = repo.createPlaylist("空白").id
+            val selection = listOf(songs[0], songs[1], songs[0])
+            assertEquals(CloudyRepository.PlaylistMembership(setOf(full), setOf(partial)), repo.playlistMembership(selection))
+            val before = db.getPendingSyncOps()
+            assertTrue(runCatching { repo.updatePlaylistMembership(selection, setOf(empty), setOf(partial)) }.isFailure)
+            assertTrue(db.playlistOrder(empty).isEmpty())
+            assertEquals(listOf("local:1", "local:2"), db.playlistOrder(partial))
+            assertEquals(before, db.getPendingSyncOps())
+            repo.updatePlaylistMembership(selection, setOf(empty, partial), setOf(full))
+            assertEquals(listOf("local:1", "local:2", "local:0"), db.playlistOrder(partial))
+            assertEquals(listOf("local:0", "local:1"), db.playlistOrder(empty))
+            assertEquals(listOf("local:2"), db.playlistOrder(full))
+            assertEquals(setOf(empty, partial), repo.playlistMembership(selection).complete)
+            assertTrue(songs.all { db.getTrack(it.identityKey) != null })
+            repo.removeTracksFromLibrary(listOf("local:0"))
+            assertEquals(setOf(empty, partial), repo.playlistMembership(selection).partial)
+            assertTrue(runCatching { repo.updatePlaylistMembership(selection, emptySet(), setOf(empty)) }.isFailure)
+            assertEquals(listOf("local:0", "local:1"), db.playlistOrder(empty))
+        } finally {
+            db.close()
+        }
+    }
+
     @Test fun savingAQueueCannotLeaveAnEmptyHeaderOrPendingCloudCreate() = runBlocking {
         val repo = CloudyRepository(RuntimeEnvironment.getApplication())
         val db = repo.db

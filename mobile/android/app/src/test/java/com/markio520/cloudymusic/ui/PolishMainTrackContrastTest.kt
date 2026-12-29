@@ -140,7 +140,7 @@ class PolishMainTrackContrastTest {
         ui.setContent {
             CloudyMusicTheme(if (night) ThemePreference.DARK else ThemePreference.LIGHT) {
                 Column(Modifier.fillMaxSize().background(CloudyTheme.colors.background)) {
-                    CapsuleBottomBar(selected, { selected = it })
+                    CapsuleBottomBar(selected, { selected = it }, track = high, progress = { 0.4f })
                 }
             }
         }
@@ -148,6 +148,7 @@ class PolishMainTrackContrastTest {
         for (dark in listOf(false, true)) {
             ui.runOnIdle { night = dark }
             for (label in listOf("首页", "音乐库", "搜索", "我的")) {
+                ui.onNodeWithContentDescription("打开播放页").assertIsDisplayed()
                 ui.onNodeWithText(label).performClick().assertIsSelected()
                 val surface = background(label, tab = true)
                 ratios += contrastRatio(ink(label).compositeOver(surface), surface)

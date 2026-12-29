@@ -132,7 +132,7 @@ class PolishMainMatrixTest {
                 NowPlayingScreen(
                     playback = state, position = { 9_600L }, isFavorite = true, defaultStage = stage,
                     swipeToSkip = true, ambient = CoverPaletteExtractor.fallbackFor("ui-probe"),
-                    onQueueChange = {}, onDismiss = {}, onCycleStageStyle = {}, onTogglePlay = { tapped++ },
+                    onQueueChange = {}, onDismiss = {}, onTogglePlay = { tapped++ },
                     onNext = {}, onPrevious = {}, onSeek = {}, onCyclePlayMode = {}, onToggleFavorite = {}, onAddToPlaylist = {},
                 )
             }
