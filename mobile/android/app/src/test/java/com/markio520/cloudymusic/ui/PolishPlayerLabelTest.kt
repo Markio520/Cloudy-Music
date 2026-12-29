@@ -30,7 +30,7 @@ class PolishPlayerLabelTest {
     @get:Rule val rules = screen.rules
 
     @Test
-    fun reasonSitsRightOfTheTitleUntilExactlySevenDays() {
+    fun reasonMakesRoomForTheQualityTagUntilExactlySevenDays() {
         val expiry = 1_798_000_000_000L
         val song = TrackItem(
             "sample", "长标题与高解析音质不可挤掉推荐理由", "合成演奏者", album = "示例专辑",
@@ -55,8 +55,12 @@ class PolishPlayerLabelTest {
         val title = bounds(song.title)
         val badge = bounds("新入库")
         val quality = bounds("Hi-Res")
-        assertTrue(title.width > 0f && badge.left >= title.right && badge.center.y in title.top..title.bottom)
-        assertTrue(quality.top >= title.bottom)
+        // Beside the tag this title would get under 6 characters, so the quality tag ends the artist line
+        // and the competing reason goes under it.
+        val artist = bounds(song.artist)
+        assertTrue(title.width > 0f && quality.top >= title.bottom - 1f)
+        assertTrue(quality.left >= artist.right && quality.center.y in artist.top..artist.bottom)
+        assertTrue(badge.width > 0f && badge.top >= quality.bottom - 1f)
         label = reason(expiry)
         screen.settle()
         screen.shot("B-reason-expired-320-light-140")

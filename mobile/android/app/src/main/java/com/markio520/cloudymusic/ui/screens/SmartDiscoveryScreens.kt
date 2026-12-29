@@ -1,12 +1,18 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.DetailHeader
+import com.markio520.cloudymusic.ui.components.PlayAllBar
+import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
+import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
+import androidx.compose.foundation.layout.FlowRow
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -565,24 +571,11 @@ internal fun CustomSmartPlaylistEditorDialog(
                     .fillMaxWidth()
                     .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = if (initial == null) "新建自定义智能歌单" else "编辑自定义智能歌单",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = c.inkPrimary,
-                    )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = CloudyIcons.Close,
-                            contentDescription = "关闭",
-                            tint = c.inkSecondary,
-                        )
-                    }
-                }
+                Text(
+                    text = if (initial == null) "新建自定义智能歌单" else "编辑自定义智能歌单",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = c.inkPrimary,
+                )
 
                 Spacer(Modifier.height(10.dp))
 
@@ -601,16 +594,17 @@ internal fun CustomSmartPlaylistEditorDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    // Match Mode (ALL / ANY)
-                    Row(
+                    // Match Mode (ALL / ANY): the control drops to its own line when both do not fit.
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
                             text = "条件匹配模式",
                             style = MaterialTheme.typography.titleMedium,
                             color = c.inkPrimary,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                         DesktopSegmentedControl(
                             items = listOf(
@@ -622,16 +616,16 @@ internal fun CustomSmartPlaylistEditorDialog(
                         )
                     }
 
-                    // Dynamic Rules
-                    Row(
+                    // Dynamic Rules: 添加条件 drops to its own line rather than breaking in two.
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
                             text = "筛选条件（${rules.size}）",
                             style = MaterialTheme.typography.titleMedium,
                             color = c.inkPrimary,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                         TextButton(
                             onClick = { rules.add(SmartRule(SmartRuleField.ARTIST, "")) },
@@ -662,11 +656,10 @@ internal fun CustomSmartPlaylistEditorDialog(
                             style = MaterialTheme.typography.titleMedium,
                             color = c.inkPrimary,
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             SmartSortBy.entries.forEach { option ->
                                 val active = sortBy == option
@@ -699,11 +692,10 @@ internal fun CustomSmartPlaylistEditorDialog(
                             style = MaterialTheme.typography.titleMedium,
                             color = c.inkPrimary,
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             listOf(25, 50, 100, 200, 500).forEach { cap ->
                                 val active = maxCount == cap
@@ -760,34 +752,15 @@ internal fun CustomSmartPlaylistEditorDialog(
                 HorizontalDivider(color = c.hairline)
                 Spacer(Modifier.height(12.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(
-                        onClick = { onSaveAsRegularPlaylist(draftPlaylist.name, previewTracks) },
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CloudySecondaryButton(
+                        label = "存为普通歌单", modifier = Modifier.heightIn(min = 48.dp),
                         enabled = previewTracks.isNotEmpty(),
-                    ) {
-                        Text("存为普通歌单", color = c.inkSecondary)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) {
-                        Text("取消", color = c.inkSecondary)
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onConfirm(draftPlaylist) },
-                        color = c.accent,
-                    ) {
-                        Text(
-                            text = "保存",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.accentOnSolid,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
-                        )
-                    }
+                        onClick = { onSaveAsRegularPlaylist(draftPlaylist.name, previewTracks) },
+                    )
+                    CloudyPrimaryButton(
+                        label = "保存", modifier = Modifier.weight(1f).heightIn(min = 48.dp), onClick = { onConfirm(draftPlaylist) },
+                    )
                 }
             }
     }
@@ -911,124 +884,36 @@ fun SmartPlaylistDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding().sideInsets(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomContentPadding),
+            contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "top_bar") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    CircularIconButton(
-                        icon = CloudyIcons.Back,
-                        contentDescription = "返回",
-                        onClick = onBack,
-                    )
-                    if (onEditRules != null) {
-                        CircularIconButton(
-                            icon = Icons.Rounded.Tune,
-                            contentDescription = "编辑规则",
-                            onClick = onEditRules,
-                        )
-                    }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BarIconButton(CloudyIcons.Back, "返回", onBack)
+                    Spacer(Modifier.weight(1f))
+                    if (onEditRules != null) BarIconButton(Icons.Rounded.Tune, "编辑规则", onEditRules)
                 }
             }
 
-            item(key = "hero_card") {
-                GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CoverArt(
-                            coverUri = heroCover,
-                            size = 84.dp,
-                            cornerRadius = CloudyCorners.Card,
-                            seed = title,
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = c.accentSoft,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = c.accent,
-                                            modifier = Modifier.size(12.dp),
-                                        )
-                                        Text(
-                                            text = badgeLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = c.accentInk,
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = c.inkPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (subtitle.isNotBlank()) {
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = c.inkSecondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "${tracks.size} 首歌曲" + (totalDurationMs?.let { " · 总时长 ${formatTotalDuration(it)}" } ?: ""),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.inkMuted,
-                            )
-                        }
-                    }
+            item(key = "hero") {
+                DetailHeader(
+                    title = title,
+                    cover = { coverSize -> CoverArt(coverUri = heroCover, size = coverSize, cornerRadius = 0.dp, seed = title) },
+                    meta = subtitle,
+                ) {
+                    Text(
+                        "$badgeLabel · ${tracks.size} 首" + (totalDurationMs?.takeIf { it > 0 }?.let { " · ${formatTotalDuration(it)}" } ?: ""),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.inkMuted,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
 
-                    Spacer(Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PrimaryActionPill(
-                            icon = CloudyIcons.Play,
-                            label = "播放全部",
-                            enabled = tracks.isNotEmpty(),
-                            onClick = { onPlayAll(tracks) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SecondaryActionPill(
-                            icon = CloudyIcons.Shuffle,
-                            label = "随机",
-                            enabled = tracks.isNotEmpty(),
-                            onClick = { onShufflePlay(tracks) },
-                        )
-                        SecondaryActionPill(
-                            icon = Icons.Rounded.SaveAlt,
-                            label = "存为歌单",
-                            enabled = tracks.isNotEmpty(),
-                            onClick = { onSaveAsRegularPlaylist(title, tracks) },
-                        )
-                    }
+            if (tracks.isNotEmpty()) item(key = "play_all") {
+                PlayAllBar(count = null, onPlayAll = { onPlayAll(tracks) }, modifier = Modifier.padding(top = 8.dp)) {
+                    BarIconButton(CloudyIcons.Shuffle, "随机播放", { onShufflePlay(tracks) }, tint = c.inkSecondary)
+                    BarIconButton(Icons.Rounded.SaveAlt, "存为歌单", { onSaveAsRegularPlaylist(title, tracks) }, tint = c.inkSecondary)
                 }
             }
 
@@ -1046,6 +931,7 @@ fun SmartPlaylistDetailScreen(
                         index = index,
                         track = track,
                         isPlaying = playing,
+                        modifier = Modifier.padding(horizontal = 16.dp),
                         isActuallyPlaying = playing && isActuallyPlaying,
                         isFavorite = track.identityKey in favoriteIds,
                         onClick = { onPlayTrack(track, tracks) },
@@ -1171,10 +1057,14 @@ fun ArtistDetailScreen(
                             .padding(top = statusTop + DetailTopBarHeight + when {
                                 hasPhoto -> 200.dp
                                 androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480 -> 8.dp
-                                else -> 40.dp
+                                else -> 8.dp
                             })
                             .padding(horizontal = 20.dp),
                     ) {
+                        if (!hasPhoto) {
+                            CoverArt(coverUri = "", size = 96.dp, cornerRadius = 48.dp, seed = artist.name)
+                            Spacer(Modifier.height(12.dp))
+                        }
                         Text("歌手", fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp, color = c.inkSecondary)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -1562,82 +1452,6 @@ fun AlbumDetailScreen(
 // ============================================================================
 // Shared UI Helpers
 // ============================================================================
-
-@Composable
-private fun PrimaryActionPill(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = CloudyTheme.colors
-    val bgBrush = if (enabled) {
-        Brush.horizontalGradient(listOf(c.accent, c.accentBright))
-    } else {
-        Brush.horizontalGradient(listOf(c.surfaceElevated, c.surfaceElevated))
-    }
-    Row(
-        modifier = modifier
-            .heightIn(min = 40.dp)
-            .clip(CircleShape)
-            .background(bgBrush)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (enabled) c.accentOnSolid else c.inkMuted,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = if (enabled) c.accentOnSolid else c.inkMuted,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun SecondaryActionPill(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = CloudyTheme.colors
-    Row(
-        modifier = modifier
-            .heightIn(min = 40.dp)
-            .clip(CircleShape)
-            .background(c.surface)
-            .border(1.dp, c.hairline, CircleShape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (enabled) c.inkPrimary else c.inkMuted,
-            modifier = Modifier.size(17.dp),
-        )
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-            color = if (enabled) c.inkPrimary else c.inkMuted,
-            maxLines = 1,
-        )
-    }
-}
 
 private fun autoSmartPlaylistIcon(type: AutoSmartPlaylistType): ImageVector = when (type) {
     AutoSmartPlaylistType.RECENT_ADDED -> Icons.Rounded.LibraryAdd

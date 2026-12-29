@@ -1,5 +1,9 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.ui.text.AnnotatedString
+import com.markio520.cloudymusic.ui.components.ArtistLine
+import com.markio520.cloudymusic.ui.components.SongTitleLine
+import com.markio520.cloudymusic.ui.components.BadgePlacement
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -61,6 +65,7 @@ import com.markio520.cloudymusic.model.BatchSelectionState
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.model.groupRecentPlaysByDate
 import com.markio520.cloudymusic.ui.components.BatchSelectionButton
+import com.markio520.cloudymusic.ui.components.BarIconButton
 import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyTextField
@@ -171,12 +176,11 @@ fun RecentPlaysScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CircularIconButton(
+                BarIconButton(
                     icon = if (batchState.active) CloudyIcons.Close else CloudyIcons.Back,
-                    size = 48.dp,
                     contentDescription = if (batchState.active) "退出批量选择" else "返回",
                     onClick = {
                         if (batchState.active) {
@@ -188,39 +192,20 @@ fun RecentPlaysScreen(
                     },
                 )
                 Spacer(Modifier.width(6.dp))
-                // Keep the count whole. If the actions cannot fit, move the group to a second row.
+                // Actions that do not fit on one line wrap below.
                 FlowRow(
                     modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.End,
                 ) {
-                    Column {
-                        val picked = if (rows == null) batchState.count else orderedSelected.size
-                        Text(
-                            text = if (batchState.active) "已选 $picked 首" else "最近播放",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = c.inkPrimary,
-                        )
-                        Text(
-                            text = if (searchQuery.isNotBlank() || totalRecordCount != recentItems.size) {
-                                "${visibleTracks.size} / $totalRecordCount"
-                            } else {
-                                "${recentItems.size} 首"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkSecondary,
-                        )
-                    }
                     if (totalRecordCount > 0 && !batchState.active) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (recentItems.isNotEmpty()) CircularIconButton(
+                            if (recentItems.isNotEmpty()) BarIconButton(
                                 icon = Icons.Rounded.Checklist,
-                                size = 48.dp,
                                 contentDescription = "批量管理",
                                 onClick = { batchState = batchState.enter() },
                             )
-                            CircularIconButton(
+                            BarIconButton(
                                 icon = CloudyIcons.Trash,
-                                size = 48.dp,
                                 contentDescription = "清空全部",
                                 tint = c.dangerInk,
                                 onClick = { clearRequest = Any() },
@@ -239,6 +224,24 @@ fun RecentPlaysScreen(
                         }
                     }
                 }
+            }
+
+            Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)) {
+                val picked = if (rows == null) batchState.count else orderedSelected.size
+                Text(
+                    text = if (batchState.active) "已选 $picked 首" else "最近播放",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = c.inkPrimary,
+                )
+                Text(
+                    text = if (searchQuery.isNotBlank() || totalRecordCount != recentItems.size) {
+                        "${visibleTracks.size} / $totalRecordCount"
+                    } else {
+                        "${recentItems.size} 首"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.inkSecondary,
+                )
             }
 
             // 顶部搜索框
@@ -516,27 +519,21 @@ private fun SelectableRecentRow(
             seed = track.title + track.artist,
         )
         Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = c.inkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                track.listBadge(LocalInstalledSources.current)?.let { badge ->
-                    QualityBadge(label = badge)
-                    Spacer(Modifier.width(6.dp))
+        Box(modifier = Modifier.weight(1f)) {
+            val titleStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+            BadgePlacement(track.title, titleStyle, track.listBadge(LocalInstalledSources.current)) { titleBadge, artistBadge ->
+                SongTitleLine(AnnotatedString(track.title), titleStyle, titleBadge)
+                Spacer(Modifier.height(2.dp))
+                ArtistLine(artistBadge) { modifier ->
+                    Text(
+                        text = track.artist,
+                        modifier = modifier,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Text(
-                    text = track.artist,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }

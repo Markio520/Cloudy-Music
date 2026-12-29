@@ -93,10 +93,13 @@ class PlayerScreensTest {
     }
 
     @Test
-    fun privateFmHasNoPreviousButton() {
+    fun privateFmHasPreviousAndQueueButtons() {
         player(fm = true)
         screen.settle()
-        assertEquals(0, described("上一首"))
+        assertEquals(1, described("上一首"))
+        assertEquals(1, described("播放队列"))
+        assertEquals(0, described("下载"))
+        assertEquals(0, described("不喜欢（长按少推这位歌手）"))
         screen.shot("play-now-playing-fm")
     }
 

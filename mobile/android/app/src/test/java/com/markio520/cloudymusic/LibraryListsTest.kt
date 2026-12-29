@@ -134,7 +134,7 @@ class LibraryListsTest {
 
     @Test
     fun songsCanBeAddedToEveryOwnPlaylist() {
-        assertEquals(AddEntry.ROW, addEntry(isEditable = true, songs = 0, reordering = false))
+        assertEquals(AddEntry.EMPTY, addEntry(isEditable = true, songs = 0, reordering = false))
         assertEquals(AddEntry.BAR, addEntry(isEditable = true, songs = 3, reordering = false))
         assertEquals(AddEntry.NONE, addEntry(isEditable = false, songs = 3, reordering = false))
         assertEquals(AddEntry.NONE, addEntry(isEditable = true, songs = 3, reordering = true))

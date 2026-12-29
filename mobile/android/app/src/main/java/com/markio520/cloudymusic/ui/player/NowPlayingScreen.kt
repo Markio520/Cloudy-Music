@@ -185,9 +185,6 @@ fun NowPlayingScreen(
     isPrivateFm: Boolean = false,
     isDownloaded: Boolean = false,
     onDownload: (TrackItem) -> Unit = {},
-    onFmDislike: (TrackItem) -> Unit = {},
-    /** FM: long-press 不喜欢 → 少推这位歌手 (moved here from the old home FM capsule). */
-    onFmReduceArtist: (TrackItem) -> Unit = {},
     onOpenAlbum: (TrackItem) -> Unit = {},
     onOpenArtist: (TrackItem) -> Unit = {},
     onShowDetails: (TrackItem) -> Unit = {},
@@ -554,8 +551,6 @@ fun NowPlayingScreen(
                 onAddToPlaylist = { onAddToPlaylist(track) },
                 onToggleFavorite = { onToggleFavorite(track) },
                 onOpenQueue = { onQueueChange(true) },
-                onDislike = { onFmDislike(track) },
-                onReduceArtist = { onFmReduceArtist(track) },
                 onDownload = { onDownload(track) },
                 onTogglePlay = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -797,8 +792,6 @@ private fun PlayerBottomControls(
     onAddToPlaylist: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenQueue: () -> Unit,
-    onDislike: () -> Unit,
-    onReduceArtist: () -> Unit,
     onDownload: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -808,23 +801,7 @@ private fun PlayerBottomControls(
     // Measure the controls column itself: in landscape this can be half the screen.
     Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = if (short) 0.dp else 36.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (isPrivateFm) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            enabled = enabled,
-                            onClickLabel = "不喜欢",
-                            onLongClickLabel = "少推这位歌手",
-                            onClick = onDislike,
-                            onLongClick = onReduceArtist,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(CloudyIcons.Dislike, "不喜欢（长按少推这位歌手）", tint = soft, modifier = Modifier.size(20.dp))
-                }
-            } else {
+            if (!isPrivateFm) {
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -851,17 +828,7 @@ private fun PlayerBottomControls(
                 onClick = onToggleFavorite,
                 iconModifier = Modifier.heartBounce(isFavorite, songKey),
             )
-            if (isPrivateFm) {
-                BarIcon(
-                    icon = if (isDownloaded) Icons.Rounded.DownloadDone else CloudyIcons.Download,
-                    description = if (isDownloaded) "已下载" else "下载",
-                    tint = soft,
-                    enabled = enabled,
-                    onClick = onDownload,
-                )
-            } else {
-                BarIcon(CloudyIcons.Playlist, "播放队列", soft, enabled, onOpenQueue)
-            }
+            BarIcon(CloudyIcons.Playlist, "播放队列", soft, enabled, onOpenQueue)
         }
         val progress: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
             val timeStyle = MaterialTheme.typography.labelMedium.copy(
@@ -887,13 +854,11 @@ private fun PlayerBottomControls(
             }
         }
         val transport: @Composable () -> Unit = {
-            if (!isPrivateFm) {
-                Box(
-                    modifier = Modifier.size(48.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onPrevious),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(CloudyIcons.Previous, "上一首", tint = Color.White, modifier = Modifier.size(20.dp))
-                }
+            Box(
+                modifier = Modifier.size(48.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onPrevious),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(CloudyIcons.Previous, "上一首", tint = Color.White, modifier = Modifier.size(20.dp))
             }
             Box(
                 modifier = Modifier.size(48.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onTogglePlay),
@@ -914,7 +879,7 @@ private fun PlayerBottomControls(
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val buttons = if (isPrivateFm) 96.dp else 144.dp
+            val buttons = 144.dp
             val clocks = (if (durationText.length >= 7) 118.dp else 72.dp) * LocalDensity.current.fontScale
             if (maxWidth < buttons + clocks + 100.dp) {
                 Column {

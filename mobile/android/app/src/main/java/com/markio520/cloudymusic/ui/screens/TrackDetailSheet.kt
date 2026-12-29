@@ -1,5 +1,11 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.material3.LocalTextStyle
+import com.markio520.cloudymusic.ui.components.ArtistLine
+import com.markio520.cloudymusic.ui.components.SongTitleLine
+import com.markio520.cloudymusic.ui.components.BadgePlacement
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
@@ -163,32 +169,27 @@ fun TrackDetailContent(
                 seed = track.title + track.artist,
             )
             Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = details?.title ?: track.title,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = c.inkPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    QualityBadge(label = verified?.verifiedTier?.badge ?: track.qualityBadge)
-                    Text(
-                        text = buildString {
-                            append(details?.artist ?: track.artist)
-                            val alb = details?.album ?: track.album
-                            if (alb.isNotBlank()) append(" · $alb")
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            Box(modifier = Modifier.weight(1f)) {
+                val title = details?.title ?: track.title
+                val titleStyle = LocalTextStyle.current.merge(TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary))
+                BadgePlacement(title, titleStyle, verified?.verifiedTier?.badge ?: track.qualityBadge) { titleBadge, artistBadge ->
+                    SongTitleLine(AnnotatedString(title), titleStyle, titleBadge)
+                    Spacer(Modifier.height(4.dp))
+                    ArtistLine(artistBadge) { modifier ->
+                        Text(
+                            // A badge moved down here takes the album's place; 基础信息 below still has it.
+                            text = buildString {
+                                append(details?.artist ?: track.artist)
+                                val alb = details?.album ?: track.album
+                                if (artistBadge == null && alb.isNotBlank()) append(" · $alb")
+                            },
+                            modifier = modifier,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

@@ -1,12 +1,18 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.ui.text.AnnotatedString
+import com.markio520.cloudymusic.ui.components.ArtistLine
+import com.markio520.cloudymusic.ui.components.SongTitleLine
+import com.markio520.cloudymusic.ui.components.BadgePlacement
 import com.markio520.cloudymusic.ui.components.CloudySheet
+import androidx.compose.foundation.layout.FlowRow
 import com.markio520.cloudymusic.ui.components.CloudySlider
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -411,13 +417,13 @@ fun SmartDuplicateManagerScreen(
                 }
             }
 
-            // 6-category horizontal filter chips
-            Row(
+            // 6-category filter chips; nothing to filter without results
+            if (groups.isNotEmpty()) FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CategoryFilterChip(
                     label = "全部 (${groups.size})",
@@ -636,17 +642,11 @@ private fun DuplicateGroupCard(
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = c.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (isSuggested) {
-                                Spacer(Modifier.width(6.dp))
+                        val titleStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+                        BadgePlacement(track.title, titleStyle, track.qualityBadge) { titleBadge, artistBadge ->
+                            SongTitleLine(AnnotatedString(track.title), titleStyle, titleBadge)
+                            Spacer(Modifier.height(2.dp))
+                            val suggested: @Composable () -> Unit = {
                                 Text(
                                     text = "推荐保留",
                                     fontSize = 10.sp,
@@ -658,18 +658,22 @@ private fun DuplicateGroupCard(
                                         .padding(horizontal = 5.dp, vertical = 1.dp),
                                 )
                             }
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            QualityBadge(label = track.qualityBadge)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "${track.artist}${if (track.album.isNotBlank()) " · ${track.album}" else ""}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            ArtistLine(artistBadge) { modifier ->
+                                Text(
+                                    // A badge moved down here takes the album's place.
+                                    text = "${track.artist}${if (artistBadge == null && track.album.isNotBlank()) " · ${track.album}" else ""}",
+                                    modifier = modifier,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = c.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (isSuggested && artistBadge == null) {
+                                    Spacer(Modifier.width(6.dp))
+                                    suggested()
+                                }
+                            }
+                            if (isSuggested && artistBadge != null) suggested()
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(

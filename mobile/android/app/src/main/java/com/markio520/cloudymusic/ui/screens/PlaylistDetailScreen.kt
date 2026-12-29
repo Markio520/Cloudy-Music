@@ -96,12 +96,12 @@ internal fun playlistTransferTargets(sourceId: String, playlists: List<PlaylistI
     return playlists.filter { it.id.isNotBlank() && it.id != sourceId }.distinctBy { it.id }
 }
 
-/** 「添加歌曲」 belongs to every playlist of the user: as a row while it is empty, else in the action bar. */
-internal enum class AddEntry { NONE, ROW, BAR }
+/** 「添加歌曲」 belongs to every playlist of the user: in the empty state while it is empty, else in the action bar. */
+internal enum class AddEntry { NONE, EMPTY, BAR }
 
 internal fun addEntry(isEditable: Boolean, songs: Int, reordering: Boolean): AddEntry = when {
     !isEditable || reordering -> AddEntry.NONE
-    songs == 0 -> AddEntry.ROW
+    songs == 0 -> AddEntry.EMPTY
     else -> AddEntry.BAR
 }
 
@@ -395,10 +395,6 @@ fun PlaylistDetailScreen(
             }
 
             val addEntry = addEntry(isEditable, tracks.size, reorderMode)
-            if (addEntry == AddEntry.ROW) item(key = "pd_add") {
-                Text("添加歌曲", color = c.accentInk, fontSize = CloudyType.Body, modifier = Modifier.fillMaxWidth()
-                    .clickable { adding = true }.padding(horizontal = 20.dp, vertical = 18.dp))
-            }
             // One action bar: ▶ 播放全部 left, small icons right; 调序 / 多选 live in ⋯ (design 15).
             if (visibleTracks.isNotEmpty()) item(key = "pd_play_all") {
                 PlayAllBar(
@@ -451,6 +447,8 @@ fun PlaylistDetailScreen(
                 item(key = "pd_empty") {
                     EmptyStateView(
                         title = if (filterQuery.isNotBlank()) "未找到匹配曲目" else "列表暂无歌曲",
+                        actionLabel = if (addEntry == AddEntry.EMPTY) "添加歌曲" else null,
+                        onAction = if (addEntry == AddEntry.EMPTY) ({ adding = true }) else null,
                     )
                 }
             } else {

@@ -1,5 +1,11 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.material3.LocalTextStyle
+import com.markio520.cloudymusic.ui.components.ArtistLine
+import com.markio520.cloudymusic.ui.components.SongTitleLine
+import com.markio520.cloudymusic.ui.components.BadgePlacement
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
@@ -634,6 +640,14 @@ private fun ActiveTaskCard(
     val failed = task.status == DownloadStatus.FAILED
     val compact = LocalConfiguration.current.screenWidthDp < 340 * androidx.compose.ui.platform.LocalDensity.current.fontScale
     val c = CloudyTheme.colors
+    val titleStyle = LocalTextStyle.current.merge(TextStyle(fontSize = CloudyType.Body, color = c.inkPrimary))
+    // A badge that has to leave the title line follows the transfer text: this card has no artist line.
+    val titled: @Composable (@Composable (artistBadge: String?) -> Unit) -> Unit = { below ->
+        BadgePlacement(task.title, titleStyle, task.qualityBadge) { titleBadge, artistBadge ->
+            SongTitleLine(AnnotatedString(task.title), titleStyle, titleBadge)
+            below(artistBadge)
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -644,22 +658,9 @@ private fun ActiveTaskCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp),
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CoverArt(coverUri = task.coverUri, size = 42.dp, cornerRadius = CloudyCorners.Small, seed = task.title + task.artist)
-            if (compact) QualityBadge(task.qualityBadge, Modifier.padding(top = 6.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = task.title,
-                    modifier = Modifier.weight(1f, fill = false),
-                    fontSize = CloudyType.Body,
-                    color = c.inkPrimary,
-                    maxLines = if (compact) 2 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!compact) QualityBadge(task.qualityBadge)
-            }
+        CoverArt(coverUri = task.coverUri, size = 42.dp, cornerRadius = CloudyCorners.Small, seed = task.title + task.artist)
+        // On narrow screens and large text the title line runs above the buttons, so it keeps its room next to the badge.
+        val transfer: @Composable (String?) -> Unit = { artistBadge ->
             val fraction = task.progress.coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
@@ -706,16 +707,26 @@ private fun ActiveTaskCard(
                 maxLines = if (failed) 4 else 3,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (artistBadge != null) QualityBadge(artistBadge)
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            when (task.status) {
-                DownloadStatus.DOWNLOADING -> PlainIconButton(CloudyIcons.Pause, "暂停", onPause, tint = c.inkSecondary, iconSize = 18.dp)
-                DownloadStatus.QUEUED -> PlainIconButton(CloudyIcons.Clock, "暂停", onPause, tint = c.inkSecondary, iconSize = 20.dp)
-                DownloadStatus.PAUSED -> PlainIconButton(CloudyIcons.Play, "继续", onResume, tint = c.accent, iconSize = 18.dp)
-                DownloadStatus.FAILED -> PlainIconButton(CloudyIcons.Refresh, "重试", onRetry, tint = c.accent, iconSize = 18.dp)
-                else -> Unit
+        val controls: @Composable (@Composable () -> Unit) -> Unit = { text ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
+                Box(Modifier.weight(1f)) { text() }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    when (task.status) {
+                        DownloadStatus.DOWNLOADING -> PlainIconButton(CloudyIcons.Pause, "暂停", onPause, tint = c.inkSecondary, iconSize = 18.dp)
+                        DownloadStatus.QUEUED -> PlainIconButton(CloudyIcons.Clock, "暂停", onPause, tint = c.inkSecondary, iconSize = 20.dp)
+                        DownloadStatus.PAUSED -> PlainIconButton(CloudyIcons.Play, "继续", onResume, tint = c.accent, iconSize = 18.dp)
+                        DownloadStatus.FAILED -> PlainIconButton(CloudyIcons.Refresh, "重试", onRetry, tint = c.accent, iconSize = 18.dp)
+                        else -> Unit
+                    }
+                    PlainIconButton(CloudyIcons.Close, if (failed) "删除记录" else "取消", onCancel, tint = c.inkMuted, iconSize = 16.dp, modifier = Modifier.size(48.dp))
+                }
             }
-            PlainIconButton(CloudyIcons.Close, if (failed) "删除记录" else "取消", onCancel, tint = c.inkMuted, iconSize = 16.dp, modifier = Modifier.size(48.dp))
+        }
+        Box(modifier = Modifier.weight(1f)) {
+            if (compact) titled { artistBadge -> controls { Column { transfer(artistBadge) } } }
+            else controls { titled(transfer) }
         }
     }
 }
@@ -764,31 +775,28 @@ private fun CompletedDownloadsContent(
                         seed = task.title + task.artist,
                     )
                     Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = task.title,
-                            fontSize = CloudyType.Body,
-                            color = c.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            QualityBadge(label = task.qualityBadge)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = buildString {
-                                    append(task.artist)
-                                    if (!task.fileRemoved && task.totalBytes > 0L) {
-                                        append(" · ")
-                                        append(formatByteSize(task.totalBytes))
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    Box(modifier = Modifier.weight(1f)) {
+                        val titleStyle = LocalTextStyle.current.merge(TextStyle(fontSize = CloudyType.Body, color = c.inkPrimary))
+                        BadgePlacement(task.title, titleStyle, task.qualityBadge) { titleBadge, artistBadge ->
+                            SongTitleLine(AnnotatedString(task.title), titleStyle, titleBadge)
+                            Spacer(Modifier.height(3.dp))
+                            ArtistLine(artistBadge) { modifier ->
+                                Text(
+                                    // A badge moved down here takes the place of the size.
+                                    text = buildString {
+                                        append(task.artist)
+                                        if (artistBadge == null && !task.fileRemoved && task.totalBytes > 0L) {
+                                            append(" · ")
+                                            append(formatByteSize(task.totalBytes))
+                                        }
+                                    },
+                                    modifier = modifier,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = c.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                     IconButton(onClick = { onRequestDelete(task) }, modifier = Modifier.size(48.dp)) {

@@ -1,5 +1,9 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.ui.text.AnnotatedString
+import com.markio520.cloudymusic.ui.components.ArtistLine
+import com.markio520.cloudymusic.ui.components.SongTitleLine
+import com.markio520.cloudymusic.ui.components.BadgePlacement
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -615,24 +619,20 @@ private fun ManualMatchCandidateDialog(
                             seed = candidate.title + candidate.artist,
                         )
                         Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = candidate.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = c.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                QualityBadge(label = candidate.qualityBadge)
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = candidate.artist,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = c.inkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                        Box(modifier = Modifier.weight(1f)) {
+                            val titleStyle = MaterialTheme.typography.titleMedium.copy(color = c.inkPrimary)
+                            BadgePlacement(candidate.title, titleStyle, candidate.qualityBadge) { titleBadge, artistBadge ->
+                                SongTitleLine(AnnotatedString(candidate.title), titleStyle, titleBadge)
+                                ArtistLine(artistBadge) { modifier ->
+                                    Text(
+                                        text = candidate.artist,
+                                        modifier = modifier,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = c.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }

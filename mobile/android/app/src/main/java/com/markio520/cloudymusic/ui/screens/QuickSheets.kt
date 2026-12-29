@@ -1,5 +1,19 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.material3.Text
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.DpSize
+import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
@@ -15,9 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.playback.SleepTimerState
-import com.markio520.cloudymusic.ui.components.CloudyIcons
-import com.markio520.cloudymusic.ui.components.CloudyMenuItem
-import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.player.SleepTimerPanelContent
 import com.markio520.cloudymusic.widget.LargeCloudyWidgetProvider
@@ -57,6 +68,7 @@ fun SleepTimerSheet(
         onToggleFade = onToggleFade,
         onExtend = onExtend,
         onCancel = onCancel,
+        showBack = false,
     )
 }
 
@@ -66,6 +78,9 @@ internal val widgetChoices: List<Pair<String, Class<out AppWidgetProvider>>> = l
     "中 · 4×1" to MediumCloudyWidgetProvider::class.java,
     "大 · 4×2" to LargeCloudyWidgetProvider::class.java,
 )
+
+/** The block that sketches each size in the picker, in the order of [widgetChoices]. */
+private val widgetShapes = listOf(DpSize(48.dp, 24.dp), DpSize(80.dp, 24.dp), DpSize(80.dp, 44.dp))
 
 /** Asks the launcher to place the widget. False when the launcher cannot do that. */
 internal fun requestPinWidget(context: Context, provider: Class<out AppWidgetProvider>): Boolean {
@@ -77,12 +92,29 @@ internal fun requestPinWidget(context: Context, provider: Class<out AppWidgetPro
 @Composable
 fun WidgetPickerSheet(onDismiss: () -> Unit, onUnsupported: () -> Unit) {
     val context = LocalContext.current
-    CloudyMenuSheet(expanded = true, onDismissRequest = onDismiss) {
-        widgetChoices.forEach { (label, provider) ->
-            CloudyMenuItem(label, CloudyIcons.Grid, onClick = {
-                if (!requestPinWidget(context, provider)) onUnsupported()
-                onDismiss()
-            })
+    CloudySheet(onDismiss = onDismiss) {
+        val c = CloudyTheme.colors
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("添加桌面小组件", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
+            widgetChoices.forEachIndexed { index, (label, provider) ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.hoverVeil)
+                        .clickable {
+                            if (!requestPinWidget(context, provider)) onUnsupported()
+                            onDismiss()
+                        }.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.width(96.dp), contentAlignment = Alignment.CenterStart) {
+                        Box(
+                            Modifier.size(widgetShapes[index])
+                                .clip(RoundedCornerShape(8.dp)).background(c.accentSoft),
+                        )
+                    }
+                    Text(label, fontSize = 15.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
+                    Text("添加", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.accentInk)
+                }
+            }
         }
     }
 }

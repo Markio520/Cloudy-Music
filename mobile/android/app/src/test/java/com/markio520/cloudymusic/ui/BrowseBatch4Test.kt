@@ -85,6 +85,7 @@ class BrowseBatch4Test {
                 onBatchPlayNext = {}, onRequestAddToPlaylist = { done += "add ${it.identityKey}" },
             )
         }
+        compose.onNodeWithText("歌曲").performClick()
         compose.waitUntil(5_000) { present("稻香") }
         compose.onNodeWithText("下一首").assertDoesNotExist()
         compose.onNodeWithText("稻香").performTouchInput { swipeLeft() }
@@ -123,6 +124,7 @@ class BrowseBatch4Test {
                 onToggleFavorite = {}, onPlayNext = {}, onBatchPlayNext = {}, onRequestAddToPlaylist = {},
             )
         }
+        compose.onNodeWithText("歌曲").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("按首字母跳转").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("A 歌 0").performTouchInput { swipeLeft() }
         screen.settle()
@@ -142,6 +144,7 @@ class BrowseBatch4Test {
                 onPlayNext = {}, onBatchPlayNext = {}, onRequestAddToPlaylist = {}, onUpdateCategoryPrefs = { _, p -> saved = p },
             )
         }
+        compose.onNodeWithText("歌曲").performClick()
         compose.onNodeWithContentDescription("排序与筛选").performClick()
         screen.settle()
         sheetShot("曲库-排序")

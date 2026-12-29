@@ -101,6 +101,7 @@ class LibraryPagesTest {
         val many = (0 until 80).map { song("t$it", "${'A' + it % 26} 歌 $it", "歌手") }
         val byTitle = CategorySortFilterPrefs(LibrarySortField.TITLE, ascending = true)
         show { Library(MainUiState(libraryReady = true, localTracks = many, categorySortFilter = mapOf("songs" to byTitle)), "t25") }
+        compose.onNodeWithText("歌曲").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("按首字母跳转").fetchSemanticsNodes().isNotEmpty() }
         screen.shot("曲库-歌曲")
         compose.onNodeWithContentDescription("定位正在播放").performClick()
@@ -123,6 +124,7 @@ class LibraryPagesTest {
         val playing = androidx.compose.runtime.mutableStateOf<String?>("menu-40")
         var opened = ""
         show { Library(ui, playing.value, bottom = bottom, onMore = { opened = it.identityKey }) }
+        compose.onNodeWithText("歌曲").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("定位正在播放").fetchSemanticsNodes().isNotEmpty() }
         val list = compose.onNode(hasScrollToIndexAction())
         list.performScrollToKey("lib_menu-79")
@@ -153,6 +155,7 @@ class LibraryPagesTest {
         val many = List(10_000) { song("s$it", "曲目 $it", "演唱者").copy(addedAt = it.toLong()) }
         val ui = MainUiState(libraryReady = true, localTracks = many, playlists = listOf(playlist))
         show { Library(ui, null) }
+        compose.onNodeWithText("歌曲").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("曲目 9999").fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasScrollToIndexAction()).performScrollToKey("lib_s99")
         screen.settle()
@@ -272,6 +275,7 @@ class LibraryPagesTest {
         val played = mutableListOf<List<TrackItem>>()
         val many = (0 until 20).map { song("s$it", "歌 $it", "歌手") }
         show { Library(MainUiState(libraryReady = true, localTracks = many), null, onPlay = { list, i -> assertEquals(0, i); played += list }) }
+        compose.onNodeWithText("歌曲").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("歌 0").fetchSemanticsNodes().isNotEmpty() }
         screen.shot("曲库-随机")
         compose.onNodeWithContentDescription("随机播放").performClick()

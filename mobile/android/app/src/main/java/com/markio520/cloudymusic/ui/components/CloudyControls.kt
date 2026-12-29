@@ -1,5 +1,8 @@
 package com.markio520.cloudymusic.ui.components
 
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.material3.LocalTextStyle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.rememberCoroutineScope
@@ -251,30 +254,28 @@ fun SheetTrackHeader(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         CoverArt(coverUri = track.coverUri, size = 48.dp, cornerRadius = CloudyCorners.Small, seed = track.title + track.artist)
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = track.title,
-                    modifier = Modifier.weight(1f, fill = false),
-                    fontSize = CloudyType.Section,
-                    fontWeight = FontWeight.Bold,
-                    color = c.inkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                QualityBadge(label = track.qualityBadge)
-            }
-            Text(
-                text = listOfNotNull(
-                    track.artist.takeIf { it.isNotBlank() },
-                    track.album.takeIf { it.isNotBlank() },
-                    track.durationMs.takeIf { it > 0 }?.let { formatDuration(it) },
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Box(Modifier.weight(1f)) {
+            val titleStyle = LocalTextStyle.current.merge(
+                TextStyle(fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = c.inkPrimary),
             )
+            BadgePlacement(track.title, titleStyle, track.qualityBadge) { titleBadge, artistBadge ->
+                SongTitleLine(AnnotatedString(track.title), titleStyle, titleBadge)
+                ArtistLine(artistBadge) { modifier ->
+                    Text(
+                        // A badge moved down here takes the place of the album and the duration.
+                        text = listOfNotNull(
+                            track.artist.takeIf { it.isNotBlank() },
+                            track.album.takeIf { artistBadge == null && it.isNotBlank() },
+                            track.durationMs.takeIf { artistBadge == null && it > 0 }?.let { formatDuration(it) },
+                        ).joinToString(" · "),
+                        modifier = modifier,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         if (onToggleFavorite != null) {
             PlainIconButton(

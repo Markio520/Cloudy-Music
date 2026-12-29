@@ -252,6 +252,7 @@ class PolishDailyPagesTest {
                 onToggleFavorite = {}, onPlayNext = {}, onBatchPlayNext = {}, onRequestAddToPlaylist = {},
             )
         }
+        compose.onNodeWithText("歌曲").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("多选").fetchSemanticsNodes().isNotEmpty() }
         screen.shot("A-library-320-light-140")
         intact("文件夹")
@@ -360,7 +361,12 @@ class PolishDailyPagesTest {
         if (short) {
             compose.onNodeWithText("本次允许流量下载").performScrollTo().assertIsDisplayed()
         } else {
-            intact(song.title, compose.onAllNodesWithText(song.title, useUnmergedTree = true).onFirst())
+            // A long title is cut to one line; the quality tag keeps its place after it.
+            val title = compose.onAllNodesWithText(song.title, useUnmergedTree = true).onFirst().assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val badge = compose.onAllNodesWithText("无损优先", useUnmergedTree = true).onFirst().assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            assertTrue(badge.left >= title.right && badge.center.y in title.top..title.bottom)
             intact("下载 0 B")
             intact("缓存 0 B")
             target("重试")

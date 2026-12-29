@@ -1,5 +1,9 @@
 package com.markio520.cloudymusic.ui.player
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import com.markio520.cloudymusic.ui.components.CloudyTextField
+import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import com.markio520.cloudymusic.ui.components.CloudySlider
@@ -37,7 +41,6 @@ import com.markio520.cloudymusic.ui.icons.rounded.MusicNote
 import com.markio520.cloudymusic.ui.icons.rounded.RepeatOne
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -168,6 +171,9 @@ fun PlayerMoreBottomSheet(
     onPickLyrics: (String) -> Unit = {},
     /** Shows the player's lyrics in a style not kept yet; null puts the kept one back. */
     onTryLyricStyle: (String?) -> Unit = {},
+    /** Private FM only. */
+    onFmDislike: (() -> Unit)? = null,
+    onFmReduceArtist: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -237,48 +243,90 @@ fun PlayerMoreBottomSheet(
                             )
                         }
                     }
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        fun go(open: (TrackItem) -> Unit) {
-                            onDismiss()
-                            open(track)
-                        }
-                        if (track.artist.isNotBlank()) {
-                            SongChip(Icons.Rounded.Person, "歌手", Modifier.weight(1f)) { go(onOpenArtist) }
-                        }
-                        if (track.album.isNotBlank()) {
-                            SongChip(CloudyIcons.Disc, "专辑", Modifier.weight(1f)) { go(onOpenAlbum) }
-                        }
-                        SongChip(CloudyIcons.Info, "歌曲信息", Modifier.weight(1f)) { go(onShowDetails) }
+                    // Narrow with large text: 歌曲信息 takes its own line, the five tiles wrap three to a row.
+                    val tight = LocalConfiguration.current.screenWidthDp < 270 * LocalDensity.current.fontScale
+                    fun go(open: (TrackItem) -> Unit) {
+                        onDismiss()
+                        open(track)
                     }
-                    Row(
+                    val artistChip: @Composable (Modifier) -> Unit = {
+                        if (track.artist.isNotBlank()) SongChip(Icons.Rounded.Person, "歌手", it) { go(onOpenArtist) }
+                    }
+                    val albumChip: @Composable (Modifier) -> Unit = {
+                        if (track.album.isNotBlank()) SongChip(CloudyIcons.Disc, "专辑", it) { go(onOpenAlbum) }
+                    }
+                    val chipEdges = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp)
+                    if (tight) {
+                        Column(chipEdges, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (track.artist.isNotBlank() || track.album.isNotBlank()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    artistChip(Modifier.weight(1f))
+                                    albumChip(Modifier.weight(1f))
+                                }
+                            }
+                            SongChip(CloudyIcons.Info, "歌曲信息", Modifier.fillMaxWidth()) { go(onShowDetails) }
+                        }
+                    } else {
+                        Row(chipEdges, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            artistChip(Modifier.weight(1f))
+                            albumChip(Modifier.weight(1f))
+                            SongChip(CloudyIcons.Info, "歌曲信息", Modifier.weight(1f)) { go(onShowDetails) }
+                        }
+                    }
+                    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                    androidx.compose.foundation.layout.FlowRow(
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        maxItemsInEachRow = if (tight) 3 else 5,
                     ) {
+                        val tile = if (tight) 96.dp else 64.dp
                         QuickTile(
                             icon = if (isDownloaded) Icons.Rounded.DownloadDone else CloudyIcons.Download,
                             label = if (isDownloaded) "已下载" else "下载",
+                            width = tile,
                             onClick = {
                                 onDownloadTrack()
                                 onDismiss()
                             },
                         )
-                        QuickTile(CloudyIcons.PlaylistAdd, "加到歌单") {
+                        QuickTile(CloudyIcons.PlaylistAdd, "加到歌单", tile) {
                             onDismiss()
                             onAddToPlaylist()
                         }
-                        QuickTile(CloudyIcons.Wave, "音效") {
+                        QuickTile(CloudyIcons.Wave, "音效", tile) {
                             onDismiss()
                             onOpenAudioEffects()
                         }
-                        QuickTile(CloudyIcons.Timer, if (sleepTimer.active) sleepTimer.summaryText else "定时关闭") {
+                        QuickTile(CloudyIcons.Timer, if (sleepTimer.active) sleepTimer.summaryText else "定时关闭", tile) {
                             panel = PlayerMoreSubPanel.SLEEP_TIMER
                         }
-                        QuickTile(CloudyIcons.Share, "分享…") {
+                        QuickTile(CloudyIcons.Share, "分享…", tile) {
                             onDismiss()
                             onShareTrack()
+                        }
+                        // Keeps the second row's two tiles on the columns above.
+                        if (tight) Spacer(Modifier.width(tile))
+                    }
+                    if (onFmDislike != null) {
+                        val dislike: @Composable (Modifier) -> Unit = {
+                            SongChip(CloudyIcons.Dislike, "不喜欢这首", it) { onDismiss(); onFmDislike() }
+                        }
+                        val reduce: @Composable (Modifier) -> Unit = {
+                            SongChip(CloudyIcons.Dislike, "少推这位歌手", it) { onDismiss(); onFmReduceArtist() }
+                        }
+                        val edges = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
+                        // Side by side, the longer label would touch the edges of its chip on a narrow screen with large text.
+                        if (LocalConfiguration.current.screenWidthDp < 270 * LocalDensity.current.fontScale) {
+                            Column(edges, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                dislike(Modifier.fillMaxWidth())
+                                reduce(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(edges, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                dislike(Modifier.weight(1f))
+                                reduce(Modifier.weight(1f))
+                            }
                         }
                     }
                     SystemVolumeRow()
@@ -482,11 +530,11 @@ fun PlayerMoreBottomSheet(
 }
 
 @Composable
-private fun QuickTile(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun QuickTile(icon: ImageVector, label: String, width: androidx.compose.ui.unit.Dp = 64.dp, onClick: () -> Unit) {
     val c = CloudyTheme.colors
     Column(
         modifier = Modifier
-            .width(64.dp)
+            .width(width)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -501,7 +549,8 @@ private fun QuickTile(icon: ImageVector, label: String, onClick: () -> Unit) {
             Icon(icon, contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.height(6.dp))
-        Text(label, fontSize = 11.5.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, fontSize = 11.5.sp, color = c.inkSecondary, maxLines = if (width > 64.dp) 2 else 1, overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
 
@@ -631,12 +680,14 @@ internal fun SleepTimerPanelContent(
     onToggleFade: (Boolean) -> Unit,
     onExtend: () -> Unit,
     onCancel: () -> Unit,
+    showBack: Boolean = true,
 ) {
     val c = CloudyTheme.colors
     var customMinutes by remember { mutableStateOf("") }
     var trackCountText by remember { mutableStateOf("3") }
 
-    SubPanelHeader("定时关闭", onBack = onBack)
+    if (showBack) SubPanelHeader("定时关闭", onBack = onBack)
+    else Text("定时关闭", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
     if (state.active) {
         // Measure the timer as a whole. Keep the actions together below it when
         // the current font would otherwise leave only a few digits on each line.
@@ -665,84 +716,64 @@ internal fun SleepTimerPanelContent(
         }
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SleepTimerManager.PRESET_MINUTES.forEach { mins ->
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(c.hoverVeil)
-                    .clickable { onStartMinutes(mins, state.fadeOutEnabled) }
-                    .heightIn(min = 48.dp).wrapContentHeight()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Text("${mins} 分钟", fontSize = 13.sp, color = c.inkPrimary)
+    SleepTimerManager.PRESET_MINUTES.chunked(3).forEach { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { mins ->
+                Box(
+                    modifier = Modifier.weight(1f).clip(CircleShape).background(c.hoverVeil)
+                        .clickable { onStartMinutes(mins, state.fadeOutEnabled) }.heightIn(min = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text("${mins} 分钟", fontSize = 14.sp, color = c.inkPrimary) }
             }
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedTextField(
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        CloudyTextField(
             value = customMinutes,
             onValueChange = { customMinutes = it.filter(Char::isDigit).take(3) },
-            label = { Text("自定义分钟") },
-            singleLine = true,
+            placeholder = "自定义分钟",
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f),
         )
-        TextButton(
-            onClick = {
-                val mins = customMinutes.toIntOrNull() ?: return@TextButton
-                if (mins > 0) onStartMinutes(mins, state.fadeOutEnabled)
-            },
-        ) { Text("确定", color = c.accentInk) }
+        CloudyPrimaryButton(label = "开始", modifier = Modifier.heightIn(min = 48.dp), onClick = {
+            customMinutes.toIntOrNull()?.takeIf { it > 0 }?.let { onStartMinutes(it, state.fadeOutEnabled) }
+        })
     }
 
-    Row(
+    Box(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(CloudyCorners.Card))
+            .background(if (state.mode == SleepTimerMode.AFTER_CURRENT_TRACK) c.accent.copy(alpha = 0.15f) else c.hoverVeil)
+            .clickable { onStartAfterCurrent(state.fadeOutEnabled) }.heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) { Text("播完当前歌曲后停止", fontSize = 14.sp, color = c.inkPrimary) }
+
+    // Large type on a narrow screen moves the button to its own line instead of breaking the sentence.
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(CloudyCorners.Small))
-                .background(if (state.mode == SleepTimerMode.AFTER_CURRENT_TRACK) c.accent.copy(alpha = 0.15f) else c.hoverVeil)
-                .clickable { onStartAfterCurrent(state.fadeOutEnabled) }
-                .heightIn(min = 48.dp).wrapContentHeight()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+        Row(
+            modifier = Modifier.align(Alignment.CenterVertically),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("播完当前歌曲后停止", fontSize = 13.sp, color = c.inkPrimary)
+            Text("再播", fontSize = 14.sp, color = c.inkPrimary)
+            CloudyTextField(
+                value = trackCountText,
+                onValueChange = { trackCountText = it.filter(Char::isDigit).take(2) },
+                placeholder = "首数",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.width(72.dp),
+            )
+            Text("首后停止", fontSize = 14.sp, color = c.inkPrimary)
         }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedTextField(
-            value = trackCountText,
-            onValueChange = { trackCountText = it.filter(Char::isDigit).take(2) },
-            label = { Text("播完指定首数") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(
-            modifier = Modifier.heightIn(min = 48.dp),
-            onClick = {
-                val cnt = trackCountText.toIntOrNull() ?: return@TextButton
-                if (cnt > 0) onStartAfterTracks(cnt, state.fadeOutEnabled)
-            },
-        ) { Text("设首数", color = c.accentInk) }
+        CloudyPrimaryButton(label = "开始", modifier = Modifier.heightIn(min = 48.dp).align(Alignment.CenterVertically), onClick = {
+            trackCountText.toIntOrNull()?.takeIf { it > 0 }?.let { onStartAfterTracks(it, state.fadeOutEnabled) }
+        })
     }
 
     Row(

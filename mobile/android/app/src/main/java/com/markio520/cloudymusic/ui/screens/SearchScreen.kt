@@ -2,6 +2,11 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.material3.LocalTextStyle
+import com.markio520.cloudymusic.ui.components.ArtistLine
+import com.markio520.cloudymusic.ui.components.SongTitleLine
+import com.markio520.cloudymusic.ui.components.BadgePlacement
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -994,38 +999,36 @@ private fun HighlightedSearchTrackRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = highlightAnnotated(track.title, hit.titleHighlights, c.accentInk),
+            val titleStyle = LocalTextStyle.current.merge(
+                TextStyle(
                     fontSize = CloudyType.Body,
                     lineHeight = 21.sp,
                     fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (isPlaying) c.accentInk else c.inkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                val badge = track.listBadge()
-                if (badge != null) {
-                    Spacer(Modifier.width(6.dp))
-                    QualityBadge(label = badge)
-                }
-            }
-            val metaAnnotated = buildAnnotatedString {
-                append(highlightAnnotated(track.artist.ifBlank { "未知歌手" }, hit.artistHighlights, c.accentInk))
-                if (track.album.isNotBlank()) {
-                    append(" · ")
-                    append(highlightAnnotated(track.album, hit.albumHighlights, c.accentInk))
-                }
-            }
-            Text(
-                text = metaAnnotated,
-                fontSize = CloudyType.Secondary,
-                lineHeight = 18.sp,
-                color = c.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                ),
             )
+            BadgePlacement(track.title, titleStyle, track.listBadge()) { titleBadge, artistBadge ->
+                SongTitleLine(highlightAnnotated(track.title, hit.titleHighlights, c.accentInk), titleStyle, titleBadge)
+                val metaAnnotated = buildAnnotatedString {
+                    append(highlightAnnotated(track.artist.ifBlank { "未知歌手" }, hit.artistHighlights, c.accentInk))
+                    // A badge moved down here takes the album's place.
+                    if (artistBadge == null && track.album.isNotBlank()) {
+                        append(" · ")
+                        append(highlightAnnotated(track.album, hit.albumHighlights, c.accentInk))
+                    }
+                }
+                ArtistLine(artistBadge) { modifier ->
+                    Text(
+                        text = metaAnnotated,
+                        modifier = modifier,
+                        fontSize = CloudyType.Secondary,
+                        lineHeight = 18.sp,
+                        color = c.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             if (hit.matchedInLyrics && hit.lyricsSnippet.isNotBlank()) {
                 Text(
                     text = "歌词：${hit.lyricsSnippet}",

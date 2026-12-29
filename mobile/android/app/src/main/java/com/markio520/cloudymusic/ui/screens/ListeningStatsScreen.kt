@@ -221,7 +221,7 @@ internal fun ListeningStatsScreen(
 
             // 最常听 (mock 20): category switch on the right of the title.
             item(key = "rankings") {
-                if (summary != null && trackIndex != null) RankingSectionCard(
+                if (summary != null && trackIndex != null && summary.first.totalEffectivePlays > 0) RankingSectionCard(
                     report = summary.first,
                     selectedTab = selectedRankTab,
                     trackIndex = trackIndex,

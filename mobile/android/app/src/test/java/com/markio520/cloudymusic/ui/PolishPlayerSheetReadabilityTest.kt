@@ -119,7 +119,7 @@ class PolishPlayerSheetReadabilityTest {
         cancel.performTouchInput { click() }
         action("90 分钟").performTouchInput { click() }
         action("播完当前歌曲后停止").performClick()
-        action("设首数").performClick()
+        ui.onAllNodesWithText("开始").onLast().performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(listOf("extend", "cancel", "90/true", "end/true", "tracks/3/true"), actions)
     }
 

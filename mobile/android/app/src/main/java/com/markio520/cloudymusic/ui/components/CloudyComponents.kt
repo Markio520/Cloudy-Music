@@ -1,5 +1,11 @@
 package com.markio520.cloudymusic.ui.components
 
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.LinearEasing
@@ -324,6 +330,11 @@ fun <T> DesktopSegmentedControl(
     }
 }
 
+private val QualityBadgePadding = 4.dp
+
+private val QualityBadgeStyle
+    get() = TextStyle(fontSize = CloudyType.Badge, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp)
+
 /**
  * Ultra-clean editorial micro quality outline tag (`SQ`, `Hi-Res`, `WAV`, `HQ`).
  */
@@ -340,15 +351,12 @@ fun QualityBadge(
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
             .border(0.85.dp, borderCol, RoundedCornerShape(4.dp))
-            .padding(horizontal = 4.dp, vertical = 1.dp),
+            .padding(horizontal = QualityBadgePadding, vertical = 1.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            fontSize = CloudyType.Badge,
-            lineHeight = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.1.sp,
+            style = LocalTextStyle.current.merge(QualityBadgeStyle),
             color = textCol,
             maxLines = 1,
         )
@@ -533,26 +541,84 @@ private fun TrackItem.rowSubtitle(withAlbum: Boolean): String = buildList {
 /** Default row padding: content starts at 20dp like the page, icons end 6dp from the edge. */
 val TrackRowPadding = PaddingValues(start = 20.dp, end = 6.dp)
 
+/** A song title is at most this many CJK characters wide, the ellipsis included. */
+private const val TITLE_MAX_CHARS = 12
+
+/** A badge that would leave a longer title less than this beside it moves to the artist line. */
+private const val TITLE_MIN_CHARS = 6
+
+private val BadgeGap = 6.dp
+
+/**
+ * Lays out a song's title and artist lines. [content] gets the badge that follows the title, or else
+ * the badge that large text or a narrow screen pushes to the end of the artist line.
+ */
 @Composable
-internal fun TrackTitle(title: String, current: Boolean, badge: String? = null) {
-    val c = CloudyTheme.colors
+internal fun BadgePlacement(
+    title: String,
+    titleStyle: TextStyle,
+    badge: String?,
+    content: @Composable ColumnScope.(titleBadge: String?, artistBadge: String?) -> Unit,
+) {
+    if (badge == null) {
+        Column { content(null, null) }
+        return
+    }
+    val measurer = rememberTextMeasurer()
+    val badgeStyle = LocalTextStyle.current.merge(QualityBadgeStyle)
+    BoxWithConstraints {
+        val moved = with(LocalDensity.current) {
+            fun widthOf(text: String, style: TextStyle) = measurer.measure(text, style, maxLines = 1).size.width
+            val room = constraints.maxWidth - widthOf(badge, badgeStyle) - (BadgeGap + QualityBadgePadding * 2).roundToPx()
+            val wanted = minOf(widthOf(title, titleStyle), widthOf("汉".repeat(TITLE_MAX_CHARS), titleStyle))
+            wanted > room && room < widthOf("汉".repeat(TITLE_MIN_CHARS), titleStyle)
+        }
+        Column { content(badge.takeUnless { moved }, badge.takeIf { moved }) }
+    }
+}
+
+/** One line: the title, capped at [TITLE_MAX_CHARS], with [badge] right after it. */
+@Composable
+internal fun SongTitleLine(title: AnnotatedString, style: TextStyle, badge: String?) {
+    val measurer = rememberTextMeasurer()
+    val widest = remember(measurer, style) { measurer.measure("汉".repeat(TITLE_MAX_CHARS), style, maxLines = 1).size.width }
+    val cap = with(LocalDensity.current) { widest.toDp() }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = title,
-            modifier = Modifier.weight(1f, fill = false),
-            fontSize = CloudyType.Body,
-            lineHeight = 21.sp,
-            fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (current) c.accentInk else c.inkPrimary,
+            modifier = Modifier.weight(1f, fill = false).widthIn(max = cap),
+            style = style,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         if (badge != null) {
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(BadgeGap))
             QualityBadge(label = badge)
         }
     }
 }
+
+/** The artist line, ending in [badge] when there is one; the text gives way to the badge. */
+@Composable
+internal fun ArtistLine(badge: String?, text: @Composable (Modifier) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        text(Modifier.weight(1f, fill = false))
+        if (badge != null) {
+            Spacer(Modifier.width(BadgeGap))
+            QualityBadge(label = badge)
+        }
+    }
+}
+
+@Composable
+private fun trackTitleStyle(current: Boolean): TextStyle = LocalTextStyle.current.merge(
+    TextStyle(
+        fontSize = CloudyType.Body,
+        lineHeight = 21.sp,
+        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (current) CloudyTheme.colors.accentInk else CloudyTheme.colors.inkPrimary,
+    ),
+)
 
 @Composable
 private fun TrackSubtitle(text: String, modifier: Modifier = Modifier) {
@@ -621,20 +687,19 @@ fun TrackRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            // Keep the reason next to the title. Move a competing quality/source badge
-            // to the second line so even at 320dp the two labels cannot crowd out the title.
+            // The quality/source badge follows the title. A competing reason moves to the
+            // second line so even at 320dp the two labels cannot crowd out the title.
             val badge = track.listBadge(LocalInstalledSources.current)
-            TrackTitle(track.title, isPlaying, reasonLabel ?: badge)
-            val subtitle = track.rowSubtitle(withAlbum = true)
-            if (reasonLabel != null && badge != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TrackSubtitle(subtitle, Modifier.weight(1f, fill = false))
-                    Spacer(Modifier.width(6.dp))
-                    QualityBadge(badge)
-                }
-            } else {
+            val titleStyle = trackTitleStyle(isPlaying)
+            BadgePlacement(track.title, titleStyle, badge ?: reasonLabel) { titleBadge, artistBadge ->
+                SongTitleLine(AnnotatedString(track.title), titleStyle, titleBadge)
+                val secondReason = reasonLabel.takeIf { badge != null }
                 val fallbackReason = recommendationReason.takeIf { reasonLabel == null && it.isNotBlank() }
-                TrackSubtitle(if (fallbackReason == null) subtitle else listOf(subtitle, fallbackReason).filter { it.isNotBlank() }.joinToString(" · "))
+                // A badge moved down here takes the album's place.
+                val subtitle = listOfNotNull(track.rowSubtitle(withAlbum = artistBadge == null), fallbackReason)
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+                ArtistLine(artistBadge ?: secondReason) { TrackSubtitle(subtitle, it) }
+                if (artistBadge != null && secondReason != null) QualityBadge(secondReason)
             }
         }
         IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
@@ -749,8 +814,15 @@ fun IndexedTrackRow(
             Spacer(Modifier.width(12.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
-            TrackTitle(track.title, isPlaying, track.listBadge(LocalInstalledSources.current))
-            if (showArtist || track.unsupported) TrackSubtitle(if (showArtist) track.rowSubtitle(withAlbum = false) else "这台手机放不了")
+            val titleStyle = trackTitleStyle(isPlaying)
+            BadgePlacement(track.title, titleStyle, track.listBadge(LocalInstalledSources.current)) { titleBadge, artistBadge ->
+                SongTitleLine(AnnotatedString(track.title), titleStyle, titleBadge)
+                if (showArtist || track.unsupported || artistBadge != null) {
+                    ArtistLine(artistBadge) {
+                        TrackSubtitle(if (showArtist) track.rowSubtitle(withAlbum = false) else if (track.unsupported) "这台手机放不了" else "", it)
+                    }
+                }
+            }
         }
         Text(
             text = if (track.playable) formatShortDuration(track.durationMs) else "—",

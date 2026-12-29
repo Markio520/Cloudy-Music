@@ -29,6 +29,7 @@ import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.FlowRow
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.rememberReorderState
@@ -122,7 +123,7 @@ enum class LibraryBrowse(val title: String, val segment: String) {
     SOURCES("按来源浏览", "sources"),
 }
 
-private val librarySegments = listOf("songs" to "歌曲", "albums" to "专辑", "artists" to "歌手", "playlists" to "歌单", "folders" to "文件夹")
+private val librarySegments = listOf("playlists" to "歌单", "songs" to "歌曲", "albums" to "专辑", "artists" to "歌手", "folders" to "文件夹")
 
 private const val UNKNOWN_ARTIST = "未知歌手"
 
@@ -239,10 +240,19 @@ internal fun LibraryScreen(
 ) {
     val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
-    var tabSegment by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("songs") }
+    // An empty library opens on 歌曲, where 添加音乐 is. Until the library is read this is "" (nothing
+    // selected), so 歌单 does not flash first. Once set it stays: adding songs does not move the page.
+    var chosenSegment by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val defaultSegment = when {
+        ui.localTracks.isNotEmpty() -> "playlists"
+        ui.libraryReady -> "songs"
+        else -> ""
+    }
+    androidx.compose.runtime.LaunchedEffect(defaultSegment) { if (chosenSegment.isEmpty()) chosenSegment = defaultSegment }
+    val tabSegment = chosenSegment.ifEmpty { defaultSegment }
     androidx.compose.runtime.LaunchedEffect(requestedSegment) {
         if (requestedSegment != null && librarySegments.any { it.first == requestedSegment }) {
-            tabSegment = requestedSegment
+            chosenSegment = requestedSegment
             onSegmentRequestHandled()
         }
     }
@@ -440,7 +450,7 @@ internal fun LibraryScreen(
                             items = librarySegments,
                             selected = tabSegment,
                             onSelect = {
-                                tabSegment = it
+                                chosenSegment = it
                                 batchState = batchState.exit()
                             },
                             fill = true,
@@ -452,7 +462,9 @@ internal fun LibraryScreen(
                 }
             }
 
-            if (segTab == "playlists") {
+            if (segTab.isEmpty()) {
+                item(key = "lib_opening") { androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            } else if (segTab == "playlists") {
                 item(key = "pl_top_gap") { Spacer(Modifier.height(8.dp)) }
                 if (playlistGroups == null) {
                     item { androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -478,6 +490,27 @@ internal fun LibraryScreen(
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp).focusRequester(searchField),
                     )
                     LaunchedEffect(Unit) { if (ui.libraryQuery.isEmpty()) runCatching { searchField.requestFocus() } }
+                }
+                if (segTab == "folders" && currentFolderPath.isNotBlank()) item(key = "lib_folder_head") {
+                    val parts = currentFolderPath.split('/')
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = { currentFolderPath = LibraryManager.getParentFolderPath(currentFolderPath) },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(CloudyIcons.Back, contentDescription = "返回上级", tint = c.inkPrimary)
+                        }
+                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                            Text(parts.last(), fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${folder?.trackCount ?: 0} 首 · " + (listOf("全部文件夹") + parts.dropLast(1)).joinToString(" › "),
+                                fontSize = CloudyType.Small, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
                 // Toolbar for the active segment: play-all / count + sort label + multi-select or view toggle.
                 item(key = "lib_toolbar_$segTab") {
@@ -711,41 +744,6 @@ internal fun LibraryScreen(
                     }
                     "folders" -> {
                         // L01 Folder Hierarchy Browser
-                        if (currentFolderPath.isNotBlank()) {
-                            item {
-                                GlassCard(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 18.dp, vertical = 4.dp),
-                                    cornerRadius = CloudyCorners.Card,
-                                    padding = 12.dp,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(currentFolderPath, fontSize = CloudyType.Control, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("共 ${folder?.trackCount ?: 0} 首歌曲", fontSize = CloudyType.Small, color = c.inkSecondary)
-                                        }
-                                        Row {
-                                            Text(
-                                                text = "返回上级",
-                                                fontSize = CloudyType.Secondary,
-                                                color = c.inkSecondary,
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .clickable {
-                                                        currentFolderPath = com.markio520.cloudymusic.data.local.LibraryManager.getParentFolderPath(currentFolderPath)
-                                                    }
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         itemsIndexed(currentSubFolders, key = { _, it -> "folder_${it.path}" }, contentType = { _, _ -> "folder" }) { row, folder ->
                             LibraryListRow(
                                 modifier = Modifier.staggerIn(staggerGate, row),
@@ -937,27 +935,16 @@ internal fun LibraryScreen(
                         .let { found -> listOf("" to "全部") + (found + prefs.formatFilter.uppercase()).filter { it.isNotEmpty() }.distinct().map { it to it } }
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("排序方式", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-                        LibrarySortField.entries.chunked(2).forEach { pair ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                pair.forEach { field ->
-                                    val active = prefs.sortField == field
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(CloudyCorners.Small))
-                                            .background(if (active) c.accent.copy(alpha = 0.14f) else c.hoverVeil)
-                                            .clickable {
-                                                val nextAsc = if (active) !prefs.ascending else (field == LibrarySortField.TITLE || field == LibrarySortField.ARTIST || field == LibrarySortField.ALBUM || field == LibrarySortField.ALBUM_TRACK_ORDER)
-                                                onUpdateCategoryPrefs(categoryKey, prefs.copy(sortField = field, ascending = nextAsc))
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    ) {
-                                        Text(
-                                            text = field.label + if (active) (if (prefs.ascending) " ↑" else " ↓") else "",
-                                            fontSize = CloudyType.Secondary,
-                                            color = if (active) c.accentInk else c.inkPrimary,
-                                        )
-                                    }
+                        FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LibrarySortField.entries.forEach { field ->
+                                val active = prefs.sortField == field
+                                SortChip(field.label, active) {
+                                    val nextAsc = if (active) !prefs.ascending else (field == LibrarySortField.TITLE || field == LibrarySortField.ARTIST || field == LibrarySortField.ALBUM || field == LibrarySortField.ALBUM_TRACK_ORDER)
+                                    onUpdateCategoryPrefs(categoryKey, prefs.copy(sortField = field, ascending = nextAsc))
                                 }
                             }
                         }
@@ -968,45 +955,35 @@ internal fun LibraryScreen(
                             fill = true,
                         )
                         Text("音质筛选", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             LibraryQualityFilter.entries.forEach { qf ->
-                                val active = prefs.qualityFilter == qf
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(CircleShape)
-                                        .background(if (active) c.accent else c.hoverVeil)
-                                        .clickable { onUpdateCategoryPrefs(categoryKey, prefs.copy(qualityFilter = qf)) }
-                                        .padding(vertical = 7.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(qf.label, fontSize = CloudyType.Secondary, color = if (active) c.accentOnSolid else c.inkPrimary)
-                                }
+                                SortChip(qf.label, prefs.qualityFilter == qf) { onUpdateCategoryPrefs(categoryKey, prefs.copy(qualityFilter = qf)) }
                             }
                         }
                         Text("音频格式", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-                        androidx.compose.foundation.layout.FlowRow(
+                        FlowRow(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             formats.forEach { (fmt, lbl) ->
-                                val active = prefs.formatFilter.equals(fmt, ignoreCase = true)
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (active) c.accent else c.hoverVeil)
-                                        .clickable { onUpdateCategoryPrefs(categoryKey, prefs.copy(formatFilter = fmt)) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                ) {
-                                    Text(lbl, fontSize = CloudyType.Small, color = if (active) c.accentOnSolid else c.inkPrimary)
-                                }
+                                SortChip(lbl, prefs.formatFilter.equals(fmt, ignoreCase = true)) { onUpdateCategoryPrefs(categoryKey, prefs.copy(formatFilter = fmt)) }
                             }
                         }
                     }
             }
         }
     }
+}
+
+@Composable
+private fun SortChip(label: String, active: Boolean, onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Box(
+        Modifier.clip(CircleShape).background(if (active) c.accent else c.hoverVeil).clickable(onClick = onClick)
+            .heightIn(min = 36.dp).padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(label, fontSize = CloudyType.Secondary, color = if (active) c.accentOnSolid else c.inkPrimary) }
 }
 
 private val LocateButtonSize = 48.dp

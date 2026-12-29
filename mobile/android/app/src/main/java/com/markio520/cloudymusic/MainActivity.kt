@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.player.EnhancedQueueSheet
+import com.markio520.cloudymusic.ui.components.AddToPlaylistFlow
 import com.markio520.cloudymusic.ui.player.PlayerMoreBottomSheet
 import com.markio520.cloudymusic.ui.components.PlaylistExportBottomSheet
 import com.markio520.cloudymusic.ui.components.TrackActionBottomSheet
@@ -81,6 +82,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1300,9 +1302,6 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     isPrivateFm = playback.playSource == com.markio520.cloudymusic.data.stats.ListeningPlaySources.FM,
                     isDownloaded = currentTrack != null && currentTrack.identityKey in downloadedKeys,
                     onDownload = viewModel::downloadTrack,
-                    // In FM, dislike also drops the track from the FM queue (MusicInsights.applyFeedback).
-                    onFmDislike = viewModel.music::dislike,
-                    onFmReduceArtist = { viewModel.music.reduceArtist(it.artist) },
                 )
             }
 
@@ -1338,6 +1337,11 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                     onRefetchLyrics = { viewModel.refetchTrackLyrics(currentTrack) },
                     onCopyLyricsFeedback = viewModel::showMessage,
                     onDownloadTrack = { viewModel.downloadTrack(currentTrack) },
+                    // In FM, dislike also drops the track from the FM queue (MusicInsights.applyFeedback).
+                    onFmDislike = if (playback.playSource == com.markio520.cloudymusic.data.stats.ListeningPlaySources.FM) {
+                        { viewModel.music.dislike(currentTrack) }
+                    } else null,
+                    onFmReduceArtist = { viewModel.music.reduceArtist(currentTrack.artist) },
                     onAddToPlaylist = { trackToAddToPlaylist = currentTrack },
                     sceneName = com.markio520.cloudymusic.ui.player.sceneLabel(ui.scene),
                     onOpenScenePicker = viewModel::openScenePicker,
@@ -1531,52 +1535,27 @@ private fun CloudyRoot(viewModel: MainViewModel) {
                 )
             }
 
-            // Batch Add-to-Playlist Picker Dialog
+            // Batch Add-to-Playlist Picker
             sheets.tracksToAdd?.let { request ->
                 val list = request.tracks
-                var creating by remember(request) { mutableStateOf(false) }
-                var name by remember(request) { mutableStateOf("") }
-                CloudyDialog(
-                    title = if (creating) "新建歌单并加入（${list.size} 首）" else "批量添加到歌单（${list.size} 首）",
-                    onDismissRequest = { sheets.claimAddition(request) },
-                    onSecondary = { creating = false },
-                    onBack = { creating.also { creating = false } },
-                    confirmLabel = if (creating) "新建并加入" else "关闭",
-                    confirmEnabled = !creating || name.isNotBlank(),
-                    dismissLabel = if (creating) "返回" else null,
-                    onConfirm = {
-                        if (sheets.claimAddition(request) && creating) {
-                            viewModel.createPlaylistWithTracks(name, list, request.onAdded)
-                        }
-                    },
-                ) {
-                    if (creating) {
-                        CloudyTextField(value = name, onValueChange = { name = it }, placeholder = "歌单名称")
-                    } else LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        item(key = "bpl_new") {
-                            Text(
-                                "+ 新建歌单并加入", color = c.accent,
-                                modifier = Modifier.fillMaxWidth().clickable { creating = true }.padding(14.dp),
-                            )
-                        }
-                        items(ui.playlists, key = { "bpl_${it.id}" }) { pl ->
-                            Text(
-                                "${pl.name}（${pl.trackCount} 首）",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = c.inkPrimary,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(c.hoverVeil)
-                                    .clickable {
-                                        if (sheets.claimAddition(request)) {
-                                            viewModel.batchAddToPlaylist(pl.id, list, request.onAdded)
-                                        }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
-                        }
-                    }
+                val first = list.firstOrNull()
+                key(request) {
+                    AddToPlaylistFlow(
+                        title = "批量添加到歌单",
+                        subtitle = "${list.size} 首歌曲",
+                        coverUri = first?.coverUri.orEmpty(),
+                        coverSeed = first?.let { it.title + it.artist }.orEmpty(),
+                        playlists = ui.playlists,
+                        included = emptySet(),
+                        createTitle = "新建歌单并加入（${list.size} 首）",
+                        onCreate = { name ->
+                            if (sheets.claimAddition(request)) viewModel.createPlaylistWithTracks(name, list, request.onAdded)
+                        },
+                        onPick = { pl ->
+                            if (sheets.claimAddition(request)) viewModel.batchAddToPlaylist(pl.id, list, request.onAdded)
+                        },
+                        onDismiss = { sheets.claimAddition(request) },
+                    )
                 }
             }
 
@@ -1739,50 +1718,30 @@ private fun CloudyRoot(viewModel: MainViewModel) {
             )
         }
 
-        // Global Add-to-Playlist Picker Dialog
+        // Global Add-to-Playlist Picker
         trackToAddToPlaylist?.let { track ->
-            var included by remember(track) { mutableStateOf<Set<String>?>(null) }
-            LaunchedEffect(track, ui.playlists) { included = viewModel.playlistMembership(track) }
-            var creating by remember(track) { mutableStateOf(false) }
-            var name by remember(track) { mutableStateOf("") }
-            CloudyDialog(
-                title = if (creating) "新建歌单并加入" else "添加到歌单",
-                subtitle = "${track.title} · ${track.artist}",
-                onDismissRequest = { trackToAddToPlaylist = null },
-                onSecondary = { creating = false },
-                onBack = { creating.also { creating = false } },
-                confirmLabel = if (creating) "新建并加入" else "关闭",
-                confirmEnabled = !creating || name.isNotBlank(),
-                dismissLabel = if (creating) "返回" else null,
-                onConfirm = {
-                    if (creating) viewModel.createPlaylistWithTrack(name, track)
-                    trackToAddToPlaylist = null
-                },
-            ) {
-                if (creating) {
-                    CloudyTextField(value = name, onValueChange = { name = it }, placeholder = "歌单名称")
-                } else {
-                    LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        item {
-                            Text(
-                                "+ 新建歌单并加入", color = c.accent,
-                                modifier = Modifier.fillMaxWidth().clickable { creating = true }.padding(14.dp),
-                            )
-                        }
-                        items(ui.playlists, key = { it.id }) { pl ->
-                            Text(
-                                "${pl.name}（${pl.trackCount} 首）" + if (included?.contains(pl.id) == true) " · 已添加" else "",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (included?.contains(pl.id) == true) c.inkMuted else c.inkPrimary,
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.hoverVeil)
-                                    .clickable(enabled = included?.contains(pl.id) == false) {
-                                        viewModel.addTrackToPlaylist(pl.id, track)
-                                        trackToAddToPlaylist = null
-                                    }.padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
-                        }
-                    }
-                }
+            key(track) {
+                // Null until the membership is known; nothing can be picked before that.
+                var included by remember { mutableStateOf<Set<String>?>(null) }
+                LaunchedEffect(ui.playlists) { included = viewModel.playlistMembership(track) }
+                AddToPlaylistFlow(
+                    title = "添加到歌单",
+                    subtitle = "${track.title} · ${track.artist}",
+                    coverUri = track.coverUri,
+                    coverSeed = track.title + track.artist,
+                    playlists = ui.playlists,
+                    included = included,
+                    createTitle = "新建歌单并加入",
+                    onCreate = { name ->
+                        viewModel.createPlaylistWithTrack(name, track)
+                        trackToAddToPlaylist = null
+                    },
+                    onPick = { pl ->
+                        viewModel.addTrackToPlaylist(pl.id, track)
+                        trackToAddToPlaylist = null
+                    },
+                    onDismiss = { trackToAddToPlaylist = null },
+                )
             }
         }
       }
