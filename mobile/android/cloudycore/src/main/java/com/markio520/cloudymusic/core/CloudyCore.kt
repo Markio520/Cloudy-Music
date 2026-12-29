@@ -223,8 +223,13 @@ object CloudyCore {
         return call("track.identity", req) { it.optString("identityKey", "") }
     }
 
-    /** Writes the song's details into an MP3 or FLAC file of this app at [path], in place of those it has. */
-    suspend fun writeTrackTags(path: String, extension: String, title: String, artist: String, album: String, lyrics: String, coverPath: String): CoreResult<Unit> {
+    /** Edit mode keeps unrelated metadata and the original artwork unless a new cover is supplied. */
+    suspend fun writeTrackTags(
+        path: String, extension: String, title: String, artist: String, album: String,
+        lyrics: String = "", coverPath: String = "", year: Int = 0, trackNumber: Int = 0,
+        edit: Boolean = false, totalTrackCount: Int = 0,
+        preserveYear: Boolean = false, preserveTrack: Boolean = false,
+    ): CoreResult<Unit> {
         val req: JSONObject.() -> Unit = {
             put("path", path)
             put("extension", extension)
@@ -233,6 +238,12 @@ object CloudyCore {
             put("album", album)
             put("lyrics", lyrics)
             put("coverPath", coverPath)
+            put("year", year)
+            put("trackNumber", trackNumber)
+            put("totalTrackCount", totalTrackCount)
+            put("edit", edit)
+            put("preserveYear", preserveYear)
+            put("preserveTrack", preserveTrack)
         }
         return call("track.write_tags", req) { }
     }
@@ -1118,6 +1129,7 @@ object CloudyCore {
                 mimeType = data.optString("mimeType", "text/plain"),
                 extension = data.optString("extension", format),
                 count = data.optInt("count", 0),
+                skipped = data.optInt("skipped", 0),
             )
         }
     }

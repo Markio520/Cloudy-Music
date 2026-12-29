@@ -53,7 +53,14 @@ func TestExportsComeBackWhole(t *testing.T) {
 			t.Fatalf("%s: %+v", format, env)
 		}
 		p := parsePlaylist(t, map[string]any{"base64": []byte(file.Content), "fileName": "a." + format})
-		if len(p.Entries) != len(tracks) {
+		wantCount := len(tracks)
+		if format == "m3u8" {
+			wantCount--
+			if !strings.HasSuffix(file.Content, "# 跳过（无路径）: AC/DC - Back In Black\n") {
+				t.Fatalf("missing explanation for the final pathless song: %s", file.Content)
+			}
+		}
+		if len(p.Entries) != wantCount {
 			t.Fatalf("%s: %+v", format, p)
 		}
 		for i, e := range p.Entries {

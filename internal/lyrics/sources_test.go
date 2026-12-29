@@ -8,6 +8,37 @@ import (
 	"time"
 )
 
+func TestFromTextSubtitleFormats(t *testing.T) {
+	for _, input := range []string{
+		"\ufeff[1500,900]<0,400,0>甲<400,500,0>乙",
+		"[1500,900]甲(1500,400)乙(1900,500)",
+		`<?xml version="1.0"?><Lyrics><Lyric_1 LyricContent="[ti:测试]&#10;[1500,900]甲(1500,400)乙(1900,500)"/></Lyrics>`,
+		`<tt><body><p begin="1.5s" end="2.4s"><span begin="1.5s" end="1.9s">甲</span><span begin="1.9s" end="2.4s">乙</span></p></body></tt>`,
+	} {
+		lines := FromText(input)
+		if len(lines) != 1 || lines[0].Text != "甲乙" || !lines[0].Timed || lines[0].At != msec(1500) ||
+			lines[0].End != msec(2400) || len(lines[0].Words) != 2 || lines[0].Words[1].Start != msec(1900) {
+			t.Errorf("timed format %q: %+v", input, lines)
+		}
+	}
+}
+
+func TestFromTextSRTBoundaries(t *testing.T) {
+	text := "\ufeff1\r\n01:02:03,456 --> 01:02:04,002\r\n示例\r\nSample\r\n\r\n" +
+		"2\n00:00:02.100 --> 00:00:02.500\n测试\n\n3\n00:00:09,000 --> 00:00:07,000\n无效"
+	lines := FromText(text)
+	if len(lines) != 2 || IsPlain(lines) || lines[0].Timed || lines[0].At != msec(2100) ||
+		lines[1].At != msec(3723456) || lines[1].End != msec(3724002) ||
+		lines[1].Text != "示例" || lines[1].Translation != "Sample" || len(lines[1].Words) != 2 {
+		t.Fatalf("SRT cues: %+v", lines)
+	}
+	for _, input := range []string{"标题 --> 说明", "序号 (1,2)", "<tt>普通文本</tt>", "[12,34]示例"} {
+		if got := FromText(input); len(got) != 1 || !IsPlain(got) || got[0].Text != input {
+			t.Errorf("lost plain text %q: %+v", input, got)
+		}
+	}
+}
+
 func TestParseTTML(t *testing.T) {
 	ttml := `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>` +
 		`<p begin="00:20.686" end="00:22.460"><span begin="00:20.686" end="00:20.904">Hello</span> <span begin="00:20.904" end="00:21.500">world</span>` +

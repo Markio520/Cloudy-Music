@@ -106,10 +106,14 @@ func handlePlaylistExport(raw []byte) (any, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, errors.New("歌单导出参数解析失败")
 	}
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	skipped := 0
 	for i := range req.Tracks {
 		req.Tracks[i].Path = portablePath(req.Tracks[i].Path)
+		if format == "m3u8" && req.Tracks[i].Path == "" {
+			skipped++
+		}
 	}
-	format := strings.ToLower(strings.TrimSpace(req.Format))
 	var content, mime string
 	var err error
 	switch format {
@@ -131,7 +135,8 @@ func handlePlaylistExport(raw []byte) (any, error) {
 		"content":   content,
 		"mimeType":  mime,
 		"extension": format,
-		"count":     len(req.Tracks),
+		"count":     len(req.Tracks) - skipped,
+		"skipped":   skipped,
 	}, nil
 }
 
@@ -164,14 +169,16 @@ func exportM3U8(name string, tracks []exportTrack) string {
 		if artist := oneLine(t.Artist); artist != "" {
 			label = artist + " - " + label
 		}
+		if t.Path == "" {
+			fmt.Fprintf(&b, "# 跳过（无路径）: %s\n", label)
+			continue
+		}
 		fmt.Fprintf(&b, "#EXTINF:%d,%s\n", seconds, label)
 		// A line starting with # would be read as a comment.
 		if strings.HasPrefix(t.Path, "#") {
 			t.Path = "./" + t.Path
 		}
-		if t.Path != "" {
-			b.WriteString(t.Path + "\n")
-		}
+		b.WriteString(t.Path + "\n")
 	}
 	return b.String()
 }

@@ -299,6 +299,7 @@ data class PlaylistExportResult(
     val mimeType: String,
     val extension: String,
     val count: Int,
+    val skipped: Int = 0,
 )
 
 data class ExportTrackPayload(

@@ -11,6 +11,44 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/local"
 )
 
+func TestTagEditorRejectsMissingCoverAndKeepsPriorLyrics(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "staging.tmp")
+	audio := append([]byte{0xff, 0xfb, 0x90, 0x00}, bytes.Repeat([]byte{7}, 4000)...)
+	if err := os.WriteFile(path, audio, 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := map[string]any{"path": path, "extension": "mp3", "lyrics": "test", "title": "old"}
+	if env := mustInvoke(t, "track.write_tags", req); !env.OK {
+		t.Fatal(env)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req["edit"], req["title"], req["lyrics"] = true, "new", ""
+	req["year"], req["trackNumber"], req["totalTrackCount"] = 2024, 6, 11
+	req["coverPath"] = filepath.Join(dir, "missing.png")
+	if env := mustInvoke(t, "track.write_tags", req); env.OK {
+		t.Fatal("missing image accepted")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(before, got) {
+		t.Fatal("failed edit modified file")
+	}
+	delete(req, "coverPath")
+	if env := mustInvoke(t, "track.write_tags", req); !env.OK {
+		t.Fatal(env)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(got, []byte("TYER")) || !bytes.Contains(got, []byte("6\x00/\x001\x001\x00")) {
+		t.Fatal("missing album tags", err)
+	}
+	s, err := local.ReadFrom("test.mp3", bytes.NewReader(got), int64(len(got)))
+	if err != nil || s.Title != "new" || s.Track != 6 || s.Lyrics != "test" {
+		t.Fatalf("read back %+v: %v", s, err)
+	}
+}
+
 func TestTagsWrittenIntoADownloadComeBack(t *testing.T) {
 	dir := t.TempDir()
 	cover := filepath.Join(dir, "cover")

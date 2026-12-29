@@ -97,6 +97,18 @@ func TestLyricsOfAnyKind(t *testing.T) {
 	if got := parse("第一行\n第二行"); !got.Plain || len(got.Lines) != 2 || got.Lines[1].Text != "第二行" {
 		t.Errorf("plain: %+v", got)
 	}
+	for _, text := range []string{
+		"[1000,500]<0,500,0>甲",
+		"[1000,500]甲(1000,500)",
+		`<tt><body><p begin="1s" end="1.5s">甲</p></body></tt>`,
+		"1\n00:00:01,000 --> 00:00:01,500\n甲",
+	} {
+		got := parse(text)
+		if got.Plain || len(got.Lines) != 1 || got.Lines[0].Text != "甲" ||
+			got.Lines[0].StartMS != 1000 || got.Lines[0].EndMS != 1500 || len(got.Lines[0].Words) != 1 {
+			t.Errorf("lyrics.parse %q: %+v", text, got)
+		}
+	}
 	if got := parse("{\"t\":0,\"c\":[{\"tx\":\"作词\"}]}\n[16210,3460](16210,670,0)云(16880,410,0)端"); got.Plain || got.Lines[0].Text != "云端" || !got.Lines[0].Timed {
 		t.Errorf("YRC after JSON: %+v", got)
 	}

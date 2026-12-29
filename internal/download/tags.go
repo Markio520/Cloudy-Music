@@ -22,7 +22,11 @@ type Tags struct {
 	Cover                []byte // JPEG or PNG
 	// Track and Disc are where the song sits in its album: its number,
 	// and the disc's; 0 where unknown, and then not written.
-	Track, Disc int
+	Track, Disc           int
+	Year, TotalTrackCount int
+	// Edit changes only the fields exposed by the local editor. Downloads
+	// continue to build a clean tag instead of copying metadata from a source.
+	Edit, PreserveYear, PreserveTrack bool
 }
 
 // WriteTags writes tags into the MP3 or FLAC file at path, in place of
@@ -55,12 +59,24 @@ func WriteTagsAs(path, ext string, t Tags) error {
 	if err != nil {
 		return err
 	}
-	// The tags of head are replaced; what follows it, the audio, is not
-	// in head, so the new head ends where it starts.
+	if t.Edit {
+		if int64(len(head)) >= info.Size() {
+			return io.ErrUnexpectedEOF
+		}
+		if ext == ".mp3" {
+			var audio [4]byte
+			if _, err := f.ReadAt(audio[:], int64(len(head))); err != nil || audio[0] != 0xff || audio[1]&0xe6 != 0xe2 {
+				return errors.New("download: missing MPEG layer III frame")
+			}
+		}
+	}
 	var out []byte
 	if ext == ".mp3" {
-		out = tagMP3(head, t)
-	} else if out, err = tagFLAC(head, t); err != nil {
+		out, err = tagMP3(head, t)
+	} else {
+		out, err = tagFLAC(head, t)
+	}
+	if err != nil {
 		return err
 	}
 	w, err := os.CreateTemp(filepath.Dir(path), ".tagging-*.tmp")
@@ -104,7 +120,7 @@ func WriteTagsAs(path, ext string, t Tags) error {
 // FLAC's mark and metadata blocks.
 func headOf(r io.ReaderAt, size int64, flac bool) ([]byte, error) {
 	at := func(off, n int64) ([]byte, error) {
-		if off < 0 || n < 0 || n > size-off {
+		if off < 0 || n < 0 || n > size-off || n > 64<<20 {
 			return nil, io.ErrUnexpectedEOF
 		}
 		b := make([]byte, n)
@@ -166,50 +182,132 @@ func id3Len(b []byte) int {
 	return min(n, len(b))
 }
 
-// tagMP3 returns src with an ID3v2.3 tag of t in place of the one it had.
-func tagMP3(src []byte, t Tags) []byte {
+func (t Tags) trackText() string {
+	number := strconv.Itoa(t.Track)
+	if t.TotalTrackCount >= t.Track {
+		number += "/" + strconv.Itoa(t.TotalTrackCount)
+	}
+	return number
+}
+
+// ID3v2.4 uses syncsafe lengths for individual frames as well as the header.
+func syncsafeSize(n int) []byte {
+	return []byte{byte(n >> 21 & 0x7f), byte(n >> 14 & 0x7f), byte(n >> 7 & 0x7f), byte(n & 0x7f)}
+}
+
+// Keep raw frames in their original ID3 version. Reject layouts that would
+// require decoding extended headers, tag-level unsynchronisation or a footer.
+func keepFrames(w *bytes.Buffer, src []byte, t Tags) error {
+	if len(src) < 10 || (src[3] != 3 && src[3] != 4) || src[4] != 0 || src[5] != 0 ||
+		!bytes.Equal(src[6:10], syncsafeSize(len(src)-10)) {
+		return errors.New("download: unsupported ID3 header")
+	}
+	for b := src[10:]; len(b) != 0; {
+		if b[0] == 0 && len(bytes.Trim(b, "\x00")) == 0 {
+			break
+		}
+		if len(b) < 10 {
+			return io.ErrUnexpectedEOF
+		}
+		n := int(binary.BigEndian.Uint32(b[4:8]))
+		if src[3] == 4 {
+			n = int(b[4])<<21 | int(b[5])<<14 | int(b[6])<<7 | int(b[7])
+			if !bytes.Equal(b[4:8], syncsafeSize(n)) {
+				return errors.New("download: invalid ID3 frame size")
+			}
+		}
+		if n <= 0 || n > len(b)-10 {
+			return io.ErrUnexpectedEOF
+		}
+		keep := true
+		switch string(b[:4]) {
+		case "TIT2", "TPE1", "TALB":
+			keep = false
+		case "TYER", "TDRC":
+			keep = t.PreserveYear
+		case "TRCK":
+			keep = t.PreserveTrack
+		case "APIC":
+			if len(t.Cover) != 0 {
+				body := b[10 : 10+n]
+				end := bytes.IndexByte(body[1:], 0)
+				if end < 0 || end+2 >= len(body) || b[9] != 0 {
+					return errors.New("download: unsupported ID3 picture")
+				}
+				keep = body[end+2] != 3
+			}
+		}
+		if keep {
+			w.Write(b[:10+n])
+		}
+		b = b[10+n:]
+	}
+	return nil
+}
+
+func tagMP3(src []byte, t Tags) ([]byte, error) {
 	var frames bytes.Buffer
+	version := byte(3)
+	if t.Edit && len(src) != 0 {
+		if err := keepFrames(&frames, src, t); err != nil {
+			return nil, err
+		}
+		version = src[3]
+	}
 	text := func(id, s string) {
 		if s == "" {
 			return
 		}
-		frame(&frames, id, append([]byte{1}, utf16BOM(s)...))
+		frame(&frames, version, id, append([]byte{1}, utf16BOM(s)...))
 	}
 	text("TIT2", t.Title)
 	text("TPE1", t.Artist)
 	text("TALB", t.Album)
-	if t.Track > 0 {
-		text("TRCK", strconv.Itoa(t.Track))
+	if t.Year > 0 && !t.PreserveYear {
+		id := "TYER"
+		if version == 4 {
+			id = "TDRC"
+		}
+		text(id, strconv.Itoa(t.Year))
+	}
+	if t.Track > 0 && !t.PreserveTrack {
+		text("TRCK", t.trackText())
 	}
 	if t.Disc > 0 {
 		text("TPOS", strconv.Itoa(t.Disc))
 	}
-	if t.Lyrics != "" {
+	if t.Lyrics != "" && !t.Edit {
 		// Encoding, language, an empty description, the text.
 		body := append([]byte{1}, "XXX"...)
 		body = append(body, utf16BOM("")...)
 		body = append(body, utf16BOM(t.Lyrics)...)
-		frame(&frames, "USLT", body)
+		frame(&frames, version, "USLT", body)
 	}
 	if len(t.Cover) > 0 {
 		// Encoding, MIME type, the front cover, no description, the picture.
 		body := append([]byte{0}, coverMIME(t.Cover)...)
 		body = append(body, 0, 3, 0)
 		body = append(body, t.Cover...)
-		frame(&frames, "APIC", body)
+		frame(&frames, version, "APIC", body)
 	}
 	size := frames.Len()
-	head := []byte{'I', 'D', '3', 3, 0, 0, byte(size >> 21 & 0x7f), byte(size >> 14 & 0x7f), byte(size >> 7 & 0x7f), byte(size & 0x7f)}
-	out := make([]byte, 0, 10+size+len(src))
-	out = append(out, head...)
+	if size >= 1<<28 {
+		return nil, errors.New("download: ID3 too large")
+	}
+	out := make([]byte, 0, 10+size)
+	out = append(out, 'I', 'D', '3', version, 0, 0)
+	out = append(out, syncsafeSize(size)...)
 	out = append(out, frames.Bytes()...)
-	return append(out, src[id3Len(src):]...)
+	return out, nil
 }
 
-// frame adds an ID3v2.3 frame: its ID, its size, no flags, its body.
-func frame(w *bytes.Buffer, id string, body []byte) {
+func frame(w *bytes.Buffer, version byte, id string, body []byte) {
 	w.WriteString(id)
-	binary.Write(w, binary.BigEndian, uint32(len(body)))
+	if version == 4 {
+		w.Write(syncsafeSize(len(body)))
+	} else {
+		binary.Write(w, binary.BigEndian, uint32(len(body)))
+	}
 	w.Write([]byte{0, 0})
 	w.Write(body)
 }
@@ -223,8 +321,47 @@ func utf16BOM(s string) []byte {
 	return append(out, 0, 0)
 }
 
-// tagFLAC returns src with comments and a picture of t in place of those
-// it had, its other metadata as it was.
+// Preserve duplicate and custom Vorbis fields byte-for-byte, including
+// lyrics, ReplayGain and album artist. Names are case insensitive.
+func keepComments(b []byte, t Tags) ([][]byte, error) {
+	if len(b) < 4 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	count := binary.LittleEndian.Uint32(b)
+	b = b[4:]
+	var fields [][]byte
+	for range count {
+		if len(b) < 4 {
+			return nil, io.ErrUnexpectedEOF
+		}
+		n := int(binary.LittleEndian.Uint32(b))
+		b = b[4:]
+		if n < 0 || n > len(b) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		field := b[:n]
+		b = b[n:]
+		key, _, _ := bytes.Cut(field, []byte("="))
+		switch strings.ToUpper(string(key)) {
+		case "TITLE", "ARTIST", "ALBUM":
+			continue
+		case "YEAR", "DATE":
+			if !t.PreserveYear {
+				continue
+			}
+		case "TRACKNUMBER", "TRACK":
+			if !t.PreserveTrack {
+				continue
+			}
+		}
+		fields = append(fields, field)
+	}
+	if len(b) != 0 {
+		return nil, errors.New("download: trailing FLAC comment data")
+	}
+	return fields, nil
+}
+
 func tagFLAC(src []byte, t Tags) ([]byte, error) {
 	off := id3Len(src)
 	if len(src) < off+4 || string(src[off:off+4]) != "fLaC" {
@@ -233,6 +370,7 @@ func tagFLAC(src []byte, t Tags) ([]byte, error) {
 	p := off + 4
 	var keep [][]byte // whole blocks, header and all
 	var vendor []byte
+	var fields [][]byte
 	for {
 		if p+4 > len(src) {
 			return nil, io.ErrUnexpectedEOF
@@ -246,13 +384,30 @@ func tagFLAC(src []byte, t Tags) ([]byte, error) {
 		block := src[p : p+4+n]
 		switch typ {
 		case 4: // the comments: their vendor stays
+			if t.Edit && vendor != nil {
+				return nil, errors.New("download: multiple FLAC comment blocks")
+			}
 			if n >= 4 {
 				vlu := binary.LittleEndian.Uint32(block[4:8])
 				if uint64(vlu) <= uint64(len(block)-8) {
 					vendor = block[8 : 8+int(vlu)]
 				}
 			}
-		case 6, 1: // pictures and padding go
+			if t.Edit {
+				if vendor == nil {
+					return nil, io.ErrUnexpectedEOF
+				}
+				var err error
+				fields, err = keepComments(block[8+len(vendor):], t)
+				if err != nil {
+					return nil, err
+				}
+			}
+		case 6: // replace only a front cover; keep booklets and other artwork
+			if t.Edit && (len(t.Cover) == 0 || n < 4 || binary.BigEndian.Uint32(block[4:]) != 3) {
+				keep = append(keep, block)
+			}
+		case 1: // padding
 		default:
 			keep = append(keep, block)
 		}
@@ -270,26 +425,33 @@ func tagFLAC(src []byte, t Tags) ([]byte, error) {
 	var comments bytes.Buffer
 	binary.Write(&comments, binary.LittleEndian, uint32(len(vendor)))
 	comments.Write(vendor)
-	var fields []string
 	add := func(k, v string) {
 		if v != "" {
-			fields = append(fields, k+"="+v)
+			fields = append(fields, []byte(k+"="+v))
 		}
 	}
 	add("TITLE", t.Title)
 	add("ARTIST", t.Artist)
 	add("ALBUM", t.Album)
-	if t.Track > 0 {
-		add("TRACKNUMBER", strconv.Itoa(t.Track))
+	if t.Year > 0 && !t.PreserveYear {
+		add("DATE", strconv.Itoa(t.Year))
+	}
+	if t.Track > 0 && !t.PreserveTrack {
+		add("TRACKNUMBER", t.trackText())
 	}
 	if t.Disc > 0 {
 		add("DISCNUMBER", strconv.Itoa(t.Disc))
 	}
-	add("LYRICS", t.Lyrics)
+	if !t.Edit {
+		add("LYRICS", t.Lyrics)
+	}
 	binary.Write(&comments, binary.LittleEndian, uint32(len(fields)))
 	for _, f := range fields {
 		binary.Write(&comments, binary.LittleEndian, uint32(len(f)))
-		comments.WriteString(f)
+		comments.Write(f)
+	}
+	if comments.Len() >= 1<<24 {
+		return nil, errors.New("download: FLAC comments too large")
 	}
 	blocks := append([][]byte(nil), keep...)
 	blocks = append(blocks, flacBlock(4, comments.Bytes()))
@@ -303,11 +465,15 @@ func tagFLAC(src []byte, t Tags) ([]byte, error) {
 		pic.Write(make([]byte, 16))                     // size and colors, unknown
 		binary.Write(&pic, binary.BigEndian, uint32(len(t.Cover)))
 		pic.Write(t.Cover)
-		if pic.Len() < 1<<24 {
-			blocks = append(blocks, flacBlock(6, pic.Bytes()))
+		if pic.Len() >= 1<<24 {
+			return nil, errors.New("download: FLAC picture too large")
 		}
+		blocks = append(blocks, flacBlock(6, pic.Bytes()))
 	}
 	out := make([]byte, 0, len(src)+len(t.Cover)+len(t.Lyrics)+1024)
+	if t.Edit {
+		out = append(out, src[:off]...)
+	}
 	out = append(out, "fLaC"...)
 	for i, b := range blocks {
 		h := b[0] & 0x7f

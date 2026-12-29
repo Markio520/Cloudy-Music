@@ -350,12 +350,14 @@ func TestDownloadHelpersAndPlaylistExport(t *testing.T) {
 		var out struct {
 			Content string
 			Count   int
+			Skipped int
 		}
 		if err := json.Unmarshal(expEnv.Data, &out); err != nil {
 			t.Fatal(err)
 		}
-		if format == "m3u8" && (out.Count != 2 || strings.Contains(out.Content, "content://") ||
-			!strings.Contains(out.Content, "#EXTINF:120,Singer - Blue") || !strings.Contains(out.Content, "\nMusic/pending.mp3\n")) {
+		if format == "m3u8" && (out.Count != 1 || out.Skipped != 1 || strings.Contains(out.Content, "content://") ||
+			strings.Count(out.Content, "#EXTINF:") != 1 || !strings.Contains(out.Content, "# 跳过（无路径）: Singer - Blue") ||
+			!strings.Contains(out.Content, "#EXTINF:-1,Unknown - Pending\nMusic/pending.mp3\n")) {
 			t.Fatalf("unexpected m3u8 export: %+v", out)
 		}
 		if format == "csv" && (out.Count != 2 || !strings.Contains(out.Content, `"Blue, ""Live"""`)) {

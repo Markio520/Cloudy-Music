@@ -392,14 +392,34 @@ func applyOffset(lines []Line, text string) []Line {
 	return lines
 }
 
-// FromText makes the lines of lyrics a file carries: word-timed, when they
-// are NetEase's word-timed lyrics or enhanced LRC (parseWordLRC); LRC,
-// timed, when they have its times; else plain lines, one for each line of
-// text.
+// FromText detects lyric and subtitle formats by content. A failed format
+// probe must not discard plain text or prevent a later LRC match.
 func FromText(text string) []Line {
-	text = strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
+	text = strings.TrimSpace(strings.TrimPrefix(strings.ReplaceAll(text, "\r\n", "\n"), "\ufeff"))
 	if text == "" {
 		return nil
+	}
+	if strings.HasPrefix(text, "<") && ttmlRoot.MatchString(text) {
+		if lines := ParseTTML([]byte(text)); len(lines) != 0 {
+			return lines
+		}
+	}
+	if strings.Contains(text, "-->") {
+		if lines := parseSRT(text); len(lines) != 0 {
+			return lines
+		}
+	}
+	if strings.Contains(text, "[") && strings.Contains(text, ",") {
+		if krcWord.MatchString(text) {
+			if lines := ParseKRC(text); len(lines) != 0 {
+				return applyOffset(lines, text)
+			}
+		}
+		if qrcWordTime.MatchString(text) {
+			if lines := parseQRC(text); len(lines) != 0 {
+				return applyOffset(lines, text)
+			}
+		}
 	}
 	switch {
 	case hasYRC(text):
