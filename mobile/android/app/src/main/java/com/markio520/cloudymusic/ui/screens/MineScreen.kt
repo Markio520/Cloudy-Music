@@ -34,7 +34,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -47,6 +46,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import com.markio520.cloudymusic.ui.components.CloudyDialog
+import com.markio520.cloudymusic.ui.components.CloudyTextField
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import com.markio520.cloudymusic.data.stats.ListeningEvent
@@ -68,16 +69,10 @@ import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Tile colours of the final design (mock 18). They stay the same in light and dark. */
-private object MineTileColors {
-    val Red = Color(0xFFE14249)
-    val Amber = Color(0xFFE0A526)
-    val Teal = Color(0xFF2E9191)
-    val Blue = Color(0xFF3D7BD9)
-    val Violet = Color(0xFF7C5CD6)
-    val Rose = Color(0xFFD6608E)
-    val Grey = Color(0xFF8E8E93)
-    val Green = Color(0xFF4E9E60)
+@Composable
+private fun MineIcon(icon: ImageVector, size: Dp = 28.dp) {
+    val c = CloudyTheme.colors
+    IconTile(icon, c.accentSoft, size = size, tint = c.accentInk)
 }
 
 /** 「本周听歌」card data: the last 7 days (today last), compared with the 7 days before. */
@@ -156,9 +151,30 @@ fun MineScreen(
     downloadedCount: Int = 0,
     onOpenDownloaded: () -> Unit = onOpenDownloads,
     listeningEvents: List<ListeningEvent> = emptyList(),
+    onSaveLocalNickname: (String) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     val cloudConnected = ui.cloudDevice != null
+    var nicknameDraft by rememberSaveable(cloudConnected) { mutableStateOf<String?>(null) }
+    if (!cloudConnected && nicknameDraft != null) {
+        CloudyDialog(
+            title = "编辑本地昵称",
+            subtitle = "只在这台设备上显示，留空恢复为「本地听众」。",
+            confirmLabel = "保存",
+            onDismissRequest = { nicknameDraft = null },
+            onConfirm = {
+                onSaveLocalNickname(nicknameDraft.orEmpty().trim())
+                nicknameDraft = null
+            },
+        ) {
+            CloudyTextField(
+                value = nicknameDraft.orEmpty(),
+                onValueChange = { nicknameDraft = it },
+                placeholder = "本地听众",
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
     val profile = ui.accountProfile
     val enabledSources = remember(ui.sourcePacks) { ui.sourcePacks.count { it.enabled } }
     val zone = ZoneId.systemDefault()
@@ -205,57 +221,68 @@ fun MineScreen(
             // Account card: avatar (tap = pick photo, long-press = remove) + name + cloud status.
             item(key = "account") {
                 GroupCard(onClick = onOpenPrivateCloud) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        val avatarName = profile?.nickname?.ifBlank { profile.username }.orEmpty()
-                        UserAvatar(
-                            file = avatarFile,
-                            name = avatarName,
-                            size = 52.dp,
-                            onClick = onPickAvatar,
-                            onLongClick = if (avatarFile != null) onClearAvatar else null,
-                        )
-                        Column(Modifier.weight(1f)) {
-                            val displayName = if (cloudConnected) {
-                                avatarName.ifBlank { "家庭成员" }
-                            } else {
-                                avatarName.ifBlank { "本地听众" }
+                    BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp)) {
+                        val stacked = !cloudConnected && maxWidth < 244.dp * LocalDensity.current.fontScale
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                val avatarName = if (cloudConnected) profile?.nickname?.ifBlank { profile.username }.orEmpty() else ui.localNickname
+                                UserAvatar(
+                                    file = avatarFile, name = avatarName, size = 52.dp,
+                                    onClick = onPickAvatar, onLongClick = if (avatarFile != null) onClearAvatar else null,
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f).then(if (cloudConnected) Modifier else
+                                        Modifier.clickable(onClickLabel = "编辑本地昵称") { nicknameDraft = ui.localNickname })
+                                        .heightIn(min = 48.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                                ) {
+                                    val displayName = if (cloudConnected) {
+                                        avatarName.ifBlank { "家庭成员" }
+                                    } else {
+                                        avatarName.ifBlank { "本地听众" }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = displayName,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            fontSize = CloudyType.Section,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (!cloudConnected) Icon(
+                                            CloudyIcons.Edit, "编辑本地昵称", tint = c.inkSecondary,
+                                            modifier = Modifier.padding(start = 6.dp).size(15.dp),
+                                        )
+                                    }
+                                    val status = if (cloudConnected) {
+                                        val devices = when {
+                                            profile != null && profile.deviceLimit > 0 -> "${profile.deviceCount}/${profile.deviceLimit} 台设备"
+                                            profile != null -> "${profile.deviceCount} 台设备"
+                                            else -> "管理同步与设备"
+                                        }
+                                        buildAnnotatedString {
+                                            withStyle(SpanStyle(color = c.emerald, fontWeight = FontWeight.SemiBold)) { append("私人云已连接") }
+                                            append(" · $devices")
+                                        }
+                                    } else buildAnnotatedString { append("仅在本机使用") }
+                                    Text(status, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
+                                }
+                                if (cloudConnected) {
+                                    Icon(CloudyIcons.ChevronRight, null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
+                                } else if (!stacked) {
+                                    ConnectCloudButton(onOpenPrivateCloud)
+                                }
                             }
-                            Text(
-                                text = displayName,
-                                fontSize = CloudyType.Section,
-                                fontWeight = FontWeight.Bold,
-                                color = c.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val status = if (cloudConnected) {
-                                val devices = when {
-                                    profile != null && profile.deviceLimit > 0 -> "${profile.deviceCount}/${profile.deviceLimit} 台设备"
-                                    profile != null -> "${profile.deviceCount} 台设备"
-                                    else -> "管理同步与设备"
-                                }
-                                buildAnnotatedString {
-                                    withStyle(SpanStyle(color = c.emerald, fontWeight = FontWeight.SemiBold)) { append("私人云已连接") }
-                                    append(" · $devices")
-                                }
-                            } else {
-                                buildAnnotatedString {
-                                    append("仅本地 · ")
-                                    withStyle(SpanStyle(color = c.accentInk, fontWeight = FontWeight.SemiBold)) { append("连接私人云") }
-                                }
-                            }
-                            Text(
-                                text = status,
-                                modifier = Modifier.padding(top = 2.dp),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkSecondary,
-                            )
+                            if (stacked) ConnectCloudButton(onOpenPrivateCloud, Modifier.fillMaxWidth())
                         }
-                        Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -268,12 +295,12 @@ fun MineScreen(
                     val stacked = tileContent < (if (maxCount >= 1000) 138.dp else 110.dp) * LocalDensity.current.fontScale
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            MineQuickTile("我喜欢", ui.favoriteTracks.size, CloudyIcons.HeartFilled, MineTileColors.Red, onOpenFavorites, stacked, Modifier.weight(1f))
-                            MineQuickTile("最近播放", ui.recentTracks.size, CloudyIcons.Clock, MineTileColors.Amber, onOpenRecent, stacked, Modifier.weight(1f))
+                            MineQuickTile("我喜欢", ui.favoriteTracks.size, CloudyIcons.HeartFilled, onOpenFavorites, stacked, Modifier.weight(1f))
+                            MineQuickTile("最近播放", ui.recentTracks.size, CloudyIcons.Clock, onOpenRecent, stacked, Modifier.weight(1f))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            MineQuickTile("本地音乐", ui.localTracks.size, CloudyIcons.Phone, MineTileColors.Teal, onOpenLocal, stacked, Modifier.weight(1f))
-                            MineQuickTile("已下载", downloadedCount, CloudyIcons.Download, MineTileColors.Blue, onOpenDownloaded, stacked, Modifier.weight(1f))
+                            MineQuickTile("本地音乐", ui.localTracks.size, CloudyIcons.Phone, onOpenLocal, stacked, Modifier.weight(1f))
+                            MineQuickTile("已下载", downloadedCount, CloudyIcons.Download, onOpenDownloaded, stacked, Modifier.weight(1f))
                         }
                     }
                 }
@@ -309,39 +336,39 @@ fun MineScreen(
                 }
             }
 
-            // Single-column list with coloured icon squares and right-aligned values.
+            // Tools use the same theme tint as the quick actions.
             item(key = "tools") {
                 GroupCard {
                     GroupRow(
                         title = "下载与缓存",
-                        leading = { IconTile(CloudyIcons.Download, MineTileColors.Blue) },
+                        leading = { MineIcon(CloudyIcons.Download) },
                         value = if (activeDownloadCount > 0) "$activeDownloadCount 个进行中" else null,
                         onClick = onOpenDownloads,
                     )
                     GroupRow(
                         title = "本地与扫描",
-                        leading = { IconTile(CloudyIcons.Folder, MineTileColors.Teal) },
+                        leading = { MineIcon(CloudyIcons.Folder) },
                         value = "${ui.scanConfig.folders.size} 个文件夹",
                         onClick = onOpenScanManage,
                         divider = true,
                     )
                     GroupRow(
                         title = "音源管理",
-                        leading = { IconTile(CloudyIcons.Globe, MineTileColors.Violet) },
+                        leading = { MineIcon(CloudyIcons.Globe) },
                         value = if (enabledSources > 0) "$enabledSources 个已启用" else "未启用",
                         onClick = onOpenSources,
                         divider = true,
                     )
                     GroupRow(
                         title = "私人云",
-                        leading = { IconTile(CloudyIcons.Cloud, MineTileColors.Rose) },
+                        leading = { MineIcon(CloudyIcons.Cloud) },
                         value = if (cloudConnected) "已连接" else "未连接",
                         onClick = onOpenPrivateCloud,
                         divider = true,
                     )
                     GroupRow(
                         title = "备份与恢复",
-                        leading = { IconTile(CloudyIcons.Archive, MineTileColors.Grey) },
+                        leading = { MineIcon(CloudyIcons.Archive) },
                         onClick = onOpenCloudBackup,
                         divider = true,
                     )
@@ -357,7 +384,6 @@ private fun MineQuickTile(
     title: String,
     count: Int,
     icon: ImageVector,
-    color: Color,
     onClick: () -> Unit,
     stacked: Boolean,
     modifier: Modifier = Modifier,
@@ -375,7 +401,7 @@ private fun MineQuickTile(
             .padding(14.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        IconTile(icon, color, size = 30.dp)
+        MineIcon(icon, size = 30.dp)
         val label = "%,d 首".format(count)
         val name: @Composable (Modifier) -> Unit = {
             Text(
@@ -475,5 +501,19 @@ fun UserAvatar(
                 color = if (onScene) c.accentOnSolid else c.accentInk,
             )
         }
+    }
+}
+
+@Composable
+private fun ConnectCloudButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier.clip(RoundedCornerShape(24.dp)).background(c.accentSoft)
+            .clickable(onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(CloudyIcons.Cloud, null, tint = c.accentInk, modifier = Modifier.size(16.dp))
+        Text("连接私人云", color = c.accentInk, fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold)
     }
 }

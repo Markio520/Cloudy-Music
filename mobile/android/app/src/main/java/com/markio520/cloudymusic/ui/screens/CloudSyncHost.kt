@@ -1,6 +1,11 @@
 package com.markio520.cloudymusic.ui.screens
 
+import android.content.ContentResolver
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -17,7 +22,6 @@ import com.markio520.cloudymusic.playback.PlaybackUiState
 import com.markio520.cloudymusic.ui.AppOverlay
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.MainViewModel
-import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator as Coordinator
@@ -187,6 +191,25 @@ class CloudActions internal constructor(
         vm.playTracksFrom(plan.tracks, plan.index, "cloud", info.positionMs)
     }
 
+    /** Resolve only labels, retaining duplicates and the positions of songs no longer in the library. */
+    internal suspend fun previewCopy(record: ConflictCopyRecord): List<String?> = withContext(Dispatchers.IO) {
+        check(connection == session.connectionVersion)
+        val keys = org.json.JSONObject(record.localSnapshotJson).getJSONArray("keys")
+        val rows = ArrayList<String?>(keys.length())
+        for (start in 0 until keys.length() step 256) {
+            ensureActive()
+            val batch = (start until minOf(start + 256, keys.length())).map { keys.getString(it) }
+            val tracks = repo.db.storedTracks(batch)
+            for (key in batch) {
+                rows += tracks[key]?.let { song ->
+                    listOf(song.title.ifBlank { "未命名歌曲" }, song.artist).filter { it.isNotBlank() }.joinToString(" · ")
+                }
+            }
+        }
+        check(connection == session.connectionVersion)
+        rows
+    }
+
     fun restoreCopy(record: ConflictCopyRecord) = runTask {
         withContext(writes) { session.restoreConflict(record, connection) }
         vm.refreshLibrary()
@@ -235,8 +258,43 @@ class CloudActions internal constructor(
     fun selectFile(entry: LocalBackupEntry) = runTask {
         selected = null
         snapshot = null
-        snapshot = withContext(writes) { Coordinator.parseBackupSnapshot(File(entry.filePath).readText()) }
+        snapshot = withContext(writes) { Coordinator.parseBackupSnapshot(Coordinator.readLocalBackup(session.filesDir, entry)) }
         selected = entry
+    }
+
+    fun deleteBackup(entry: LocalBackupEntry) = runTask {
+        val deleted = withContext(writes) { Coordinator.deleteLocalBackup(session.filesDir, entry) }
+        refreshFiles()
+        message = if (deleted) "已删除这份本地备份" else "删除失败，请重试"
+    }
+
+    fun exportBackup(resolver: ContentResolver, uri: Uri, name: String) = runTask {
+        withContext(writes) {
+            val entry = Coordinator.listLocalBackups(session.filesDir).singleOrNull { it.fileName == name }
+                ?: throw CloudSyncFailure("本地备份已改变，请重新选择")
+            val json = Coordinator.exportLocalBackup(session.filesDir, entry)
+            resolver.openOutputStream(uri, "wt")?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                ?: throw CloudSyncFailure("无法写入所选位置")
+        }
+        message = "已导出备份文件"
+    }
+
+    fun previewImport(resolver: ContentResolver, uri: Uri) = runTask {
+        selected = null
+        snapshot = null
+        val data = withContext(writes) {
+            val input = resolver.openInputStream(uri) ?: throw CloudSyncFailure("无法打开所选文件")
+            try {
+                input.use(Coordinator::readExternalBackup)
+            } catch (e: CloudSyncFailure) {
+                throw e
+            } catch (_: Exception) {
+                throw CloudSyncFailure("备份格式不完整、版本不支持或含敏感内容，请选择 Cloudy 导出的 JSON")
+            }
+        }
+        // Keep only the validated preview in memory. Cancel never writes a backup or evicts an existing one.
+        snapshot = data
+        selected = LocalBackupEntry("", "", data.createdAtMs, 0, "外部 JSON", data.schemaVersion)
     }
 
     fun restore(entry: LocalBackupEntry?, selection: BackupRestoreScope) = runTask {
@@ -244,7 +302,9 @@ class CloudActions internal constructor(
         val previewEntry = selected
         val result = withContext(writes) {
             if (entry != null) {
-                val json = File(entry.filePath).readText()
+                val json = if (entry.filePath.isEmpty() && previewed != null) {
+                    Coordinator.serializeBackupSnapshot(previewed)
+                } else Coordinator.readLocalBackup(session.filesDir, entry)
                 if (entry != previewEntry || Coordinator.parseBackupSnapshot(json) != previewed) {
                     throw CloudSyncFailure("本地备份已改变，请重新预览")
                 }
@@ -309,6 +369,21 @@ fun rememberCloudActions(viewModel: MainViewModel, ui: MainUiState): CloudAction
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val actions = remember(viewModel) { CloudActions(viewModel, app.repository, scope, ui.cloudDevice) }
+    val device = ui.cloudDevice
+    // Keep saved launchers in a stable group, independent of sync and preview transitions.
+    CloudBackupHost(actions, app, device)
+    CloudSyncEffects(actions, app, viewModel, ui, owner)
+    if (ui.firstJoinPrompt == null) actions.preview?.let {
+        FirstConnectMergePreviewDialog(it, {}, actions::confirm, { actions.preview = null })
+    }
+    actions
+}
+
+@Composable
+private fun CloudSyncEffects(
+    actions: CloudActions, app: CloudyApp, viewModel: MainViewModel, ui: MainUiState,
+    owner: androidx.lifecycle.LifecycleOwner,
+) {
     val device = ui.cloudDevice
     // No refresh / auto-sync before first-run consent.
     if (device != null && ui.consentAccepted) {
@@ -377,11 +452,33 @@ fun rememberCloudActions(viewModel: MainViewModel, ui: MainUiState): CloudAction
             }
         }
     }
-    if (ui.firstJoinPrompt == null) actions.preview?.let {
-        FirstConnectMergePreviewDialog(it, {}, actions::confirm, { actions.preview = null })
+}
+
+@Composable
+private fun CloudBackupHost(actions: CloudActions, app: CloudyApp, device: CloudDevice?) {
+    var exporting by rememberSaveable { mutableStateOf<String?>(null) }
+    val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val name = exporting
+        exporting = null
+        if (uri != null && name != null) {
+            actions.backupOpen = true
+            actions.exportBackup(app.contentResolver, uri, name)
+        }
+    }
+    val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            actions.backupOpen = true
+            actions.previewImport(app.contentResolver, uri)
+        }
     }
     if (actions.backupOpen) {
-        val close = { actions.backupOpen = false }
+        val close = {
+            if (!actions.busy) {
+                actions.backupOpen = false
+                actions.selected = null
+                actions.snapshot = null
+            }
+        }
         Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             CloudBackupRestoreScreen(
                 cloudConnected = device != null,
@@ -395,6 +492,12 @@ fun rememberCloudActions(viewModel: MainViewModel, ui: MainUiState): CloudAction
                 statusMessage = actions.message,
                 onBack = close,
                 onCreateLocalBackup = actions::createBackup,
+                onImportBackup = { openDocument.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                onExportBackup = {
+                    exporting = it.fileName
+                    createDocument.launch(it.fileName)
+                },
+                onDeleteBackup = actions::deleteBackup,
                 onSyncCloudProfileNow = actions::upload,
                 onPreviewCloudRestore = actions::previewCloud,
                 onSelectLocalBackup = actions::selectFile,
@@ -409,5 +512,4 @@ fun rememberCloudActions(viewModel: MainViewModel, ui: MainUiState): CloudAction
             )
         }
     }
-    actions
 }

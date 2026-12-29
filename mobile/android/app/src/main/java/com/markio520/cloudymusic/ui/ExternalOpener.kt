@@ -6,7 +6,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import androidx.lifecycle.SavedStateHandle
 import com.markio520.cloudymusic.CloudyApp
-import com.markio520.cloudymusic.data.ExternalAudioCopies
+import kotlinx.coroutines.sync.withLock
 import com.markio520.cloudymusic.data.ExternalKind
 import com.markio520.cloudymusic.data.PLAYLIST_LIMIT
 import com.markio520.cloudymusic.data.acceptExternalUri
@@ -49,7 +49,7 @@ class ExternalOpener(
 ) {
     private var launchTaken = false
     private var searchGeneration = 0L
-    private val copies = ExternalAudioCopies.of(app)
+    private val copies = app.externalAudioCopies
 
     /** The intent the page was started with; a recreated page hands the same one over again. */
     fun onLaunch(intent: Intent?) {
@@ -151,10 +151,14 @@ class ExternalOpener(
     }
 
     private suspend fun openAudio(files: List<Incoming>) {
+        pruneCopies()
+        copies.operations.withLock { importAudio(files) }
+    }
+
+    private suspend fun importAudio(files: List<Incoming>) {
         val lasting = mutableListOf<TrackItem>()
         val borrowed = mutableListOf<TrackItem>()
         withContext(Dispatchers.IO) {
-            pruneCopies()
             for (file in files) {
                 val keeps = runCatching {
                     app.contentResolver.takePersistableUriPermission(file.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -180,16 +184,18 @@ class ExternalOpener(
     private fun keep(tracks: List<TrackItem>) {
         scope.launch {
             val added = try {
-                withContext(Dispatchers.IO) {
-                    // A temporary grant that is readable now can expire when this process exits.
-                    val durable = tracks.mapNotNull {
-                        val uri = Uri.parse(it.uri)
-                        if (uri.scheme == "file") uri else {
-                            val name = app.contentResolver.displayName(uri)
-                            copies.copy(it.uri, name) { app.contentResolver.openInputStream(uri) }?.let(Uri::fromFile)
+                copies.operations.withLock {
+                    withContext(Dispatchers.IO) {
+                        // A temporary grant that is readable now can expire when this process exits.
+                        val durable = tracks.mapNotNull {
+                            val uri = Uri.parse(it.uri)
+                            if (uri.scheme == "file") uri else {
+                                val name = app.contentResolver.displayName(uri)
+                                copies.copy(it.uri, name) { app.contentResolver.openInputStream(uri) }?.let(Uri::fromFile)
+                            }
                         }
+                        app.repository.importSafAudio(durable).size
                     }
-                    app.repository.importSafAudio(durable).size
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -202,12 +208,7 @@ class ExternalOpener(
     }
 
     /** Run once the queue is back, and before each new copy. */
-    suspend fun pruneCopies() = withContext(Dispatchers.IO) {
-        // Without the player the queue is unknown: keep everything.
-        app.playback.awaitConnected() ?: return@withContext
-        val queue = withContext(Dispatchers.Main) { app.playback.state.value.queue.map { it.uri } }
-        copies.prune((queue + app.repository.getAllTracks().map { it.uri }).toSet())
-    }
+    suspend fun pruneCopies() = copies.pruneUnused(app)
 
     private companion object {
         const val LAUNCH_DONE = "launch-intent-done"

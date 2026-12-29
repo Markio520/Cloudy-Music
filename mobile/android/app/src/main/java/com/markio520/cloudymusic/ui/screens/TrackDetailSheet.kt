@@ -10,6 +10,11 @@ import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.heightIn
+import com.markio520.cloudymusic.data.discovery.SmartDiscoveryEngine
+import com.markio520.cloudymusic.model.isUnknownArtist
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +22,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,12 +29,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.Album
-import com.markio520.cloudymusic.ui.icons.rounded.AudioFile
-import com.markio520.cloudymusic.ui.icons.rounded.GraphicEq
-import com.markio520.cloudymusic.ui.icons.rounded.Image
-import com.markio520.cloudymusic.ui.icons.rounded.Lyrics
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -82,11 +80,15 @@ fun TrackDetailSheet(
     track: TrackItem,
     isDownloaded: Boolean = false,
     preloadedDetails: TrackAudioDetails? = null,
+    onTagsSaved: (TrackItem, Boolean) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onPlayTrack: (() -> Unit)? = null,
+    onOpenArtist: ((String) -> Unit)? = null,
+    onOpenAlbum: (() -> Unit)? = null,
 ) {
-    val c = CloudyTheme.colors
     val context = LocalContext.current
+    var editing by androidx.compose.runtime.saveable.rememberSaveable(track.identityKey) { mutableStateOf(false) }
+    var saving by remember(track.identityKey) { mutableStateOf(false) }
     var verified by remember(track.identityKey, track.uri) { mutableStateOf<VerifiedAudioInfo?>(null) }
     var details by remember(track.identityKey, preloadedDetails) { mutableStateOf(preloadedDetails) }
     var isLoading by remember(track.identityKey, preloadedDetails) { mutableStateOf(preloadedDetails == null) }
@@ -110,8 +112,10 @@ fun TrackDetailSheet(
             val edit = app.proAudio.getTagOverride(track.identityKey)
             details = detail.copy(
                 title = track.title, artist = track.artist, album = track.album,
-                year = edit?.year?.takeIf { it.isNotBlank() } ?: detail.year,
-                trackNumber = edit?.trackNumber?.toIntOrNull() ?: detail.trackNumber,
+                year = if (edit?.replaceTags == true) track.year.takeIf { it > 0 }?.toString()
+                    else edit?.year?.takeIf { it.isNotBlank() } ?: detail.year ?: track.year.takeIf { it > 0 }?.toString(),
+                trackNumber = if (edit?.replaceTags == true) track.trackNumber.takeIf { it > 0 }
+                    else edit?.trackNumber?.substringBefore('/')?.toIntOrNull() ?: detail.trackNumber ?: track.trackNumber.takeIf { it > 0 },
                 genre = edit?.genre?.takeIf { it.isNotBlank() } ?: detail.genre,
                 codec = info.detectedCodec.takeUnless { it == "UNKNOWN" },
                 bitrateKbps = info.bitrateKbps.takeIf { it > 0 } ?: detail.bitrateKbps,
@@ -123,14 +127,31 @@ fun TrackDetailSheet(
         }
     }
 
-    CloudySheet(onDismiss = onDismiss) {
+    CloudySheet(
+        onDismiss = onDismiss, canDismiss = { !saving },
+        onBack = { if (editing && !saving) { editing = false; true } else saving },
+    ) {
+        val loaded = details
+        if (editing && loaded != null) {
+            TrackTagEditor(
+                track, loaded, saving, onSaving = { saving = it }, onCancel = { editing = false },
+                onSaved = { updated, written ->
+                    onTagsSaved(updated, written)
+                    onDismiss()
+                },
+            )
+            return@CloudySheet
+        }
         TrackDetailContent(
             track = track,
             details = details,
             verified = verified,
             isLoading = isLoading,
+            onEdit = { editing = true },
             onDismiss = onDismiss,
             onPlayTrack = onPlayTrack,
+            onOpenArtist = onOpenArtist,
+            onOpenAlbum = onOpenAlbum,
         )
     }
 }
@@ -142,15 +163,18 @@ fun TrackDetailContent(
     verified: VerifiedAudioInfo? = null,
     isLoading: Boolean,
     onDismiss: () -> Unit,
+    onEdit: (() -> Unit)? = null,
     onPlayTrack: (() -> Unit)? = null,
+    onOpenArtist: ((String) -> Unit)? = null,
+    onOpenAlbum: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
+    val context = LocalContext.current
     val scrollState = rememberScrollState()
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
             .verticalScroll(scrollState)
             .padding(start = 18.dp, end = 18.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -219,16 +243,28 @@ fun TrackDetailContent(
                 }
             }
         } else if (details != null) {
+            if (onEdit != null) {
+                CloudySecondaryButton("编辑标签与封面", onEdit, Modifier.fillMaxWidth(), icon = CloudyIcons.Edit)
+            }
             // Group 1: 基础信息
             DetailSectionCard(
                 title = "基础信息",
-                icon = Icons.Rounded.Album,
+                icon = CloudyIcons.Disc,
             ) {
                 DetailRow(label = "歌曲名称", value = details.title.ifBlank { "未读取到" })
                 DetailDivider()
-                DetailRow(label = "歌手", value = details.artist.ifBlank { "未读取到" })
+                if (onOpenArtist == null || details.artist.isUnknownArtist()) {
+                    DetailRow(label = "歌手", value = details.artist.ifBlank { "未读取到" })
+                } else {
+                    SmartDiscoveryEngine.splitArtists(details.artist).forEachIndexed { i, artist ->
+                        DetailRow(label = if (i == 0) "歌手" else "", value = artist, onClick = { onOpenArtist(artist) })
+                    }
+                }
                 DetailDivider()
-                DetailRow(label = "专辑", value = details.album.ifBlank { "未读取到" })
+                DetailRow(
+                    label = "专辑", value = details.album.ifBlank { "未读取到" },
+                    onClick = onOpenAlbum?.takeIf { details.album.isNotBlank() && details.album != "未知专辑" },
+                )
                 DetailDivider()
                 DetailRow(
                     label = "时长",
@@ -251,7 +287,7 @@ fun TrackDetailContent(
             // Group 2: 音频技术参数 (strictly truthful, never fabricated)
             DetailSectionCard(
                 title = "音频技术参数",
-                icon = Icons.Rounded.GraphicEq,
+                icon = CloudyIcons.Wave,
             ) {
                 DetailRow(
                     label = "编码格式",
@@ -297,7 +333,7 @@ fun TrackDetailContent(
             // Group 3: 文件与来源
             DetailSectionCard(
                 title = "文件与来源",
-                icon = Icons.Rounded.AudioFile,
+                icon = CloudyIcons.AudioFile,
             ) {
                 DetailRow(label = "曲库来源", value = details.sourceName)
                 DetailDivider()
@@ -309,10 +345,26 @@ fun TrackDetailContent(
                     isMissing = details.fileName == null,
                 )
                 DetailDivider()
+                val path = remember(track.uri, details.displayLocation, details.fileName) {
+                    when {
+                        track.uri.startsWith("file://", ignoreCase = true) -> android.net.Uri.parse(track.uri).path
+                        track.uri.startsWith("/") -> track.uri
+                        else -> details.displayLocation?.takeIf { it.isNotBlank() }?.let { folder ->
+                            listOfNotNull(folder.trimEnd('/'), details.fileName?.takeIf { it.isNotBlank() }).joinToString("/")
+                        }
+                    }?.takeIf { it.isNotBlank() }
+                }
                 DetailRow(
-                    label = "所在位置",
-                    value = details.displayLocation ?: "未读取到",
-                    isMissing = details.displayLocation == null,
+                    label = "所在位置", value = path ?: "未读取到", isMissing = path == null,
+                    onCopy = path?.let { value ->
+                        {
+                            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("歌曲路径", value))
+                            if (clipboard != null && android.os.Build.VERSION.SDK_INT < 33) {
+                                android.widget.Toast.makeText(context, "已复制路径", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
                 )
                 DetailDivider()
                 DetailRow(
@@ -345,13 +397,13 @@ fun TrackDetailContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     AssetStatusChip(
-                        icon = Icons.Rounded.Image,
+                        icon = CloudyIcons.Picture,
                         label = if (details.hasCover) "已包含封面" else "暂无封面",
                         active = details.hasCover,
                         modifier = Modifier.weight(1f),
                     )
                     AssetStatusChip(
-                        icon = Icons.Rounded.Lyrics,
+                        icon = CloudyIcons.Lyrics,
                         label = if (details.hasLyrics) "已关联歌词" else "暂无歌词",
                         active = details.hasLyrics,
                         modifier = Modifier.weight(1f),
@@ -422,19 +474,30 @@ private fun DetailSectionCard(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun DetailRow(
     label: String,
     value: String,
     isMissing: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    onCopy: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
+    val action = when {
+        onCopy != null -> Modifier.heightIn(min = 48.dp).combinedClickable(
+            onClickLabel = "复制路径", onClick = onCopy, onLongClickLabel = "复制路径", onLongClick = onCopy,
+        )
+        onClick != null -> Modifier.heightIn(min = 48.dp).clickable(onClick = onClick)
+        else -> Modifier
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(action)
             .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
@@ -451,6 +514,12 @@ private fun DetailRow(
             color = if (isMissing) c.inkMuted else c.inkPrimary,
             modifier = Modifier.weight(1f),
         )
+        if (onClick != null || onCopy != null) {
+            Icon(
+                if (onCopy != null) CloudyIcons.Copy else CloudyIcons.ChevronRight,
+                contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 

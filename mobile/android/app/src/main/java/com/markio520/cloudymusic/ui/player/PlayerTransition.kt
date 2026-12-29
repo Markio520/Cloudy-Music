@@ -2,12 +2,16 @@ package com.markio520.cloudymusic.ui.player
 
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -15,7 +19,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -24,6 +32,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -31,16 +40,28 @@ import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.ui.components.LocalReduceMotion
 import com.markio520.cloudymusic.ui.components.Motion
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Pure geometry / thresholds of the now-playing open, close and drag-dismiss (unit-tested).
  *
- * The player expands out of its source (the mini player cover): at progress 0
+ * Only the artwork expands out of its source (the mini player cover): at progress 0
  * it is uniformly scaled to the source width and placed on the source, clipped to the source height
- * with the source's corner radius; at 1 it fills the screen.
+ * with the source's corner radius; at 1 it fills the artwork slot.
  */
 object PlayerMotionMath {
+    fun contentAlpha(progress: Float) = (2f * progress - 1f).coerceIn(0f, 1f)
+
+    fun swipeTarget(offset: Float, threshold: Float, width: Float) = when {
+        offset < -threshold -> -width
+        offset > threshold -> width
+        else -> 0f
+    }
+
     /** Fraction of the screen height the player must be dragged down before release closes it. */
     const val DISMISS_FRACTION = 0.22f
 
@@ -84,7 +105,7 @@ object PlayerMotionMath {
         if (source == null || source.width <= 0f || width <= 0f || height <= 0f) {
             return Frame(1f, 0f, (1f - p) * height + dragY * p, height, 0f, alpha)
         }
-        val s0 = (source.width / width).coerceIn(0.05f, 1f)
+        val s0 = source.width / width
         val scale = lerp(s0, 1f, p)
         val clip0 = (source.height / s0).coerceAtMost(height)
         val radius0 = (minOf(source.width, source.height) / 2f) / s0
@@ -101,6 +122,64 @@ object PlayerMotionMath {
     private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 }
 
+/** Keep the gesture surface still and move only the stage. Leaving the stage cancels pending skips. */
+internal suspend fun PointerInputScope.detectStageSwipe(
+    enabled: Boolean,
+    offset: Animatable<Float, AnimationVector1D>,
+    currentSong: () -> String,
+    reduceMotion: () -> Boolean,
+    onSkip: (forward: Boolean) -> Unit,
+) = coroutineScope {
+    if (!enabled) {
+        // Consume drags beyond touch slop so they cannot become taps.
+        detectHorizontalDragGestures { change, _ -> change.consume() }
+        return@coroutineScope
+    }
+    val threshold = 56.dp.toPx()
+    var settling: Job? = null
+    var song = currentSong()
+    var distance = 0f
+    var tracking = false
+    fun release(cancelled: Boolean) {
+        if (!tracking) return
+        tracking = false
+        val target = PlayerMotionMath.swipeTarget(distance, threshold, size.width.toFloat())
+        settling = launch {
+            val reduce = reduceMotion()
+            if (!cancelled && target != 0f && song == currentSong()) {
+                if (!reduce) offset.animateTo(target, Motion.tween(140, Motion.Accelerate))
+                if (song == currentSong()) {
+                    onSkip(target < 0f)
+                    // At a queue boundary the song may stay put. Return it from its original side.
+                    if (!reduce) {
+                        val changed = withTimeoutOrNull(300) { snapshotFlow(currentSong).first { it != song } }
+                        if (changed != null) offset.snapTo(-target)
+                    }
+                }
+            }
+            offset.animateTo(0f, Motion.tween(if (reduce) 0 else Motion.SHORT, Motion.Decelerate))
+        }
+    }
+    detectHorizontalDragGestures(
+        onDragStart = {
+            tracking = settling?.isActive != true
+            if (tracking) {
+                song = currentSong()
+                distance = 0f
+            }
+        },
+        onDragEnd = { release(false) },
+        onDragCancel = { release(true) },
+        onHorizontalDrag = { _, delta ->
+            if (tracking) {
+                val width = size.width.toFloat()
+                distance = (distance + delta).coerceIn(-width, width)
+                launch { offset.snapTo(distance) }
+            }
+        },
+    )
+}
+
 /** Drag-down state shared by the player content (which detects the gesture) and its host. */
 @Stable
 class PlayerDragState {
@@ -113,11 +192,31 @@ private class MorphShape(private val heightPx: Float, private val radiusPx: Floa
         Outline.Rounded(RoundRect(0f, 0f, size.width, heightPx.coerceAtMost(size.height), CornerRadius(radiusPx)))
 }
 
-/**
- * Hosts the full-screen player: opens by expanding from [source] (bounds in root coordinates of the
- * mini-player cover that was tapped), closes by shrinking back into it from wherever the drag
- * left it. A predictive back gesture pulls the player down with the finger; completing it closes.
- */
+internal class PlayerExpansion(val source: Rect?, val progress: () -> Float)
+
+internal val LocalPlayerExpansion = compositionLocalOf { PlayerExpansion(null) { 1f } }
+
+/** Measure the resting slot before transforming the artwork. Never scale text or controls. */
+@Composable
+internal fun Modifier.playerCoverMotion(transient: Boolean = false): Modifier {
+    val expansion = LocalPlayerExpansion.current
+    val origin = remember { mutableStateOf(Offset.Zero) }
+    return onPlaced { origin.value = it.positionInRoot() }.graphicsLayer {
+        val p = expansion.progress()
+        val source = expansion.source?.translate(-origin.value)
+        val frame = PlayerMotionMath.frame(p, source, size.width, size.height, 0f)
+        transformOrigin = TransformOrigin(0f, 0f)
+        scaleX = frame.scale
+        scaleY = frame.scale
+        translationX = frame.translationX
+        translationY = frame.translationY
+        alpha = frame.alpha * if (transient) 1f - PlayerMotionMath.contentAlpha(p) else 1f
+        clip = p < 1f
+        if (clip) shape = MorphShape(frame.clipHeight, frame.cornerRadius)
+    }
+}
+
+/** The host moves only for a drag or predictive back. Children follow the same expansion clock. */
 @Composable
 fun PlayerExpandHost(
     visible: Boolean,
@@ -155,27 +254,15 @@ fun PlayerExpandHost(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val w = constraints.maxWidth.toFloat()
-        val h = constraints.maxHeight.toFloat()
+    val expansion = remember(source) { PlayerExpansion(source) { progress.value } }
+    CompositionLocalProvider(LocalPlayerExpansion provides expansion) {
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val f = PlayerMotionMath.frame(progress.value, source, w, h, drag.offset.value)
-                    transformOrigin = TransformOrigin(0f, 0f)
-                    scaleX = f.scale
-                    scaleY = f.scale
-                    translationX = f.translationX
-                    translationY = f.translationY
-                    alpha = f.alpha
-                    if (progress.value < 1f || drag.offset.value > 0f) {
-                        val r = if (drag.offset.value > 0f) maxOf(f.cornerRadius, 28.dp.toPx()) else f.cornerRadius
-                        shape = MorphShape(f.clipHeight, r)
-                        clip = true
-                    } else {
-                        clip = false
-                    }
+                    translationY = drag.offset.value * progress.value
+                    clip = translationY > 0f
+                    if (clip) shape = MorphShape(size.height, 28.dp.toPx())
                 },
         ) {
             content()

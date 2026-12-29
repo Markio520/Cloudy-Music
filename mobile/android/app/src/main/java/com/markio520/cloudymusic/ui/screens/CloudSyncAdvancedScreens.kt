@@ -28,14 +28,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.Backup
-import com.markio520.cloudymusic.ui.icons.rounded.CloudSync
-import com.markio520.cloudymusic.ui.icons.rounded.History
-import com.markio520.cloudymusic.ui.icons.rounded.Restore
-import com.markio520.cloudymusic.ui.icons.rounded.Sync
-import com.markio520.cloudymusic.ui.icons.rounded.WarningAmber
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -66,16 +58,21 @@ import com.markio520.cloudymusic.core.CloudRestorePreview
 import com.markio520.cloudymusic.data.cloud.AutoSyncStatus
 import com.markio520.cloudymusic.data.cloud.BackupRestoreScope
 import com.markio520.cloudymusic.data.cloud.CloudSyncScopePrefs
+import com.markio520.cloudymusic.data.cloud.CloudSyncCoordinator
 import com.markio520.cloudymusic.data.cloud.FirstConnectPreview
 import com.markio520.cloudymusic.data.cloud.LocalBackupEntry
 import com.markio520.cloudymusic.data.cloud.PersonalBackupSnapshot
 import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.ThemePreference
-import com.markio520.cloudymusic.ui.components.CircularIconButton
+import com.markio520.cloudymusic.ui.components.PageTopBar
+import com.markio520.cloudymusic.ui.components.PageTitle
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.GroupCard
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
 import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import com.markio520.cloudymusic.ui.components.CloudySwitch
+import com.markio520.cloudymusic.ui.components.withSwitchFeedback
 import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.sideInsets
@@ -98,6 +95,7 @@ fun CloudSyncScopeAndAutoSection(
     onUpdateScope: (CloudSyncScopePrefs) -> Unit,
     onSyncNow: () -> Unit,
     onRestartSync: () -> Unit,
+    onOpenScope: () -> Unit,
     onOpenBackupRestore: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
@@ -135,7 +133,7 @@ fun CloudSyncScopeAndAutoSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
+                        imageVector = CloudyIcons.Warning,
                         contentDescription = null,
                         tint = c.dangerInk,
                         modifier = Modifier.size(18.dp),
@@ -178,7 +176,7 @@ fun CloudSyncScopeAndAutoSection(
                     CloudyPrimaryButton(
                         modifier = modifier,
                         label = if (syncing) "同步中…" else if (autoSyncStatus.needsRestart) "重新开始同步" else "立即重试",
-                        icon = Icons.Rounded.Sync,
+                        icon = CloudyIcons.Refresh,
                         enabled = !syncing,
                         onClick = { if (autoSyncStatus.needsRestart) confirmRestart = true else onSyncNow() },
                     )
@@ -188,43 +186,7 @@ fun CloudSyncScopeAndAutoSection(
 
         // Auto-Sync Policy & Status Card (C03)
         GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-            SyncActionRow(leading = { modifier ->
-                Row(
-                    modifier = modifier,
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CloudSync,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "自动同步策略",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.inkPrimary,
-                    )
-                }
-            }) { modifier ->
-                if (syncing) {
-                    Box(modifier, contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = c.accent,
-                        )
-                    }
-                } else {
-                    CloudySecondaryButton(
-                        label = "立即同步",
-                        modifier = modifier,
-                        icon = Icons.Rounded.Sync,
-                        onClick = onSyncNow,
-                    )
-                }
-            }
+            Text("自动同步", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
 
             Spacer(Modifier.height(12.dp))
 
@@ -263,127 +225,120 @@ fun CloudSyncScopeAndAutoSection(
             )
         }
 
-        // Core Sync Scope Card (C01 - Default On)
-        GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-            Text(
-                text = "曲库同步",
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = c.inkPrimary,
-            )
-            Spacer(Modifier.height(12.dp))
-
-            SyncToggleRow(
-                title = "我喜欢的音乐",
-                checked = scopePrefs.syncFavorites,
-                onCheckedChange = { onUpdateScope(scopePrefs.copy(syncFavorites = it)) },
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
-            SyncToggleRow(
-                title = "自建歌单",
-                checked = scopePrefs.syncPlaylists,
-                onCheckedChange = { onUpdateScope(scopePrefs.copy(syncPlaylists = it)) },
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
-            SyncToggleRow(
-                title = "曲目排序",
-                checked = scopePrefs.syncPlaylistOrder,
-                onCheckedChange = { onUpdateScope(scopePrefs.copy(syncPlaylistOrder = it)) },
-            )
+        val enabled = listOf(
+            scopePrefs.syncFavorites, scopePrefs.syncPlaylists, scopePrefs.syncPlaylistOrder,
+            scopePrefs.syncHistory, scopePrefs.syncProgress, scopePrefs.syncQueue,
+            scopePrefs.syncLyricOffsets, scopePrefs.syncSources, scopePrefs.syncPreferences,
+        ).count { it }
+        GroupCard(horizontalMargin = 0.dp) {
+            GroupRow("同步内容", value = "已选 $enabled 项", onClick = onOpenScope)
+            if (onOpenBackupRestore != null) {
+                GroupRow("备份与恢复", onClick = onOpenBackupRestore, divider = true)
+            }
         }
+    }
+}
 
-        // Extended & Cross-Device Scope Card (C01 - Privacy-First Default Off)
-        GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-            Text(
-                text = "更多同步",
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = c.inkPrimary,
-            )
-            Spacer(Modifier.height(12.dp))
-
-            SyncToggleRow(
-                title = "最近播放历史",
-                checked = scopePrefs.syncHistory,
-                onCheckedChange = { onUpdateScope(scopePrefs.copy(syncHistory = it)) },
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
-            SyncToggleRow(
-                title = "跨设备播放进度",
-                checked = scopePrefs.syncProgress,
-                onCheckedChange = { onUpdateScope(scopePrefs.copy(syncProgress = it)) },
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
-            SyncToggleRow(
-                title = "播放队列",
-                checked = scopePrefs.syncQueue,
-                onCheckedChange = { onUpdateScope(scopePrefs.copy(syncQueue = it)) },
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
-            SyncToggleRow(
-                title = "歌词时间轴偏移",
-                checked = scopePrefs.syncLyricOffsets,
-                onCheckedChange = { onUpdateScope(scopePrefs.copy(syncLyricOffsets = it)) },
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
-            SyncToggleRow(
-                title = "可移植音源列表",
-                checked = scopePrefs.syncSources,
-                onCheckedChange = { onUpdateScope(scopePrefs.copy(syncSources = it)) },
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
-            SyncToggleRow(
-                title = "外观与播放偏好",
-                checked = scopePrefs.syncPreferences,
-                onCheckedChange = { onUpdateScope(scopePrefs.copy(syncPreferences = it)) },
-            )
+@Composable
+internal fun CloudPage(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize().background(CloudyTheme.colors.background)) {
+        TopMistWash()
+        Column(Modifier.fillMaxSize().statusBarsPadding().sideInsets().navigationBarsPadding()) {
+            PageTopBar(onBack)
+            PageTitle(title, modifier = Modifier.padding(bottom = 14.dp))
+            content()
         }
+    }
+}
 
-        if (onOpenBackupRestore != null) {
-            GlassCard(
-                cornerRadius = CloudyCorners.Pane,
-                padding = 16.dp,
-                onClick = onOpenBackupRestore,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(c.accentSoft),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Backup,
-                                contentDescription = null,
-                                tint = c.accent,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "备份与恢复",
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.inkPrimary,
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = CloudyIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = c.inkMuted,
-                    )
-                }
+@Composable
+internal fun CloudSyncContentScreen(
+    scopePrefs: CloudSyncScopePrefs,
+    onUpdateScope: (CloudSyncScopePrefs) -> Unit,
+    bottomContentPadding: Dp,
+    onBack: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    CloudPage("同步内容", onBack) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = bottomContentPadding),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Core Sync Scope Card (C01 - Default On)
+            GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+                Text(
+                    text = "曲库同步",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.inkPrimary,
+                )
+                Spacer(Modifier.height(12.dp))
+
+                SyncToggleRow(
+                    title = "我喜欢的音乐",
+                    checked = scopePrefs.syncFavorites,
+                    onCheckedChange = { onUpdateScope(scopePrefs.copy(syncFavorites = it)) },
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
+                SyncToggleRow(
+                    title = "自建歌单",
+                    checked = scopePrefs.syncPlaylists,
+                    onCheckedChange = { onUpdateScope(scopePrefs.copy(syncPlaylists = it)) },
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
+                SyncToggleRow(
+                    title = "曲目排序",
+                    checked = scopePrefs.syncPlaylistOrder,
+                    onCheckedChange = { onUpdateScope(scopePrefs.copy(syncPlaylistOrder = it)) },
+                )
+            }
+
+            // Extended & Cross-Device Scope Card (C01 - Privacy-First Default Off)
+            GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+                Text(
+                    text = "更多同步",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.inkPrimary,
+                )
+                Spacer(Modifier.height(12.dp))
+
+                SyncToggleRow(
+                    title = "最近播放历史",
+                    checked = scopePrefs.syncHistory,
+                    onCheckedChange = { onUpdateScope(scopePrefs.copy(syncHistory = it)) },
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
+                SyncToggleRow(
+                    title = "跨设备播放进度",
+                    checked = scopePrefs.syncProgress,
+                    onCheckedChange = { onUpdateScope(scopePrefs.copy(syncProgress = it)) },
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
+                SyncToggleRow(
+                    title = "播放队列",
+                    checked = scopePrefs.syncQueue,
+                    onCheckedChange = { onUpdateScope(scopePrefs.copy(syncQueue = it)) },
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
+                SyncToggleRow(
+                    title = "歌词时间轴偏移",
+                    checked = scopePrefs.syncLyricOffsets,
+                    onCheckedChange = { onUpdateScope(scopePrefs.copy(syncLyricOffsets = it)) },
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
+                SyncToggleRow(
+                    title = "可移植音源列表",
+                    checked = scopePrefs.syncSources,
+                    onCheckedChange = { onUpdateScope(scopePrefs.copy(syncSources = it)) },
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = c.hairline)
+                SyncToggleRow(
+                    title = "外观与播放偏好",
+                    checked = scopePrefs.syncPreferences,
+                    onCheckedChange = { onUpdateScope(scopePrefs.copy(syncPreferences = it)) },
+                )
             }
         }
     }
@@ -400,7 +355,7 @@ internal fun BlockedSyncCard(items: List<Pair<String, String>>) {
                 .semantics { stateDescription = if (open) "已展开" else "已收起" }.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = c.warn, modifier = Modifier.size(19.dp))
+            Icon(CloudyIcons.Warning, contentDescription = null, tint = c.warn, modifier = Modifier.size(19.dp))
             Spacer(Modifier.width(8.dp))
             Text("${items.size} 项无法同步", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
             Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.rotate(if (open) 90f else 0f))
@@ -434,6 +389,7 @@ fun FirstConnectMergePreviewDialog(
     onDismiss: () -> Unit,
 ) {
     val c = CloudyTheme.colors
+    var expanded by remember(preview) { mutableStateOf(false) }
     var scope by remember(preview) { mutableStateOf(preview.selectedScope) }
 
     fun update(next: CloudSyncScopePrefs) {
@@ -442,7 +398,8 @@ fun FirstConnectMergePreviewDialog(
     }
 
     CloudyDialog(
-        title = "首次连接合并预览",
+        title = "首次同步",
+        subtitle = "合并前会自动创建本机恢复点。",
         onDismissRequest = onDismiss,
         confirmLabel = "创建恢复点并合并",
         onConfirm = { onConfirm(scope) },
@@ -452,33 +409,17 @@ fun FirstConnectMergePreviewDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            // Side-by-side counts comparison
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Column(
+                Modifier.fillMaxWidth().background(c.segTrack, RoundedCornerShape(14.dp)).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                CompareCountBox(
-                    title = "本机数据",
-                    lines = listOf(
-                        "收藏 ${preview.localFavoritesCount} 首",
-                        "歌单 ${preview.localPlaylistsCount} 个",
-                        "曲目 ${preview.localTracksCount} 首",
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-                CompareCountBox(
-                    title = "云端数据",
-                    lines = listOf(
-                        "收藏 ${preview.cloudFavoritesCount} 首",
-                        "歌单 ${preview.cloudPlaylistsCount} 个",
-                        if (preview.cloudHistoryCount > 0) "历史 ${preview.cloudHistoryCount} 首" else "历史 0 首",
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
+                SyncCounts("", "本机", "私人云")
+                SyncCounts("收藏歌曲", "${preview.localFavoritesCount} 首", "${preview.cloudFavoritesCount} 首")
+                SyncCounts("自建歌单", "${preview.localPlaylistsCount} 个", "${preview.cloudPlaylistsCount} 个")
             }
-
+            Spacer(Modifier.height(10.dp))
             // Scope checkboxes
             Text(
                 text = "同步范围",
@@ -507,31 +448,44 @@ fun FirstConnectMergePreviewDialog(
                 checked = scope.syncHistory,
                 onCheckedChange = { update(scope.copy(syncHistory = it)) },
             )
-            SyncToggleRow(
-                title = "跨设备播放进度",
-                checked = scope.syncProgress,
-                onCheckedChange = { update(scope.copy(syncProgress = it)) },
-            )
-            SyncToggleRow(
-                title = "播放队列",
-                checked = scope.syncQueue,
-                onCheckedChange = { update(scope.copy(syncQueue = it)) },
-            )
-            SyncToggleRow(
-                title = "歌词偏移",
-                checked = scope.syncLyricOffsets,
-                onCheckedChange = { update(scope.copy(syncLyricOffsets = it)) },
-            )
-            SyncToggleRow(
-                title = "音源启停状态",
-                checked = scope.syncSources,
-                onCheckedChange = { update(scope.copy(syncSources = it)) },
-            )
-            SyncToggleRow(
-                title = "外观与偏好设置",
-                checked = scope.syncPreferences,
-                onCheckedChange = { update(scope.copy(syncPreferences = it)) },
-            )
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (expanded) "收起同步选项" else "更多同步选项", color = c.inkSecondary,
+                    fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Icon(CloudyIcons.ChevronRight, null, tint = c.inkMuted,
+                    modifier = Modifier.size(16.dp).rotate(if (expanded) 90f else 0f))
+            }
+            if (expanded) {
+                Text("本机曲目 ${preview.localTracksCount} 首 · 云端历史 ${preview.cloudHistoryCount} 首",
+                    color = c.inkSecondary, fontSize = 13.sp)
+                SyncToggleRow(
+                    title = "跨设备播放进度",
+                    checked = scope.syncProgress,
+                    onCheckedChange = { update(scope.copy(syncProgress = it)) },
+                )
+                SyncToggleRow(
+                    title = "播放队列",
+                    checked = scope.syncQueue,
+                    onCheckedChange = { update(scope.copy(syncQueue = it)) },
+                )
+                SyncToggleRow(
+                    title = "歌词偏移",
+                    checked = scope.syncLyricOffsets,
+                    onCheckedChange = { update(scope.copy(syncLyricOffsets = it)) },
+                )
+                SyncToggleRow(
+                    title = "音源启停状态",
+                    checked = scope.syncSources,
+                    onCheckedChange = { update(scope.copy(syncSources = it)) },
+                )
+                SyncToggleRow(
+                    title = "外观与偏好设置",
+                    checked = scope.syncPreferences,
+                    onCheckedChange = { update(scope.copy(syncPreferences = it)) },
+                )
+            }
         }
     }
 }
@@ -558,6 +512,9 @@ fun CloudBackupRestoreScreen(
     onSelectLocalBackup: (LocalBackupEntry) -> Unit,
     onConfirmRestoreLocal: (LocalBackupEntry, BackupRestoreScope) -> Unit,
     onConfirmRestoreCloud: (BackupRestoreScope) -> Unit,
+    onImportBackup: () -> Unit = {},
+    onExportBackup: (LocalBackupEntry) -> Unit = {},
+    onDeleteBackup: (LocalBackupEntry) -> Unit = {},
     onDismissPreview: () -> Unit = {},
     bottomContentPadding: Dp = 32.dp,
 ) {
@@ -575,47 +532,15 @@ fun CloudBackupRestoreScreen(
             restoreSyncScope = false, restoreLibrary = false,
         ))
     }
+    var deleting by remember { mutableStateOf<LocalBackupEntry?>(null) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.background),
-    ) {
-        TopMistWash()
-
+    CloudPage("备份与恢复", onBack) {
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding().sideInsets()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(
-                start = 18.dp,
-                end = 18.dp,
-                top = 10.dp,
-                bottom = bottomContentPadding,
-            ),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Header
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularIconButton(
-                        icon = CloudyIcons.Back,
-                        contentDescription = "返回",
-                        onClick = onBack,
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "备份与恢复",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = c.inkPrimary,
-                        )
-                    }
-                }
-            }
 
             if (!statusMessage.isNullOrBlank() && selectedBackupPreview == null) {
                 item {
@@ -639,7 +564,7 @@ fun CloudBackupRestoreScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.CloudSync,
+                            imageVector = CloudyIcons.CloudSync,
                             contentDescription = null,
                             tint = c.accent,
                             modifier = Modifier.size(18.dp),
@@ -657,7 +582,7 @@ fun CloudBackupRestoreScreen(
                         leading = { modifier ->
                             CloudySecondaryButton(
                                 label = "同步配置到云端",
-                                icon = Icons.Rounded.Sync,
+                                icon = CloudyIcons.Refresh,
                                 enabled = cloudConnected && !busy,
                                 onClick = onSyncCloudProfileNow,
                                 modifier = modifier,
@@ -666,7 +591,7 @@ fun CloudBackupRestoreScreen(
                     ) { modifier ->
                         CloudyPrimaryButton(
                             label = "预览云端恢复",
-                            icon = Icons.Rounded.Restore,
+                            icon = CloudyIcons.Restore,
                             enabled = cloudConnected && !busy,
                             onClick = onPreviewCloudRestore,
                             modifier = modifier,
@@ -748,28 +673,23 @@ fun CloudBackupRestoreScreen(
 
             // Local Backups Header + Create Action
             item {
-                SyncActionRow(leading = { modifier ->
-                    Column(modifier) {
-                        Text(
-                            text = "本地备份与恢复点",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.inkPrimary,
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("本地备份与恢复点", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
+                    Text(
+                        "共 ${localBackups.size} 份 · 保留最近 ${CloudSyncCoordinator.LOCAL_BACKUP_LIMIT} 份",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.inkSecondary,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CloudySecondaryButton(
+                            label = "导入 JSON", enabled = !busy, onClick = onImportBackup,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         )
-                        Text(
-                            text = "共 ${localBackups.size} 份本地备份",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkSecondary,
+                        CloudyPrimaryButton(
+                            label = "立即备份", enabled = !busy, onClick = onCreateLocalBackup,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         )
                     }
-                }) { modifier ->
-                    CloudyPrimaryButton(
-                        label = "立即备份",
-                        icon = Icons.Rounded.Backup,
-                        enabled = !busy,
-                        onClick = onCreateLocalBackup,
-                        modifier = modifier,
-                    )
                 }
             }
 
@@ -782,7 +702,7 @@ fun CloudBackupRestoreScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.History,
+                                imageVector = CloudyIcons.Clock,
                                 contentDescription = null,
                                 tint = c.inkMuted,
                                 modifier = Modifier.size(28.dp),
@@ -829,9 +749,36 @@ fun CloudBackupRestoreScreen(
                                 onClick = null,
                             )
                         }
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CloudySecondaryButton(
+                                label = "导出备份", enabled = !busy, onClick = { onExportBackup(entry) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            )
+                            CloudySecondaryButton(
+                                label = "删除", enabled = !busy, isDanger = true, onClick = { deleting = entry },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+
+    deleting?.let { entry ->
+        CloudyDialog(
+            title = "删除这份备份？",
+            subtitle = "${entry.label} · ${formatSyncTimestamp(entry.createdAtMs)}",
+            onDismissRequest = { deleting = null },
+            confirmLabel = "确认删除",
+            confirmEnabled = !busy,
+            isDanger = true,
+            onConfirm = {
+                deleting = null
+                onDeleteBackup(entry)
+            },
+        ) {
+            Text("删除后无法撤销。当前曲库和已导出的文件会保留。", color = c.inkSecondary)
         }
     }
 
@@ -960,7 +907,7 @@ private fun SyncToggleRow(
     val c = CloudyTheme.colors
     Column(
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = withSwitchFeedback(onCheckedChange))
             .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.Center,
     ) {
@@ -993,11 +940,7 @@ private fun SyncMetricChip(
 ) {
     val c = CloudyTheme.colors
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(CloudyCorners.Card))
-            .background(c.hoverVeil)
-            .border(1.dp, c.hairline, RoundedCornerShape(CloudyCorners.Card))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier = modifier,
     ) {
         Text(
             text = label,
@@ -1017,32 +960,14 @@ private fun SyncMetricChip(
 }
 
 @Composable
-private fun CompareCountBox(
-    title: String,
-    lines: List<String>,
-    modifier: Modifier = Modifier,
-) {
+private fun SyncCounts(label: String, local: String, remote: String) {
     val c = CloudyTheme.colors
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(CloudyCorners.Card))
-            .background(c.hoverVeil)
-            .border(1.dp, c.hairline, RoundedCornerShape(CloudyCorners.Card))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = title,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = c.inkPrimary,
-        )
-        for (line in lines) {
-            Text(
-                text = line,
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-            )
+    val color = if (label.isEmpty()) c.inkSecondary else c.inkPrimary
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, color = color, fontSize = 14.sp, modifier = Modifier.weight(1.25f))
+        for (count in listOf(local, remote)) {
+            Text(count, color = color, fontSize = 14.sp, modifier = Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
     }
 }

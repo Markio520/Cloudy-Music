@@ -3,7 +3,13 @@ package com.markio520.cloudymusic.ui.theme
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Typeface
-import androidx.compose.ui.text.font.Font
+import android.provider.Settings
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.font.FontFamily
 import java.io.File
 import java.io.InputStream
@@ -15,21 +21,38 @@ val fontScaleChoices: List<Pair<Float, String>> = listOf(0.9f to "90%", 1f to "1
 
 private const val MAX_FONT_BYTES = 40L * 1024 * 1024
 
-/**
- * Looks of this device that have to be known before the first frame (and before the database is open).
- * A change takes effect when the activity is recreated.
- */
+internal val LocalUiPrefs = staticCompositionLocalOf<UiPrefs?> { null }
+
+/** Shared by the activity's recomposer and the settings rows, available before the database opens. */
 class UiPrefs(private val context: Context) {
     private val prefs = context.getSharedPreferences("ui_prefs", Context.MODE_PRIVATE)
+    private var currentMotion by mutableStateOf(MotionLevel.entries.firstOrNull { it.name == prefs.getString("motion", null) } ?: MotionLevel.FULL)
+    private var currentScale by mutableFloatStateOf(prefs.getFloat("font_scale", 1f))
+    internal var fontRevision by mutableIntStateOf(0)
+        private set
+    private var systemScale by mutableFloatStateOf(readSystemScale())
+
+    private fun readSystemScale() = runCatching {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    }.getOrDefault(1f).takeIf { it.isFinite() && it >= 0f } ?: 0f
+
+    internal fun refreshSystemScale() { systemScale = readSystemScale() }
+    internal val animationScale: Float get() = if (motion == MotionLevel.OFF) 0f else systemScale
 
     var motion: MotionLevel
-        get() = MotionLevel.entries.firstOrNull { it.name == prefs.getString("motion", null) } ?: MotionLevel.FULL
-        set(value) = prefs.edit().putString("motion", value.name).apply()
+        get() = currentMotion
+        set(value) {
+            prefs.edit().putString("motion", value.name).apply()
+            currentMotion = value
+        }
 
     /** On top of the system's font size. */
     var fontScale: Float
-        get() = prefs.getFloat("font_scale", 1f)
-        set(value) = prefs.edit().putFloat("font_scale", value).apply()
+        get() = currentScale
+        set(value) {
+            prefs.edit().putFloat("font_scale", value).apply()
+            currentScale = value
+        }
 
     /** File name of the imported font, "" for the system's. */
     val fontName: String get() = if (fontFile.isFile) prefs.getString("font_name", "").orEmpty() else ""
@@ -37,7 +60,7 @@ class UiPrefs(private val context: Context) {
     private val fontFile get() = File(context.filesDir, "fonts/ui_font")
 
     fun fontFamily(): FontFamily? =
-        if (fontName.isEmpty()) null else runCatching { FontFamily(Font(fontFile)) }.getOrNull()
+        if (fontName.isEmpty()) null else runCatching { Typeface.Builder(fontFile).build()?.let { FontFamily(it) } }.getOrNull()
 
     /** Copies a TrueType or OpenType file and uses it from now on. False, and nothing changes, when it is not one. */
     fun importFont(name: String, source: InputStream): Boolean {
@@ -62,12 +85,14 @@ class UiPrefs(private val context: Context) {
             return false
         }
         prefs.edit().putString("font_name", name.ifBlank { "自定义字体" }).apply()
+        fontRevision++
         return true
     }
 
     fun useSystemFont() {
         fontFile.delete()
         prefs.edit().remove("font_name").apply()
+        fontRevision++
     }
 }
 

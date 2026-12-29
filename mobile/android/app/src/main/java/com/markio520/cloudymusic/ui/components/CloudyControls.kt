@@ -22,6 +22,10 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -58,7 +62,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
@@ -84,7 +87,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import androidx.compose.ui.graphics.lerp
@@ -92,6 +94,8 @@ import androidx.compose.ui.layout.layout
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.inkOnAccent
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.runtime.SideEffect
@@ -109,14 +113,17 @@ import kotlinx.coroutines.launch
 fun CloudyMenuSheet(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
+    title: String = "更多操作",
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!expanded) return
     CloudySheet(onDismiss = onDismissRequest) {
-        Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
-            content = content,
-        )
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CloudyTheme.colors.inkPrimary,
+                modifier = Modifier.padding(bottom = 6.dp))
+            content()
+        }
     }
 }
 
@@ -132,16 +139,18 @@ fun CloudyMenuItem(
     val c = CloudyTheme.colors
     val tint = when {
         !enabled -> c.inkMuted
-        isDanger -> c.danger
-        selected -> c.accent
+        isDanger -> c.dangerInk
+        selected -> c.accentInk
         else -> c.inkPrimary
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) c.accentSoft else c.pillSurface)
+            .heightIn(min = 50.dp)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -153,12 +162,13 @@ fun CloudyMenuItem(
         )
         Text(
             text = label,
+            modifier = Modifier.weight(1f),
             fontSize = CloudyType.Body,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            lineHeight = 21.sp,
         )
+        if (selected && icon != CloudyIcons.Check) Icon(CloudyIcons.Check, null, tint = tint, modifier = Modifier.size(19.dp))
     }
 }
 
@@ -173,9 +183,8 @@ fun CloudyMenuDivider() {
 }
 
 /**
- * The one presentation every popup in the app uses (it is the play queue's): docked to the bottom
- * edge, full width, 26dp top corners, M3 drag handle, scrim, slide and swipe-to-dismiss, content up
- * to 580dp above the keyboard and the navigation bar. The fill is the queue's card colour made opaque,
+ * Action menus and lists dock to the bottom edge and stay above the keyboard.
+ * The fill is the queue's card colour made opaque,
  * so the page does not show through. [canDismiss] returning false keeps the sheet up (e.g. while a form is
  * being submitted), whichever way the user tries to close it. Short messages float above the topmost sheet.
  */
@@ -197,18 +206,17 @@ fun CloudySheet(
         confirmValueChange = { it != SheetValue.Hidden || dismissible() },
     )
     val scope = rememberCoroutineScope()
+    val shape = RoundedCornerShape(topStart = CloudyCorners.Dialog, topEnd = CloudyCorners.Dialog)
+    val fill = c.surface.compositeOver(c.background)
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (dismissible()) dismiss() },
         sheetState = sheetState,
-        containerColor = c.surface.compositeOver(c.background),
+        sheetMaxWidth = 640.dp,
+        containerColor = fill,
+        scrimColor = Color.Black.copy(alpha = 0.30f),
         contentColor = c.inkPrimary,
-        shape = RoundedCornerShape(topStart = CloudyCorners.Dialog, topEnd = CloudyCorners.Dialog),
-        dragHandle = {
-            Box {
-                BottomSheetDefaults.DragHandle()
-                SheetMessages()
-            }
-        },
+        shape = shape,
+        dragHandle = null,
         // Material's own back handling closes without asking confirmValueChange, so back is always handled here.
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
@@ -227,11 +235,13 @@ fun CloudySheet(
         }
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { window?.applySheetBars(c.isDark) }
+        SheetMessages()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
+                .padding(top = 10.dp)
                 .heightIn(max = 580.dp),
             content = content,
         )
@@ -269,7 +279,7 @@ fun SheetTrackHeader(
                             track.durationMs.takeIf { artistBadge == null && it > 0 }?.let { formatDuration(it) },
                         ).joinToString(" · "),
                         modifier = modifier,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                         color = c.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -281,7 +291,7 @@ fun SheetTrackHeader(
             PlainIconButton(
                 icon = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
                 contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
-                onClick = onToggleFavorite,
+                onClick = withTapFeedback(onToggleFavorite),
                 tint = if (isFavorite) c.accent else c.inkSecondary,
                 modifier = Modifier.heartBounce(isFavorite),
             )
@@ -348,33 +358,35 @@ fun CloudyTrackActionSheet(
     onRemove: (() -> Unit)? = null,
 ) {
     CloudySheet(onDismiss = onDismiss) {
-        SheetTrackHeader(
-            track = track,
-            isFavorite = isFavorite,
-            onToggleFavorite = onToggleFavorite?.let { toggle -> { onDismiss(); toggle() } },
-        )
-        SheetGroupDivider(first = true)
-        if (onPlayNow != null) {
-            SheetActionRow(CloudyIcons.Play, "立即播放", onClick = { onDismiss(); onPlayNow() })
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            SheetTrackHeader(
+                track = track,
+                isFavorite = isFavorite,
+                onToggleFavorite = onToggleFavorite?.let { toggle -> { onDismiss(); toggle() } },
+            )
+            SheetGroupDivider(first = true)
+            if (onPlayNow != null) {
+                SheetActionRow(CloudyIcons.Play, "立即播放", onClick = { onDismiss(); onPlayNow() })
+            }
+            if (onPlayNext != null) {
+                SheetActionRow(CloudyIcons.PlayNext, "下一首播放", onClick = { onDismiss(); onPlayNext() })
+            }
+            if (onAddToPlaylist != null) {
+                SheetActionRow(CloudyIcons.PlaylistAdd, "添加到歌单…", onClick = { onDismiss(); onAddToPlaylist() })
+            }
+            if (onRemove != null) {
+                SheetGroupDivider()
+                SheetActionRow(CloudyIcons.Trash, "从当前列表移除", danger = true, onClick = { onDismiss(); onRemove() })
+            }
+            Spacer(Modifier.height(16.dp))
         }
-        if (onPlayNext != null) {
-            SheetActionRow(CloudyIcons.PlayNext, "下一首播放", onClick = { onDismiss(); onPlayNext() })
-        }
-        if (onAddToPlaylist != null) {
-            SheetActionRow(CloudyIcons.PlaylistAdd, "添加到歌单…", onClick = { onDismiss(); onAddToPlaylist() })
-        }
-        if (onRemove != null) {
-            SheetGroupDivider()
-            SheetActionRow(CloudyIcons.Trash, "从当前列表移除", danger = true, onClick = { onDismiss(); onRemove() })
-        }
-        Spacer(Modifier.height(16.dp))
     }
 }
 
 /**
  * Confirmation / short form, shown in the shared [CloudySheet]: 18sp title, 12.5sp explanation of the
  * impact, capsule buttons (plain cancel + accent or red confirm). The content scrolls its own lists;
- * the buttons stay visible. Swiping down or back calls [onDismissRequest]; [onSecondary] is the left
+ * the buttons stay visible. Dismissing or going back calls [onDismissRequest]; [onSecondary] is the left
  * button when it means something else than closing.
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -391,26 +403,65 @@ fun CloudyDialog(
     canDismiss: () -> Boolean = { true },
     onBack: () -> Boolean = { false },
     onSecondary: () -> Unit = onDismissRequest,
+    docked: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
-    CloudySheet(onDismiss = onDismissRequest, canDismiss = canDismiss, onBack = onBack) {
-        Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp)) {
-            Text(
-                text = title,
-                fontSize = CloudyType.DialogTitle,
-                lineHeight = 25.sp,
-                fontWeight = FontWeight.Bold,
-                color = c.inkPrimary,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
+    val body: @Composable ColumnScope.() -> Unit = {
+        DialogBody(title, subtitle, confirmLabel, onConfirm, confirmEnabled, isDanger, dismissLabel, onSecondary, content)
+    }
+    if (docked) {
+        CloudySheet(onDismissRequest, canDismiss, onBack) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), content = body)
+        }
+        return
+    }
+    Dialog(
+        onDismissRequest = { if (canDismiss()) onDismissRequest() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false),
+    ) {
+        BackHandler { if (canDismiss() && !onBack()) onDismissRequest() }
+        Column(
+            Modifier.widthIn(max = 488.dp).fillMaxWidth().imePadding().padding(14.dp)
+                .heightIn(max = 620.dp).clip(RoundedCornerShape(CloudyCorners.Dialog))
+                .background(c.surface.compositeOver(c.background)).padding(20.dp),
+        ) {
+            SheetMessages()
+            body()
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.DialogBody(
+    title: String, subtitle: String?, confirmLabel: String, onConfirm: () -> Unit,
+    confirmEnabled: Boolean, isDanger: Boolean, dismissLabel: String?, onSecondary: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = CloudyTheme.colors
+    // Reserve the actions first. Very long titles and explanations can scroll independently
+    // of the form, whose own lists still need a bounded viewport.
+    BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+        val headerLimit = maxHeight * 0.6f
+        Column {
+            Column(Modifier.heightIn(max = headerLimit).verticalScroll(rememberScrollState())) {
                 Text(
-                    text = subtitle,
-                    fontSize = CloudyType.Secondary,
-                    lineHeight = 19.sp,
-                    color = c.inkSecondary,
+                    text = title,
+                    fontSize = CloudyType.DialogTitle,
+                    lineHeight = 25.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.inkPrimary,
                 )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = subtitle,
+                        fontSize = CloudyType.Secondary,
+                        lineHeight = 19.sp,
+                        color = c.inkSecondary,
+                    )
+                }
             }
             // Extra content gets 12dp of air only when it actually draws something.
             Column(
@@ -424,29 +475,29 @@ fun CloudyDialog(
                     },
                 content = content,
             )
-            // Keep the confirmation intact even when the two labels no longer fit side by side.
-            Spacer(Modifier.height(16.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (dismissLabel != null) {
-                    CloudySecondaryButton(
-                        label = dismissLabel,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        onClick = onSecondary,
-                    )
-                }
-                CloudyPrimaryButton(
-                    label = confirmLabel,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    onClick = onConfirm,
-                    enabled = confirmEnabled,
-                    isDanger = isDanger,
-                )
-            }
         }
+    }
+    // Keep the confirmation intact even when the two labels no longer fit side by side.
+    Spacer(Modifier.height(16.dp))
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (dismissLabel != null) {
+            CloudySecondaryButton(
+                label = dismissLabel,
+                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = onSecondary,
+            )
+        }
+        CloudyPrimaryButton(
+            label = confirmLabel,
+            modifier = Modifier.heightIn(min = 48.dp),
+            onClick = onConfirm,
+            enabled = confirmEnabled,
+            isDanger = isDanger,
+        )
     }
 }
 
@@ -612,6 +663,24 @@ fun CloudySecondaryButton(
     }
 }
 
+@Composable
+internal fun withTapFeedback(action: () -> Unit): () -> Unit {
+    val haptics = LocalHapticFeedback.current
+    return {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        action()
+    }
+}
+
+@Composable
+internal fun withSwitchFeedback(action: (Boolean) -> Unit): (Boolean) -> Unit {
+    val haptics = LocalHapticFeedback.current
+    return {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        action(it)
+    }
+}
+
 /**
  * Capsule toggle switch (mock `.switch`: 44×26dp, 22dp knob, accent mixed with 18% grey when on).
  */
@@ -646,7 +715,7 @@ fun CloudySwitch(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     role = Role.Switch,
-                    onValueChange = onCheckedChange,
+                    onValueChange = withSwitchFeedback(onCheckedChange),
                 ),
             )
             .padding(2.dp),
@@ -678,10 +747,11 @@ fun CloudyScrubBar(
     /** Spoken position, e.g. 「1:02 / 3:45」. */
     stateText: String = "",
     onValueChangeCancelled: () -> Unit = {},
+    buffered: () -> Float = { 0f },
 ) {
     // The gesture detectors live as long as the bar: always call the current song's callbacks.
     val change by rememberUpdatedState(onValueChange)
-    val finished by rememberUpdatedState(onValueChangeFinished)
+    val finished by rememberUpdatedState(withTapFeedback(onValueChangeFinished))
     val cancelled by rememberUpdatedState(onValueChangeCancelled)
     var isDragging by remember { mutableStateOf(false) }
     val thumbRadius by animateDpAsState(
@@ -756,6 +826,15 @@ fun CloudyScrubBar(
             size = Size(trackW, trackH),
             cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
         )
+        val bufferedX = startX + trackW * buffered().coerceIn(0f, 1f)
+        if (bufferedX > activeX) {
+            drawRoundRect(
+                color = activeColor.copy(alpha = 0.56f),
+                topLeft = Offset(startX, cy - trackH / 2f),
+                size = Size(bufferedX - startX, trackH),
+                cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+            )
+        }
         // Active track
         if (activeX > startX) {
             drawRoundRect(

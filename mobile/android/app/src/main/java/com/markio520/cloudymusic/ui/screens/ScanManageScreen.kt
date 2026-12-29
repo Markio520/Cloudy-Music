@@ -24,10 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.Key
-import com.markio520.cloudymusic.ui.icons.rounded.ToggleOff
-import com.markio520.cloudymusic.ui.icons.rounded.ToggleOn
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -107,6 +103,8 @@ fun ScanManageScreen(
     trackCount: Int = 0,
     losslessCount: Int? = 0,
     onOpenDuplicates: (() -> Unit)? = null,
+    onChangeMinFileSizeKb: (Int) -> Unit = {},
+    onPickExcludedFolder: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     var pendingRemoveFolder by remember { mutableStateOf<ScanFolderEntry?>(null) }
@@ -116,6 +114,7 @@ fun ScanManageScreen(
     var showCustomDurationDialog by rememberSaveable { mutableStateOf(false) }
     var customDurationInput by rememberSaveable { mutableStateOf(config.minDurationSec.toString()) }
     var showExcluded by rememberSaveable { mutableStateOf(false) }
+    var sizeInput by rememberSaveable { mutableStateOf<String?>(null) }
 
     Box(
         modifier = Modifier
@@ -238,6 +237,12 @@ fun ScanManageScreen(
                         },
                     )
                     GroupRow(
+                        title = "忽略小于",
+                        value = if (config.minFileSizeKb > 0) "${config.minFileSizeKb} KB" else "不限",
+                        onClick = { sizeInput = config.minFileSizeKb.toString() },
+                        divider = true,
+                    )
+                    GroupRow(
                         title = "排除的文件夹",
                         value = "${config.excludedFolders.size} 个",
                         chevron = false,
@@ -253,6 +258,11 @@ fun ScanManageScreen(
                         },
                     )
                     if (showExcluded) {
+                        GroupRow(
+                            title = "从系统选择排除目录…",
+                            leading = { Icon(CloudyIcons.Folder, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
+                            onClick = onPickExcludedFolder,
+                        )
                         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -344,6 +354,28 @@ fun ScanManageScreen(
         }
     }
 
+    sizeInput?.let { input ->
+        val kb = input.toIntOrNull()?.takeIf { it >= 0 }
+        CloudyDialog(
+            title = "最小文件大小",
+            onDismissRequest = { sizeInput = null },
+            confirmLabel = "保存",
+            confirmEnabled = kb != null,
+            onConfirm = {
+                kb?.let(onChangeMinFileSizeKb)
+                sizeInput = null
+            },
+        ) {
+            CloudyTextField(
+                value = input,
+                onValueChange = { sizeInput = it.filter(Char::isDigit) },
+                placeholder = "KB",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            Text("以 KB 为单位，填 0 表示不限。无法获取大小的文件会保留。", color = c.inkSecondary)
+        }
+    }
+
     // Custom min duration dialog
     if (showCustomDurationDialog) {
         val parsedSec = customDurationInput.trim().toIntOrNull()
@@ -421,14 +453,14 @@ private fun ScanFolderRow(
                     iconSize = 18.dp,
                     modifier = Modifier.size(48.dp),
                 )
-                CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }) {
+                CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }, title = "扫描选项") {
                     CloudyMenuItem(
                         label = if (entry.enabled) "停用扫描" else "启用扫描",
-                        icon = if (entry.enabled) Icons.Rounded.ToggleOff else Icons.Rounded.ToggleOn,
+                        icon = if (entry.enabled) CloudyIcons.ToggleOff else CloudyIcons.ToggleOn,
                         onClick = { menu = false; onToggleEnabled(!entry.enabled) },
                     )
                     if (!entry.permissionValid) {
-                        CloudyMenuItem(label = "重新授权…", icon = Icons.Rounded.Key, onClick = { menu = false; onReauthorize() })
+                        CloudyMenuItem(label = "重新授权…", icon = CloudyIcons.Key, onClick = { menu = false; onReauthorize() })
                     }
                     CloudyMenuItem(
                         label = "移除…",

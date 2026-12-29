@@ -67,6 +67,7 @@ fun DailyRoute(
         onBack = vm::closeOverlay,
         onPlayAll = { vm.playTracksFrom(tracks, 0, ListeningPlaySources.DAILY) },
         onRefreshBatch = vm.music::refreshDaily,
+        refreshing = vm.music.refreshingDaily.collectAsState().value,
         onPlayTrack = { _, index -> vm.tapSong(tracks, index) { vm.playTracksFrom(tracks, index, ListeningPlaySources.DAILY) } },
         onToggleFavorite = vm::toggleFavorite,
         onAddToPlaylist = onAdd,

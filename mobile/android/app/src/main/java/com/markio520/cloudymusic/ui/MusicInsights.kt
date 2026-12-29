@@ -162,6 +162,8 @@ class MusicInsights(
     fun feedbackArtistAction(undoAction: (() -> Unit)?) = feedbackActions.artistAction(undoAction)
     private val _daily = MutableStateFlow<List<RecommendedTrack>>(emptyList())
     val daily = _daily.asStateFlow()
+    private val _refreshingDaily = MutableStateFlow(false)
+    val refreshingDaily = _refreshingDaily.asStateFlow()
     private val _stats = MutableStateFlow<Map<String, TrackPlayStats>>(emptyMap())
     val stats = _stats.asStateFlow()
     private val _ledger = MutableStateFlow(ListeningLedgerSnapshot())
@@ -254,7 +256,12 @@ class MusicInsights(
         if (now < lastCheck || now >= nextCheck || ZoneId.systemDefault() != dailyZone) updateDaily()
     }
 
-    fun refreshDaily() = updateDaily(nextBatch = true)
+    fun refreshDaily() {
+        if (!ready || _refreshingDaily.value) return
+        _refreshingDaily.value = true
+        updateDaily(nextBatch = true)
+        dailyJob?.invokeOnCompletion { _refreshingDaily.value = false }
+    }
 
     private suspend fun pickFm(queue: List<TrackItem>, index: Int, initial: PlaybackUiState, revision: Long) = awaitFmBatch(
         initial, revision, { vm.playbackState.value }, { app.playback.controlRevision }, { prefs.value },

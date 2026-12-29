@@ -19,10 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.ContentCopy
-import com.markio520.cloudymusic.ui.icons.rounded.DownloadDone
-import com.markio520.cloudymusic.ui.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,11 +69,12 @@ fun TrackActionBottomSheet(
     onShareInfo: ((TrackItem) -> Unit)? = null,
     /** For songs whose source is gone. */
     onFindElsewhere: (() -> Unit)? = null,
+    onRemoveFromRecent: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     val canOpenArtist = onOpenArtist != null && track.artist.isNotBlank()
     val canOpenAlbum = onOpenAlbum != null && track.album.isNotBlank()
-    val hasRemoveGroup = (showRemoveFromPlaylist && onRemoveFromPlaylist != null) ||
+    val hasRemoveGroup = onRemoveFromRecent != null || (showRemoveFromPlaylist && onRemoveFromPlaylist != null) ||
         (showRemoveFromLibrary && onRemoveFromLibrary != null)
 
     // Mock 27: header with the red heart, then groups play / collect & share / look up / remove (red, last).
@@ -103,7 +100,7 @@ fun TrackActionBottomSheet(
             SheetActionRow(CloudyIcons.PlaylistAdd, "添加到歌单…", onClick = { onDismiss(); onAddToPlaylist() })
             if (!track.isLocal) {
                 SheetActionRow(
-                    if (isDownloaded) Icons.Rounded.DownloadDone else CloudyIcons.Download,
+                    if (isDownloaded) CloudyIcons.CheckCircle else CloudyIcons.Download,
                     if (isDownloaded) "已下载" else "下载",
                     onClick = { onDownload(); onDismiss() },
                 )
@@ -123,6 +120,9 @@ fun TrackActionBottomSheet(
 
             if (hasRemoveGroup) {
                 SheetGroupDivider()
+                if (onRemoveFromRecent != null) {
+                    SheetActionRow(CloudyIcons.Trash, "从最近播放移除", danger = true, onClick = { onRemoveFromRecent(); onDismiss() })
+                }
                 if (showRemoveFromPlaylist && onRemoveFromPlaylist != null) {
                     SheetActionRow(CloudyIcons.Trash, "从歌单移除", danger = true, onClick = { onRemoveFromPlaylist(); onDismiss() })
                 }
@@ -147,10 +147,10 @@ fun BatchActionBar(
     totalVisibleCount: Int,
     onToggleSelectAll: () -> Unit,
     onExit: () -> Unit,
-    onPlayNext: () -> Unit,
-    onAppendToQueue: () -> Unit,
-    onAddToPlaylist: () -> Unit,
-    onFavorite: () -> Unit,
+    onPlayNext: (() -> Unit)?,
+    onAppendToQueue: (() -> Unit)?,
+    onAddToPlaylist: (() -> Unit)?,
+    onFavorite: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onDownload: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
@@ -199,11 +199,11 @@ fun BatchActionBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val enabled = selectedCount > 0
-            BatchPill("下一首", enabled, onPlayNext)
-            BatchPill("加队尾", enabled, onAppendToQueue)
-            BatchPill("加歌单", enabled, onAddToPlaylist)
+            if (onPlayNext != null) BatchPill("下一首", enabled, onPlayNext)
+            if (onAppendToQueue != null) BatchPill("加队尾", enabled, onAppendToQueue)
+            if (onAddToPlaylist != null) BatchPill("加歌单", enabled, onAddToPlaylist)
             if (onMoveToPlaylist != null) BatchPill("移动到歌单", enabled, onMoveToPlaylist)
-            BatchPill(if (allFavorited) "取消喜欢" else "喜欢", enabled, onFavorite)
+            if (onFavorite != null) BatchPill(if (allFavorited) "取消喜欢" else "喜欢", enabled, onFavorite)
             if (onDownload != null) BatchPill("下载", enabled, onDownload)
             if (onRemove != null) BatchPill(removeLabel, enabled, onRemove, danger = true)
         }
@@ -316,8 +316,8 @@ fun PlaylistExportBottomSheet(
             }
 
             HorizontalDivider(color = c.hairline)
-            SheetActionItem(Icons.Rounded.Share, "分享歌单文件（CSV）") { onDismiss(); onShare(scope) }
-            SheetActionItem(Icons.Rounded.ContentCopy, "复制完整歌单为 M3U8 文本") {
+            SheetActionItem(CloudyIcons.Share, "分享歌单文件（CSV）") { onDismiss(); onShare(scope) }
+            SheetActionItem(CloudyIcons.Copy, "复制完整歌单为 M3U8 文本") {
                 onDismiss()
                 onCopyM3u8Text()
             }

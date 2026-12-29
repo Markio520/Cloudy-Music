@@ -4,6 +4,7 @@ package com.markio520.cloudymusic.ui.screens
 
 import androidx.compose.foundation.layout.heightIn
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.withTapFeedback
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
@@ -34,6 +35,8 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.data.recommend.RecommendedTrack
 import com.markio520.cloudymusic.data.scene.SceneSource
 import com.markio520.cloudymusic.model.TrackItem
+import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.AnimatedEqBars
 import com.markio520.cloudymusic.ui.components.CoverArt
@@ -116,6 +120,11 @@ fun DiscoverScreen(
     onOpenPrivateCloud: () -> Unit,
     /** Long-press on the scene / header opens 换场景. */
     onOpenScenePicker: () -> Unit = {},
+    onScan: () -> Unit = onAddMusic,
+    currentTrack: TrackItem? = null,
+    onContinue: (TrackItem) -> Unit = {},
+    onOpenMostPlayed: () -> Unit = {},
+    onOpenPlaylist: (PlaylistItem) -> Unit = {},
 ) {
     val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
@@ -192,7 +201,7 @@ fun DiscoverScreen(
                     val profile = ui.accountProfile
                     UserAvatar(
                         file = avatarFile,
-                        name = profile?.nickname?.ifBlank { profile.username }.orEmpty(),
+                        name = if (ui.cloudDevice == null) ui.localNickname else profile?.nickname?.ifBlank { profile.username }.orEmpty(),
                         size = 32.dp,
                         onClick = onOpenMine,
                         onClickLabel = "打开我的",
@@ -270,7 +279,45 @@ fun DiscoverScreen(
                 item(key = "home_scanning") { Spacer(Modifier.height(12.dp)) }
                 items(4) { TrackRowSkeleton(Modifier.padding(horizontal = 10.dp)) }
             } else {
-                item(key = "home_empty") { EmptyMusicLibrary(onAddMusic, onOpenPrivateCloud) }
+                item(key = "home_empty") { EmptyMusicLibrary(onAddMusic, onOpenPrivateCloud, onScan) }
+            }
+
+            val resume = currentTrack ?: ui.recentTracks.firstOrNull { it.playable }
+            if (resume != null) {
+                item(key = "home_continue") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)
+                            .clip(RoundedCornerShape(16.dp)).background(ink.copy(alpha = 0.07f))
+                            .clickable(role = Role.Button) { onContinue(resume) }.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CoverArt(resume.coverUri, 44.dp, cornerRadius = 10.dp, seed = resume.identityKey)
+                        Column(Modifier.weight(1f)) {
+                            Text(if (isPlaying) "正在播放" else "继续播放", color = sub, fontSize = 12.sp)
+                            Text(listOf(resume.title, resume.artist).filter { it.isNotBlank() }.joinToString(" · "), color = ink, fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(if (isPlaying) CloudyIcons.Wave else CloudyIcons.Play, null, tint = ink, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+            if (!libraryEmpty || ui.playlists.isNotEmpty()) {
+                item(key = "home_playlists") {
+                    Text("我的歌单", Modifier.padding(horizontal = 20.dp, vertical = 10.dp), color = ink,
+                        fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (!libraryEmpty) item {
+                            HomePlaylist("常听", home.anyCover, "most-played", ink, onOpenMostPlayed)
+                        }
+                        items(ui.playlists, key = { it.id }) { playlist ->
+                            HomePlaylist(playlist.name, playlist.coverUri, playlist.id, ink) { onOpenPlaylist(playlist) }
+                        }
+                    }
+                }
             }
 
             if (recentPlays.isNotEmpty()) {
@@ -315,6 +362,17 @@ fun DiscoverScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HomePlaylist(name: String, cover: String, seed: String, ink: Color, onClick: () -> Unit) {
+    Column(
+        Modifier.width(96.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        CoverArt(cover, 96.dp, cornerRadius = 12.dp, seed = seed, fallbackIcon = CloudyIcons.Playlist)
+        Text(name, fontSize = 14.sp, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -479,7 +537,7 @@ private fun RecentRow(
             Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .clickable(onClickLabel = if (isFavorite) "取消喜欢" else "喜欢", onClick = onToggleFavorite),
+                .clickable(onClickLabel = if (isFavorite) "取消喜欢" else "喜欢", onClick = withTapFeedback(onToggleFavorite)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

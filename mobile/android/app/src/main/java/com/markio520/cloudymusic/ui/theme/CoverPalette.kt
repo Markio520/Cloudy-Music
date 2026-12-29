@@ -11,8 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Generates serene, low-saturation ambient gradient colors and calibrated
- * light/dark dynamic accents from an album cover Bitmap
+ * Generates dark ambient gradients and light/dark accents from the strongest
+ * hue groups of an album cover Bitmap
  * (or a deterministic harmonic palette when no cover image is embedded).
  */
 data class AmbientPalette(
@@ -40,7 +40,7 @@ object CoverPaletteExtractor {
     }
 
     suspend fun load(context: Context, uri: String): AmbientPalette? = withContext(Dispatchers.IO) {
-        val request = ImageRequest.Builder(context).data(uri).size(128).allowHardware(false).build()
+        val request = ImageRequest.Builder(context).data(uri).size(128).allowHardware(false).crossfade(false).build()
         val image = context.imageLoader.execute(request).drawable as? BitmapDrawable
         extractFromBitmap(image?.bitmap)
     }
@@ -49,97 +49,51 @@ object CoverPaletteExtractor {
         if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
         val stepX = (bitmap.width / 12).coerceAtLeast(1)
         val stepY = (bitmap.height / 12).coerceAtLeast(1)
-        var rSum = 0L
-        var gSum = 0L
-        var bSum = 0L
-        var count = 0L
-        var vibrantR = 180
-        var vibrantG = 72
-        var vibrantB = 82
-        var bestScore = -1
-
-        var y = 0
-        while (y < bitmap.height) {
-            var x = 0
-            while (x < bitmap.width) {
-                val px = bitmap.getPixel(x, y)
-                // Transparent padding is not part of the art: sampling its RGB
-                // as black would darken the entire player and bias the accent.
-                val alpha = px ushr 24
-                if (alpha == 0) {
-                    x += stepX
-                    continue
-                }
-                val r = (px shr 16) and 0xFF
-                val g = (px shr 8) and 0xFF
-                val b = px and 0xFF
-                rSum += r * alpha
-                gSum += g * alpha
-                bSum += b * alpha
-                count += alpha
-                val maxC = maxOf(r, g, b)
-                val minC = minOf(r, g, b)
-                val sat = maxC - minC
-                val lum = (r * 299 + g * 587 + b * 114) / 1000
-                // Favor rich mid-tone colors for ambient glow & cover accent
-                val score = if (lum in 35..215) (sat * 2 + (128 - abs(lum - 120))) * alpha else 0
-                if (score > bestScore) {
-                    bestScore = score
-                    vibrantR = r
-                    vibrantG = g
-                    vibrantB = b
-                }
-                x += stepX
+        // Group by hue before averaging. Complementary colours must not cancel to grey.
+        val weights = FloatArray(12)
+        val hues = FloatArray(12)
+        val saturations = FloatArray(12)
+        val values = FloatArray(12)
+        val hsv = FloatArray(3)
+        var visible = false
+        for (y in 0 until bitmap.height step stepY) {
+            for (x in 0 until bitmap.width step stepX) {
+                val pixel = bitmap.getPixel(x, y)
+                val alpha = pixel ushr 24
+                if (alpha == 0) continue
+                visible = true
+                android.graphics.Color.colorToHSV(pixel, hsv)
+                val chroma = hsv[1] * hsv[2]
+                if (chroma < 0.06f) continue
+                val index = (hsv[0] / 30f).toInt().coerceIn(0, 11)
+                val weight = alpha * chroma
+                weights[index] += weight
+                hues[index] += hsv[0] * weight
+                saturations[index] += hsv[1] * weight
+                values[index] += hsv[2] * weight
             }
-            y += stepY
         }
-        if (count == 0L) return null
-        val avgR = (rSum / count).toInt()
-        val avgG = (gSum / count).toInt()
-        val avgB = (bSum / count).toInt()
-
-        // Clamp luminance softly so player foreground text always stays ultra-legible.
-        val p1 = Color(
-            red = (vibrantR * 0.52f / 255f).coerceIn(0.06f, 0.42f),
-            green = (vibrantG * 0.52f / 255f).coerceIn(0.06f, 0.42f),
-            blue = (vibrantB * 0.52f / 255f).coerceIn(0.08f, 0.48f),
-            alpha = 1f,
-        )
-        val p2 = Color(
-            red = (avgR * 0.30f / 255f).coerceIn(0.04f, 0.24f),
-            green = (avgG * 0.30f / 255f).coerceIn(0.04f, 0.24f),
-            blue = (avgB * 0.30f / 255f).coerceIn(0.05f, 0.28f),
-            alpha = 1f,
-        )
-        val base = Color(
-            red = (avgR * 0.08f / 255f).coerceIn(0.03f, 0.09f),
-            green = (avgG * 0.08f / 255f).coerceIn(0.03f, 0.09f),
-            blue = (avgB * 0.08f / 255f).coerceIn(0.04f, 0.11f),
-            alpha = 1f,
-        )
-
-        // Calibrate readable light & dark cover accent colors
-        val vr = vibrantR / 255f
-        val vg = vibrantG / 255f
-        val vb = vibrantB / 255f
-        val accentLight = Color(
-            red = (vr * 0.78f).coerceIn(0.14f, 0.80f),
-            green = (vg * 0.78f).coerceIn(0.14f, 0.72f),
-            blue = (vb * 0.78f).coerceIn(0.16f, 0.82f),
-            alpha = 1f,
-        )
-        val accentDark = Color(
-            red = (vr * 0.85f + 0.18f).coerceIn(0.32f, 0.94f),
-            green = (vg * 0.85f + 0.18f).coerceIn(0.32f, 0.90f),
-            blue = (vb * 0.85f + 0.18f).coerceIn(0.36f, 0.95f),
-            alpha = 1f,
-        )
+        if (!visible) return null
+        val main = weights.indices.maxBy { weights[it] }
+        if (weights[main] == 0f) {
+            // Monochrome artwork has no reliable hue.
+            return AmbientPalette(Color(0xFF404045), Color(0xFF25252A), Color(0xFF101013))
+        }
+        val second = weights.indices.filter { abs(it - main) in 2..10 }
+            .maxBy { weights[it] }.takeIf { weights[it] >= weights[main] * 0.18f } ?: main
+        fun tone(index: Int, saturation: Float, value: Float): Color {
+            val weight = weights[index]
+            val hue = hues[index] / weight
+            val sat = (saturations[index] / weight).coerceIn(0.36f, 0.84f)
+            return Color.hsv(hue.coerceIn(0f, 360f), sat * saturation, value)
+        }
+        val brightness = (values[main] / weights[main] * 0.48f).coerceIn(0.32f, 0.48f)
         return AmbientPalette(
-            primaryGlow = p1,
-            secondaryGlow = p2,
-            deepBase = base,
-            accentLight = accentLight,
-            accentDark = accentDark,
+            primaryGlow = tone(main, 1f, brightness),
+            secondaryGlow = tone(second, 0.88f, brightness * 0.63f),
+            deepBase = tone(main, 0.67f, 0.095f),
+            accentLight = tone(main, 1f, 0.72f),
+            accentDark = tone(main, 0.75f, 0.94f),
         )
     }
 }

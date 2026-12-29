@@ -104,7 +104,7 @@ fun PageTitle(
         verticalAlignment = Alignment.Bottom,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.displaySmall, color = c.inkPrimary, maxLines = 1)
+            Text(title, style = MaterialTheme.typography.displaySmall, color = c.inkPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     subtitle,

@@ -93,6 +93,7 @@ fun MusicDetail(
                         onBack = vm::closeOverlay, onOpenArtist = vm::openArtist, onPlayAlbum = playAll,
                         onToggleFavoriteAlbum = { vm.batchSmartToggleFavorite(it.allTracks) },
                         onDownloadAlbum = { vm.downloadTracks(it.allTracks) },
+                        onAddAllToPlaylist = onAddAll,
                         onPlayTrack = play, onToggleFavoriteTrack = vm::toggleFavorite,
                         onOpenRelatedAlbum = album, onPlayNext = vm::playNext, onAddToPlaylist = onAdd, onMore = onMore,
                         bottomContentPadding = bottomContentPadding,

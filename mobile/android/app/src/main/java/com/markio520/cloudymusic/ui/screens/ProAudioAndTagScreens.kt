@@ -1,5 +1,3 @@
-@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-
 package com.markio520.cloudymusic.ui.screens
 
 import androidx.compose.ui.text.AnnotatedString
@@ -7,7 +5,7 @@ import com.markio520.cloudymusic.ui.components.ArtistLine
 import com.markio520.cloudymusic.ui.components.SongTitleLine
 import com.markio520.cloudymusic.ui.components.BadgePlacement
 import com.markio520.cloudymusic.ui.components.CloudySheet
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.horizontalScroll
 import com.markio520.cloudymusic.ui.components.CloudySlider
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
@@ -33,14 +31,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.BluetoothAudio
-import com.markio520.cloudymusic.ui.icons.rounded.CheckCircle
-import com.markio520.cloudymusic.ui.icons.rounded.Headphones
-import com.markio520.cloudymusic.ui.icons.rounded.LibraryMusic
-import com.markio520.cloudymusic.ui.icons.rounded.RadioButtonUnchecked
-import com.markio520.cloudymusic.ui.icons.rounded.Speaker
-import com.markio520.cloudymusic.ui.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,11 +61,14 @@ import com.markio520.cloudymusic.data.audio.SmartDuplicateAnalyzer
 import com.markio520.cloudymusic.data.audio.SmartDuplicateGroup
 import com.markio520.cloudymusic.data.audio.VerifiedAudioInfo
 import com.markio520.cloudymusic.model.TrackItem
-import com.markio520.cloudymusic.ui.components.CircularIconButton
+import com.markio520.cloudymusic.ui.components.PlainIconButton
+import com.markio520.cloudymusic.ui.components.PageTitle
+import com.markio520.cloudymusic.ui.components.PageTopBar
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
 import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import com.markio520.cloudymusic.ui.components.CloudySwitch
+import com.markio520.cloudymusic.ui.components.withTapFeedback
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
@@ -127,7 +120,7 @@ fun ProAudioControlSheet(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Rounded.Tune,
+                        imageVector = CloudyIcons.Sliders,
                         contentDescription = null,
                         tint = c.accent,
                         modifier = Modifier.size(22.dp),
@@ -139,12 +132,11 @@ fun ProAudioControlSheet(
                         color = c.inkPrimary,
                     )
                 }
-                CircularIconButton(
+                PlainIconButton(
                     icon = CloudyIcons.Close,
                     contentDescription = "关闭",
                     onClick = onDismiss,
-                    size = 32.dp,
-                    iconSize = 16.dp,
+                    iconSize = 20.dp,
                 )
             }
 
@@ -211,6 +203,7 @@ fun ProAudioControlSheet(
                     style = MaterialTheme.typography.labelMedium,
                     color = c.inkSecondary,
                 )
+                Text("仅本地文件生效", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
                 Spacer(Modifier.height(6.dp))
                 DesktopSegmentedControl(
                     items = ReplayGainMode.entries.map { it to it.label },
@@ -311,6 +304,7 @@ fun ProAudioControlSheet(
                         color = c.accentInk,
                     )
                 }
+                Text("仅本地文件生效", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
                 CloudySlider(
                     value = crossfadeSec,
                     onValueChange = { sec ->
@@ -390,40 +384,16 @@ fun SmartDuplicateManagerScreen(
                 .statusBarsPadding().sideInsets()
                 .navigationBarsPadding(),
         ) {
-            // Top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularIconButton(
-                    icon = CloudyIcons.Back,
-                    contentDescription = "返回",
-                    onClick = onBack,
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "查重整理",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = c.inkPrimary,
-                    )
-                    Text(
-                        text = "发现 ${groups.size} 组",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.inkSecondary,
-                    )
-                }
-            }
+            PageTopBar(onBack)
+            PageTitle("查重整理", subtitle = "发现 ${groups.size} 组")
 
-            // 6-category filter chips; nothing to filter without results
-            if (groups.isNotEmpty()) FlowRow(
+            // Keep results visible even when large text would wrap each category onto its own line.
+            if (groups.isNotEmpty()) Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CategoryFilterChip(
                     label = "全部 (${groups.size})",
@@ -450,7 +420,7 @@ fun SmartDuplicateManagerScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = Icons.Rounded.LibraryMusic,
+                            imageVector = CloudyIcons.Library,
                             contentDescription = null,
                             tint = c.inkMuted,
                             modifier = Modifier.size(44.dp),
@@ -466,7 +436,7 @@ fun SmartDuplicateManagerScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (copies.isNotEmpty() && selectedCategory in setOf(null, DuplicateCategory.EXACT_FILE)) item(key = "copies") {
@@ -618,7 +588,7 @@ private fun DuplicateGroupCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        imageVector = if (isSelected) CloudyIcons.CheckCircle else CloudyIcons.Circle,
                         contentDescription = null,
                         tint = if (isSelected) c.accent else c.inkMuted,
                         modifier = Modifier.size(19.dp),
@@ -717,7 +687,7 @@ private fun SettingToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable(onClick = withTapFeedback { onCheckedChange(!checked) })
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -793,9 +763,9 @@ private fun CategoryFilterChip(
 }
 
 private fun deviceIcon(type: AudioOutputDeviceType): ImageVector = when (type) {
-    AudioOutputDeviceType.SPEAKER -> Icons.Rounded.Speaker
-    AudioOutputDeviceType.WIRED_HEADSET -> Icons.Rounded.Headphones
-    AudioOutputDeviceType.BLUETOOTH -> Icons.Rounded.BluetoothAudio
+    AudioOutputDeviceType.SPEAKER -> CloudyIcons.Speaker
+    AudioOutputDeviceType.WIRED_HEADSET -> CloudyIcons.Headphones
+    AudioOutputDeviceType.BLUETOOTH -> CloudyIcons.Bluetooth
 }
 
 private fun formatTrackTechMeta(track: TrackItem): String = buildString {

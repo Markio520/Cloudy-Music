@@ -28,13 +28,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.AutoAwesome
-import com.markio520.cloudymusic.ui.icons.rounded.MusicOff
-import com.markio520.cloudymusic.ui.icons.rounded.PersonOff
-import com.markio520.cloudymusic.ui.icons.rounded.RestartAlt
-import com.markio520.cloudymusic.ui.icons.rounded.ThumbDownOffAlt
-import com.markio520.cloudymusic.ui.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +50,8 @@ import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.data.recommend.RecommendationPreferences
 import com.markio520.cloudymusic.data.recommend.RecommendedTrack
 import com.markio520.cloudymusic.model.TrackItem
-import com.markio520.cloudymusic.ui.components.CircularIconButton
+import com.markio520.cloudymusic.ui.components.PageTitle
+import com.markio520.cloudymusic.ui.components.PageTopBar
 import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.TopMistWash
@@ -103,6 +97,7 @@ fun DailyRecommendScreen(
     dateDay: Int = java.time.LocalDate.now().dayOfMonth,
     onShufflePlay: (() -> Unit)? = null,
     bottomContentPadding: androidx.compose.ui.unit.Dp = 104.dp,
+    refreshing: Boolean = false,
 ) {
     val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
@@ -111,7 +106,11 @@ fun DailyRecommendScreen(
     var showMenu by remember { mutableStateOf(false) }
     val backdropCover = remember(recommendations) { recommendations.firstOrNull { it.track.coverUri.isNotBlank() }?.track?.coverUri.orEmpty() }
 
-    Box(
+    com.markio520.cloudymusic.ui.components.CloudyRefresh(
+        refreshing = refreshing,
+        onRefresh = onRefreshBatch,
+        enabled = recommendations.isNotEmpty(),
+        indicatorTop = DetailTopBarHeight,
         modifier = Modifier
             .fillMaxSize()
             .background(c.background),
@@ -184,7 +183,7 @@ fun DailyRecommendScreen(
             if (recommendations.isEmpty()) {
                 item(key = "daily_empty") {
                     EmptyStateView(
-                        icon = Icons.Rounded.AutoAwesome,
+                        icon = CloudyIcons.Sparkle,
                         title = "暂无可推荐的歌曲",
                         actionLabel = if (onScanLibrary != null) "扫描本地音乐" else null,
                         onAction = onScanLibrary,
@@ -228,7 +227,7 @@ fun DailyRecommendScreen(
                         onRefreshBatch()
                     })
                     if (onOpenPrefs != null) {
-                        CloudyMenuItem(label = "推荐偏好…", icon = Icons.Rounded.Tune, onClick = {
+                        CloudyMenuItem(label = "推荐偏好…", icon = CloudyIcons.Sliders, onClick = {
                             showMenu = false
                             onOpenPrefs()
                         })
@@ -303,28 +302,12 @@ fun RecommendationPrefsScreen(
                 .statusBarsPadding().sideInsets()
                 .navigationBarsPadding(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularIconButton(
-                    icon = CloudyIcons.Back,
-                    contentDescription = "返回",
-                    onClick = onBack,
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = "推荐偏好",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = c.inkPrimary,
-                )
-            }
+            PageTopBar(onBack)
+            PageTitle("推荐偏好")
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 40.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 40.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 // Switches card
@@ -363,7 +346,7 @@ fun RecommendationPrefsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.MusicOff,
+                                imageVector = CloudyIcons.MusicOff,
                                 contentDescription = null,
                                 tint = c.inkSecondary,
                                 modifier = Modifier.size(18.dp),
@@ -434,7 +417,7 @@ fun RecommendationPrefsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.PersonOff,
+                                imageVector = CloudyIcons.PersonOff,
                                 contentDescription = null,
                                 tint = c.inkSecondary,
                                 modifier = Modifier.size(18.dp),
@@ -508,7 +491,7 @@ fun RecommendationPrefsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.RestartAlt,
+                                    imageVector = CloudyIcons.Refresh,
                                     contentDescription = null,
                                     tint = c.danger,
                                     modifier = Modifier.size(17.dp),
@@ -580,13 +563,13 @@ private fun RecommendedTrackRow(
                     onAddToPlaylist()
                 })
                 if (onDislikeTrack != null) {
-                    CloudyMenuItem(label = "不喜欢这首歌", icon = Icons.Rounded.ThumbDownOffAlt, onClick = {
+                    CloudyMenuItem(label = "不喜欢这首歌", icon = CloudyIcons.Dislike, onClick = {
                         showMenu = false
                         onDislikeTrack()
                     })
                 }
                 if (onReduceArtist != null) {
-                    CloudyMenuItem(label = "减少推荐该歌手", icon = Icons.Rounded.PersonOff, onClick = {
+                    CloudyMenuItem(label = "减少推荐该歌手", icon = CloudyIcons.PersonOff, onClick = {
                         showMenu = false
                         onReduceArtist()
                     })

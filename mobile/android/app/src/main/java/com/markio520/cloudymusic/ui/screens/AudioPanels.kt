@@ -13,6 +13,7 @@ import com.markio520.cloudymusic.playback.AudioEffectManager
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.Text
@@ -119,6 +120,11 @@ internal fun EqualizerContent(
     onSetBalance: (Float) -> Unit,
 ) {
     val c = CloudyTheme.colors
+    // CloudySlider already dims its own track and thumb.
+    val controlsAlpha = if (state.enabled) 1f else 0.45f
+    val labelColor = c.inkPrimary.copy(alpha = c.inkPrimary.alpha * controlsAlpha)
+    val secondary = c.inkSecondary.copy(alpha = c.inkSecondary.alpha * controlsAlpha)
+    val valueColor = c.inkMuted.copy(alpha = c.inkMuted.alpha * controlsAlpha)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -126,6 +132,7 @@ internal fun EqualizerContent(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text("均衡器", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
+            if (!state.enabled) Text("已关闭", fontSize = 12.sp, color = c.inkSecondary)
             CloudySwitch(checked = state.enabled, onCheckedChange = onToggleEnabled)
         }
 
@@ -133,7 +140,8 @@ internal fun EqualizerContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .alpha(controlsAlpha)
+                    .horizontalScroll(rememberScrollState(), enabled = state.enabled),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AudioEffectPreset.entries.filter { it != AudioEffectPreset.CUSTOM }.forEach { preset ->
@@ -156,7 +164,7 @@ internal fun EqualizerContent(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(band.freqLabel, fontSize = 11.5.sp, color = c.inkSecondary, modifier = Modifier.width(56.dp))
+                        Text(band.freqLabel, fontSize = 11.5.sp, color = secondary, modifier = Modifier.width(56.dp))
                         CloudySlider(
                             value = band.levelMb.toFloat(),
                             onValueChange = { onSetBand(band.index, it.roundToInt()) },
@@ -167,7 +175,7 @@ internal fun EqualizerContent(
                         Text(
                             text = "${band.levelMb / 100}dB",
                             fontSize = 11.sp,
-                            color = c.inkMuted,
+                            color = valueColor,
                             modifier = Modifier.width(42.dp),
                         )
                     }
@@ -183,7 +191,7 @@ internal fun EqualizerContent(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("低音增强", fontSize = 13.sp, color = c.inkPrimary, modifier = Modifier.width(68.dp))
+                Text("低音增强", fontSize = 13.sp, color = labelColor, modifier = Modifier.width(68.dp))
                 CloudySlider(
                     value = state.bassBoostStrength.toFloat(),
                     onValueChange = { onSetBassBoost(it.roundToInt()) },
@@ -191,7 +199,7 @@ internal fun EqualizerContent(
                     enabled = state.enabled,
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                 )
-                Text("${state.bassBoostStrength / 10}%", fontSize = 11.5.sp, color = c.inkMuted, modifier = Modifier.width(40.dp))
+                Text("${state.bassBoostStrength / 10}%", fontSize = 11.5.sp, color = valueColor, modifier = Modifier.width(40.dp))
             }
         }
 
@@ -200,7 +208,7 @@ internal fun EqualizerContent(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("声道平衡", fontSize = 13.sp, color = c.inkPrimary, modifier = Modifier.width(68.dp))
+                Text("声道平衡", fontSize = 13.sp, color = labelColor, modifier = Modifier.width(68.dp))
                 CloudySlider(
                     value = state.channelBalance,
                     onValueChange = onSetBalance,
@@ -213,7 +221,7 @@ internal fun EqualizerContent(
                     state.channelBalance > 0.05f -> "右"
                     else -> "中"
                 }
-                Text(label, fontSize = 11.5.sp, color = c.inkMuted, modifier = Modifier.width(30.dp))
+                Text(label, fontSize = 11.5.sp, color = valueColor, modifier = Modifier.width(30.dp))
             }
         }
     }

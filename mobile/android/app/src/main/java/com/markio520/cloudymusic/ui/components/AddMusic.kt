@@ -31,18 +31,15 @@ import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 
-/**
- * Empty library (mock 29): 72dp accent-soft circle with a note, 18sp title, one line of help and a
- * single「添加音乐…」capsule that opens [AddMusicSheet] (which also offers 连接私人云).
- */
-@Suppress("UNUSED_PARAMETER")
+/** Go straight to scanning or cloud pairing. Keep the full import menu available below. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun EmptyMusicLibrary(onAddMusic: () -> Unit, onOpenPrivateCloud: () -> Unit) {
+fun EmptyMusicLibrary(onAddMusic: () -> Unit, onOpenPrivateCloud: () -> Unit, onScan: () -> Unit) {
     val c = CloudyTheme.colors
     Column(
         Modifier.fillMaxWidth().padding(
-            start = 32.dp,
-            end = 32.dp,
+            start = 16.dp,
+            end = 16.dp,
             top = if (LocalConfiguration.current.screenHeightDp < 680) 24.dp else 112.dp,
             bottom = 24.dp,
         ),
@@ -64,11 +61,21 @@ fun EmptyMusicLibrary(onAddMusic: () -> Unit, onOpenPrivateCloud: () -> Unit) {
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(20.dp))
-        CloudyPrimaryButton(label = "添加音乐…", icon = CloudyIcons.Add, onClick = onAddMusic, modifier = Modifier.heightIn(min = 48.dp))
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CloudyPrimaryButton("扫描本机音乐", onScan, Modifier.heightIn(min = 48.dp))
+            CloudySecondaryButton("连接私人云", onOpenPrivateCloud, Modifier.heightIn(min = 48.dp))
+        }
+        androidx.compose.material3.TextButton(onClick = onAddMusic, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("添加音乐…", color = c.inkSecondary)
+        }
     }
 }
 
-/** 「添加音乐」sheet (mock 29): five 60dp rows with a 36dp round plain icon and a one-line hint. */
+/** 「添加音乐」sheet: 60dp rows with a 36dp round plain icon and a one-line hint. */
 @Composable
 fun AddMusicSheet(
     onDismiss: () -> Unit,
@@ -77,6 +84,7 @@ fun AddMusicSheet(
     onAudio: () -> Unit,
     onPlaylist: () -> Unit,
     onCloud: () -> Unit,
+    onManageScan: () -> Unit,
 ) {
     val c = CloudyTheme.colors
     fun choose(action: () -> Unit) {
@@ -93,6 +101,7 @@ fun AddMusicSheet(
                 color = c.inkPrimary,
             )
             AddMusicRow("扫描本机音乐", "自动查找手机里的歌曲", CloudyIcons.Scan) { choose(onScan) }
+            AddMusicRow("扫描与排除管理", "选择扫描目录，过滤短音频和小文件", CloudyIcons.Sliders) { choose(onManageScan) }
             AddMusicRow("选择文件夹…", "只添加指定文件夹", CloudyIcons.Folder) { choose(onFolder) }
             AddMusicRow("选择歌曲…", "挑选单个文件", CloudyIcons.Note) { choose(onAudio) }
             AddMusicRow("导入歌单…", "M3U8 / CSV / JSON / TXT", CloudyIcons.PlaylistAdd) { choose(onPlaylist) }

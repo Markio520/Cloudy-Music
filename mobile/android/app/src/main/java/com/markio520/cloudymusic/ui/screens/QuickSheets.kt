@@ -12,7 +12,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.DpSize
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import com.markio520.cloudymusic.R
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -79,8 +81,9 @@ internal val widgetChoices: List<Pair<String, Class<out AppWidgetProvider>>> = l
     "大 · 4×2" to LargeCloudyWidgetProvider::class.java,
 )
 
-/** The block that sketches each size in the picker, in the order of [widgetChoices]. */
-private val widgetShapes = listOf(DpSize(48.dp, 24.dp), DpSize(80.dp, 24.dp), DpSize(80.dp, 44.dp))
+private val widgetPreviews = listOf(
+    R.drawable.widget_preview_small, R.drawable.widget_preview_medium, R.drawable.widget_preview_large,
+)
 
 /** Asks the launcher to place the widget. False when the launcher cannot do that. */
 internal fun requestPinWidget(context: Context, provider: Class<out AppWidgetProvider>): Boolean {
@@ -105,10 +108,11 @@ fun WidgetPickerSheet(onDismiss: () -> Unit, onUnsupported: () -> Unit) {
                         }.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.width(96.dp), contentAlignment = Alignment.CenterStart) {
-                        Box(
-                            Modifier.size(widgetShapes[index])
-                                .clip(RoundedCornerShape(8.dp)).background(c.accentSoft),
+                    Box(Modifier.width(114.dp), contentAlignment = Alignment.CenterStart) {
+                        Image(
+                            painter = painterResource(widgetPreviews[index]),
+                            contentDescription = null,
+                            modifier = Modifier.size(if (index == 0) 70.dp else 100.dp, 46.dp),
                         )
                     }
                     Text(label, fontSize = 15.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))

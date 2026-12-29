@@ -5,6 +5,8 @@ import com.markio520.cloudymusic.data.discovery.*
 import com.markio520.cloudymusic.model.AlbumSummary
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.model.mediaStoreAlbumId
+import com.markio520.cloudymusic.model.albumCredit
+import com.markio520.cloudymusic.model.isUnknownArtist
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -13,15 +15,19 @@ import kotlinx.coroutines.launch
 sealed interface MusicPage {
     data class Artist(val name: String) : MusicPage
     data class Album(val name: String, val artist: String, val mediaAlbumId: Long? = null) : MusicPage {
-        constructor(summary: AlbumSummary) : this(summary.name, summary.artist, summary.tracks.firstOrNull()?.mediaStoreAlbumId())
+        constructor(summary: AlbumSummary) : this(summary.name, summary.artist, summary.tracks.firstOrNull()?.editionId())
         constructor(detail: AlbumDetailModel) : this(detail.title, detail.albumArtist, detail.key.removePrefix("album:media:").toLongOrNull())
-        constructor(track: TrackItem) : this(track.album, track.artist, track.mediaStoreAlbumId()?.takeIf {
-            track.album.isNotBlank() && track.album != "未知专辑"
-        })
+        constructor(track: TrackItem) : this(track.album, track.albumCredit(), track.editionId())
     }
     data class Auto(val type: AutoSmartPlaylistType) : MusicPage
     data class Custom(val id: String) : MusicPage
 }
+
+private fun TrackItem.editionId() = mediaStoreAlbumId()?.takeIf {
+    albumArtist.trim().isUnknownArtist() && album.isNotBlank() && album != "未知专辑"
+}
+
+private fun String?.positiveTag() = this?.substringBefore('/')?.trim()?.toIntOrNull()?.takeIf { it > 0 }
 
 class DiscoveryLibrary(private val app: CloudyApp, private val vm: MainViewModel, private val scope: CoroutineScope) {
     private val storage = Dispatchers.IO.limitedParallelism(1)
@@ -66,16 +72,17 @@ class DiscoveryLibrary(private val app: CloudyApp, private val vm: MainViewModel
             val id = track.identityKey
             val entry = stats[id]
             val tag = tags[id]
+            val row = metadata.enrich(track)
             id to TrackListeningStats(
                 playCount = entry?.effectivePlayCount ?: 0,
                 lastPlayedAtMs = maxOf(entry?.lastPlayedAtMs ?: 0L, recent[id] ?: 0L),
                 favoritedAtMs = ui.favoriteTimes[id] ?: 0L,
                 recentRepeatCount = entry?.repeatCount ?: 0,
                 folderPath = metadata.folderPaths[id].orEmpty(),
-                discNumber = tag?.discNumber?.toIntOrNull() ?: 1,
-                trackNumber = tag?.trackNumber?.toIntOrNull() ?: metadata.trackNumbers[id] ?: 0,
-                albumArtist = tag?.albumArtist.orEmpty(),
-                year = tag?.year?.toIntOrNull() ?: 0,
+                discNumber = tag?.discNumber.positiveTag() ?: row.discNumber,
+                trackNumber = tag?.trackNumber.positiveTag() ?: row.trackNumber,
+                albumArtist = tag?.albumArtist.orEmpty().ifBlank { row.albumArtist },
+                year = tag?.year.positiveTag() ?: row.year,
             )
         }
         DiscoveryContext(ui.localTracks, ui.favoriteKeys, byId, downloads, ui.playlists, daily = daily.map { it.track })

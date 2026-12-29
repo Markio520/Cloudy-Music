@@ -23,8 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.MusicNote
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -314,7 +312,7 @@ private fun CoverFollowThumb(coverUri: String?, palette: AmbientPalette?) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
             CoverArt(coverUri = coverUri.orEmpty(), size = 44.dp, cornerRadius = CloudyCorners.Small, seed = "cover")
         } else {
-            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(24.dp))
+            Icon(CloudyIcons.Note, contentDescription = null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(24.dp))
         }
     }
 }

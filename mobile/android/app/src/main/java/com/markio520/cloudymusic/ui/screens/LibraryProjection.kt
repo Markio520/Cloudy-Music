@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.setValue
 import com.markio520.cloudymusic.data.local.CategorySortFilterPrefs
 import com.markio520.cloudymusic.data.local.MediaStoreExtraMetadata
@@ -66,15 +67,23 @@ internal data class LibraryRequest(
 @Composable
 internal fun rememberLibraryScroll(
     segment: String, loading: Boolean, filtering: Boolean, query: String = "",
+    folderPath: String = "",
 ): LazyListState {
     val songs = rememberLazyListState()
     val albums = rememberLazyListState()
     val artists = rememberLazyListState()
     val playlists = rememberLazyListState()
-    val folders = rememberLazyListState()
+    val folders = rememberSaveable(saver = mapSaver(
+        save = { states: MutableMap<String, LazyListState> ->
+            states.mapValues { (_, state) -> intArrayOf(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset) }
+        },
+        restore = { saved ->
+            saved.mapValues { (_, value) -> (value as IntArray).let { LazyListState(it[0], it[1]) } }.toMutableMap()
+        },
+    )) { mutableMapOf<String, LazyListState>() }
     val sources = rememberLazyListState()
     val results = if (filtering) {
-        rememberSaveable(segment, query, saver = LazyListState.Saver) { LazyListState() }
+        rememberSaveable(segment, query, folderPath, saver = LazyListState.Saver) { LazyListState() }
     } else null
     return when {
         loading -> remember { LazyListState() }
@@ -83,7 +92,7 @@ internal fun rememberLibraryScroll(
         segment == "albums" -> albums
         segment == "artists" -> artists
         segment == "playlists" -> playlists
-        segment == "folders" -> folders
+        segment == "folders" -> folders.getOrPut(folderPath) { LazyListState() }
         else -> sources
     }
 }

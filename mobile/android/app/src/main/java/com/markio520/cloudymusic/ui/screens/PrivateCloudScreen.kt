@@ -16,11 +16,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,18 +30,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.automirrored.rounded.Logout
-import com.markio520.cloudymusic.ui.icons.rounded.AddLink
-import com.markio520.cloudymusic.ui.icons.rounded.CloudDone
-import com.markio520.cloudymusic.ui.icons.rounded.Devices
-import com.markio520.cloudymusic.ui.icons.rounded.Key
-import com.markio520.cloudymusic.ui.icons.rounded.Restore
-import com.markio520.cloudymusic.ui.icons.rounded.Sync
-import com.markio520.cloudymusic.ui.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -69,7 +61,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
@@ -79,13 +70,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.HorizontalDivider
-import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.GroupCard
 import com.markio520.cloudymusic.ui.components.GroupRow
 import com.markio520.cloudymusic.ui.components.IconTile
-import com.markio520.cloudymusic.ui.components.PlainIconButton
 import com.markio520.cloudymusic.core.AuthorizedDevice
 import com.markio520.cloudymusic.data.cloud.ConflictCopyRecord
 import com.markio520.cloudymusic.data.cloud.RemoteContinuationInfo
@@ -93,14 +82,12 @@ import com.markio520.cloudymusic.ui.player.formatPlayerTime
 import androidx.compose.ui.text.style.TextOverflow
 import com.markio520.cloudymusic.model.SyncConflictNotice
 import com.markio520.cloudymusic.ui.MainUiState
-import com.markio520.cloudymusic.ui.components.CircularIconButton
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
 import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.components.GlassCard
-import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import java.text.SimpleDateFormat
@@ -136,6 +123,9 @@ fun PrivateCloudScreen(
     cloud: CloudActions,
 ) {
     val conflictCopies = cloud.conflicts
+    val listState = rememberLazyListState()
+    var showScope by rememberSaveable(ui.cloudVersion) { mutableStateOf(false) }
+    var previewCopy by remember(cloud, conflictCopies) { mutableStateOf<ConflictCopyRecord?>(null) }
     val syncAction = if (cloud.confirmed) onSyncNow else cloud::sync
     val c = CloudyTheme.colors
     var resetPrefill by rememberSaveable { mutableStateOf("" to "") } // server + user typed in the login form
@@ -172,32 +162,31 @@ fun PrivateCloudScreen(
         renameDeviceTarget = null
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.background),
-    ) {
-        TopMistWash()
+    @Composable
+    fun Overview(content: @Composable () -> Unit) {
+        com.markio520.cloudymusic.ui.components.CloudyRefresh(
+            refreshing = ui.isSyncing,
+            enabled = ui.cloudDevice != null && !ui.isCloudBusy && !cloud.busy,
+            onRefresh = syncAction,
+        ) {
+            CloudPage(if (ui.cloudDevice == null) "连接私人云" else "私人云", onBack, content)
+        }
+    }
 
+    val copy = previewCopy
+    if (showScope && ui.cloudDevice != null) {
+        BackHandler { showScope = false }
+        CloudSyncContentScreen(cloud.prefs, cloud::update, bottomContentPadding) { showScope = false }
+    } else if (copy != null && ui.cloudDevice != null) {
+        BackHandler { previewCopy = null }
+        CloudCopyPreview(copy, cloud::previewCopy, bottomContentPadding) { previewCopy = null }
+    } else Overview {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding().sideInsets()
-                .navigationBarsPadding()
-                .imePadding(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 0.dp, bottom = bottomContentPadding),
+            state = listState,
+            modifier = Modifier.fillMaxSize().imePadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item(key = "head") {
-                Column {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).offset(x = (-12).dp), verticalAlignment = Alignment.CenterVertically) {
-                        PlainIconButton(icon = CloudyIcons.Back, contentDescription = "返回", onClick = onBack)
-                    }
-                    if (ui.cloudDevice != null) {
-                        Text("私人云", style = MaterialTheme.typography.displaySmall, color = c.inkPrimary)
-                    }
-                }
-            }
 
             if (ui.cloudDevice == null) {
                 item(key = "pairing") {
@@ -215,7 +204,7 @@ fun PrivateCloudScreen(
             } else {
                 val profile = ui.accountProfile
                 item {
-                    ConnectedCloudIdentity(ui, cloud.confirmed, cloud.busy, cloud.status.lastSyncAtMs, syncAction, onRefreshProfile)
+                    ConnectedCloudIdentity(ui, cloud.confirmed, cloud.busy, cloud.status.lastSyncAtMs, syncAction, onRefreshProfile, onLogout)
                 }
 
                 cloud.continuation?.let { info ->
@@ -239,6 +228,7 @@ fun PrivateCloudScreen(
                         onUpdateScope = cloud::update,
                         onSyncNow = syncAction,
                         onRestartSync = cloud::restartSync,
+                        onOpenScope = { showScope = true },
                         onOpenBackupRestore = cloud::openBackup,
                     )
                 }
@@ -265,7 +255,7 @@ fun PrivateCloudScreen(
                 // C05: Sync Conflict Copies (recoverable without data loss)
                 if (conflictCopies.isNotEmpty()) {
                     item(key = "conflict_copies_card") {
-                        ConnectedCloudCopies(conflictCopies, cloud::restoreCopy, { discardCopy = it })
+                        ConnectedCloudCopies(conflictCopies, cloud::restoreCopy, { discardCopy = it }, { previewCopy = it })
                     }
                 }
 
@@ -371,19 +361,29 @@ fun PrivateCloudScreen(
         @Suppress("DEPRECATION")
         val clipboard = LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
         var copied by remember(inv) { mutableStateOf("") }
+        val base = inv.link.substringBefore('#')
+        val pinned = "/pin/" in base
+        val code = inv.code.takeUnless { pinned }.orEmpty()
         CloudyDialog(
-            title = "新设备配对码",
-            subtitle = "5 分钟内有效",
+            title = "添加新设备",
+            subtitle = "仅限使用一次，5 分钟内有效。",
             onDismissRequest = onDismissDeviceInvite,
             confirmLabel = "完成",
             dismissLabel = null,
             onConfirm = onDismissDeviceInvite,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("6 位短期码：${inv.code}", style = MaterialTheme.typography.headlineMedium, color = c.accent)
-                Text("配对链接：${inv.link}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("配对码" to inv.code, "链接" to inv.link).forEach { (label, text) ->
+                Text("服务器地址", color = c.inkSecondary)
+                Text(base.substringBefore("/pin/"), color = c.inkPrimary)
+                if (code.isNotBlank()) {
+                    Text("六位配对码", color = c.inkSecondary)
+                    Text(code.chunked(3).joinToString(" "), style = MaterialTheme.typography.headlineMedium, color = c.inkPrimary)
+                } else {
+                    Text("请在新设备上使用完整邀请链接，以验证服务器身份。", color = c.inkSecondary)
+                }
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("配对码" to code, "链接" to inv.link).forEach { (label, text) ->
                         if (text.isNotBlank()) CloudySecondaryButton(
                             label = if (copied == label) "已复制" else "复制$label",
                             onClick = {
@@ -528,7 +528,7 @@ internal fun ContinuationPrompt(
     val title = info.song.title.ifBlank { "未知歌曲" }
     val position = formatPlayerTime(info.positionMs)
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("跨设备续播 · $position", style = MaterialTheme.typography.labelLarge, color = c.inkSecondary)
+        Text("跨设备续播 · $position", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"), color = c.inkSecondary)
         Text(
             listOf(title, info.song.artist).filter { it.isNotBlank() }.joinToString(" · "),
             style = MaterialTheme.typography.titleMedium, color = c.inkPrimary,
@@ -649,12 +649,6 @@ internal fun pairingInvite(text: String): String =
 @Composable
 private fun PairCodeField(value: String, imeAction: ImeAction, onDone: () -> Unit, onValueChange: (String) -> Unit) {
     val c = CloudyTheme.colors
-    val digitsOnly = value.all { it.isDigit() } && value.length <= 6
-    if (!digitsOnly) {
-        CloudyTextField(value = value, onValueChange = onValueChange, placeholder = "粘贴邀请链接或 6 位码", leadingIcon = CloudyIcons.Link,
-            keyboardOptions = loginKeyboard(KeyboardType.Uri, imeAction), keyboardActions = KeyboardActions(onDone = { onDone() }))
-        return
-    }
     var focused by remember { mutableStateOf(false) }
     androidx.compose.foundation.text.BasicTextField(
         value = value,
@@ -707,42 +701,25 @@ internal fun CloudPairingSection(
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var loginTab by rememberSaveable { mutableIntStateOf(0) }
     var inviteInput by remember { mutableStateOf("") }
+    var useLink by remember { mutableStateOf(false) }
+    var linkInput by remember { mutableStateOf("") }
     var baseUrlInput by rememberSaveable { mutableStateOf("") }
     var usernameInput by rememberSaveable { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        Text("同步收藏和歌单，离线也能听歌。", color = c.inkSecondary, fontSize = CloudyType.Value)
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(CloudyCorners.Pane)).background(c.surface)
+                .clickable(enabled = !isBusy, onClick = onOpenQrScanner).padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier.size(72.dp).clip(CircleShape).background(c.accentSoft),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(CloudyIcons.Cloud, contentDescription = null, tint = c.accent, modifier = Modifier.size(32.dp))
+            Icon(CloudyIcons.Scan, null, tint = c.accent, modifier = Modifier.size(48.dp)
+                .background(c.accentSoft, RoundedCornerShape(15.dp)).padding(11.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("扫码配对", color = c.inkPrimary, fontWeight = FontWeight.Bold)
+                Text("扫描 Cloudy Server 上的二维码", color = c.inkSecondary, fontSize = CloudyType.Secondary)
             }
-            Spacer(Modifier.height(16.dp))
-            Text("连接私人云", style = MaterialTheme.typography.headlineMedium, color = c.inkPrimary)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "在手机和电脑间同步收藏、歌单和排序。\n不连接也能完整离线使用。",
-                fontSize = CloudyType.Value,
-                lineHeight = 21.sp,
-                color = c.inkSecondary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(22.dp))
-            CloudyPrimaryButton(label = "扫码配对", icon = CloudyIcons.Scan, enabled = !isBusy, onClick = onOpenQrScanner,
-                modifier = Modifier.heightIn(min = 48.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                HorizontalDivider(Modifier.weight(1f), thickness = 1.dp, color = c.hairline)
-                Text("或手动配对", style = MaterialTheme.typography.bodyMedium, color = c.inkMuted)
-                HorizontalDivider(Modifier.weight(1f), thickness = 1.dp, color = c.hairline)
-            }
+            Icon(CloudyIcons.ChevronRight, null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
         }
         DesktopSegmentedControl(
             items = listOf(0 to "配对码", 1 to "账号登录"),
@@ -761,43 +738,46 @@ internal fun CloudPairingSection(
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (loginTab == 0) {
-                var nothingToPaste by remember { mutableStateOf(false) }
-                val shortCode = inviteInput.trim().matches(Regex("[0-9]{6}"))
-                val isLink = inviteInput.contains("://")
-                val canPair = !isBusy && (isLink || (shortCode && serverUrl.isNotBlank()))
-                val pair = {
-                    keyboard?.hide()
-                    onPair(if (shortCode) "$serverUrl#${inviteInput.trim()}" else inviteInput.trim())
+                val link = pairingInvite(linkInput).takeIf { it.contains("://") }
+                val canPair = !isBusy && if (useLink) link != null else
+                    (inviteInput.matches(Regex("[0-9]{6}")) && serverUrl.isNotBlank())
+                val pair: () -> Unit = {
+                    if (canPair) {
+                        keyboard?.hide()
+                        onPair(if (useLink) link.orEmpty() else "$serverUrl#$inviteInput")
+                    }
                 }
-                val submitPair = { if (canPair) pair() }
-                PairCodeField(value = inviteInput, imeAction = if (isLink) ImeAction.Done else ImeAction.Next, onDone = submitPair) {
-                    nothingToPaste = false
-                    inviteInput = it
-                }
-                val clipboard = LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
-                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    Text(
-                        text = if (nothingToPaste) "剪贴板里没有配对码或链接" else "",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.dangerInk,
-                        modifier = Modifier.weight(1f),
+                if (useLink) {
+                    CloudyTextField(
+                        value = linkInput, onValueChange = { linkInput = it }, placeholder = "完整邀请链接",
+                        leadingIcon = CloudyIcons.Link, keyboardOptions = loginKeyboard(KeyboardType.Uri, ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { pair() }),
                     )
-                    CloudySecondaryButton(label = "粘贴", modifier = Modifier.heightIn(min = 48.dp), enabled = !isBusy, onClick = {
-                        val copied = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
-                        val invite = pairingInvite(copied?.toString().orEmpty())
-                        nothingToPaste = invite.isEmpty()
-                        if (invite.isNotEmpty()) inviteInput = invite
-                    })
-                }
-                if (!isLink) {
+                    if (linkInput.isNotEmpty() && link == null) {
+                        Text("请输入有效的完整邀请链接", color = c.dangerInk, fontSize = CloudyType.Secondary)
+                    }
+                } else {
+                    Text("服务器地址", fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
                     CloudyTextField(
                         value = baseUrlInput,
-                        onValueChange = { baseUrlInput = it },
-                        placeholder = "服务器地址",
+                        onValueChange = { raw ->
+                            val parsed = pairingInvite(raw)
+                            if (parsed.contains("://")) {
+                                useLink = true
+                                linkInput = parsed
+                            } else baseUrlInput = raw
+                        },
+                        placeholder = "例如 https://cloud.example.org",
                         leadingIcon = CloudyIcons.Globe,
-                        keyboardOptions = loginKeyboard(KeyboardType.Uri, ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { submitPair() }),
+                        keyboardOptions = loginKeyboard(KeyboardType.Uri, ImeAction.Next),
                     )
+                    Text("六位配对码", fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+                    PairCodeField(inviteInput, ImeAction.Done, pair) {
+                        if (it.contains("://")) {
+                            useLink = true
+                            linkInput = it
+                        } else inviteInput = it
+                    }
                 }
                 CloudyPrimaryButton(
                     label = if (isBusy) "连接中…" else "确认配对",
@@ -805,6 +785,17 @@ internal fun CloudPairingSection(
                     onClick = pair,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 )
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !isBusy) {
+                        keyboard?.hide()
+                        useLink = !useLink
+                    },
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(CloudyIcons.Link, null, tint = c.accentInk, modifier = Modifier.size(16.dp))
+                    Text(if (useLink) "使用六位配对码" else "使用完整邀请链接", color = c.accentInk)
+                }
             } else {
                 val canLogin = !isBusy && serverUrl.isNotBlank() && passwordError(usernameInput, passwordInput) == null
                 val login = {
@@ -876,10 +867,29 @@ internal fun ConnectedCloudIdentity(
     statusLastSync: Long,
     syncAction: () -> Unit,
     onRefreshProfile: () -> Unit,
+    onSwitchServer: suspend () -> String?,
 ) {
     val c = CloudyTheme.colors
     val profile = ui.accountProfile
     val device = ui.cloudDevice ?: return
+    var switching by remember(device, ui.cloudVersion) { mutableStateOf(false) }
+    val canSwitch = !ui.isSyncing && !ui.isCloudBusy && !busy
+    if (switching) {
+        CloudForm(
+            title = "切换服务器？",
+            subtitle = displayBase(device.base),
+            onDismissRequest = { switching = false },
+            confirmLabel = "退出并切换",
+            validation = if (canSwitch) null else "正在处理私人云请求，请稍后重试",
+            submit = onSwitchServer,
+        ) {
+            Text(
+                "退出当前服务器后，可扫码配对或登录其他服务器。本地音乐、收藏和歌单会保留。同步设置将重置，本次连接的冲突副本和合并前清单将清除，请先恢复需要保留的副本。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.inkSecondary,
+            )
+        }
+    }
     GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -889,7 +899,7 @@ internal fun ConnectedCloudIdentity(
                     .background(c.emerald.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = c.emerald, modifier = Modifier.size(24.dp))
+                Icon(CloudyIcons.CloudDone, contentDescription = null, tint = c.emerald, modifier = Modifier.size(24.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -921,12 +931,16 @@ internal fun ConnectedCloudIdentity(
         val syncLabel = if (!confirmed) "尚未同步" else if (lastSync > 0L) {
             "上次同步：${SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(lastSync))}"
         } else "尚未同步"
-        Text(syncLabel, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-        Spacer(Modifier.height(12.dp))
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(syncLabel, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+            androidx.compose.material3.TextButton(
+                onClick = { switching = true }, enabled = canSwitch, modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("切换服务器", color = if (canSwitch) c.accentInk else c.inkMuted) }
+        }
         SyncActionRow(equalButtons = true, leading = { button ->
             CloudyPrimaryButton(
                 label = if (ui.isSyncing || busy) "处理中…" else if (confirmed) "立即双向同步" else "预览合并",
-                icon = Icons.Rounded.Sync,
+                icon = CloudyIcons.Refresh,
                 enabled = !ui.isSyncing && !busy,
                 onClick = syncAction,
                 modifier = button,
@@ -938,15 +952,67 @@ internal fun ConnectedCloudIdentity(
 }
 
 @Composable
+internal fun CloudCopyPreview(
+    record: ConflictCopyRecord,
+    load: suspend (ConflictCopyRecord) -> List<String?>,
+    bottomContentPadding: Dp,
+    onBack: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    var rows by remember(record) { mutableStateOf<List<String?>?>(null) }
+    var failed by remember(record) { mutableStateOf(false) }
+    LaunchedEffect(record) {
+        try {
+            rows = load(record)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    CloudPage("副本预览", onBack) {
+        val songs = rows
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomContentPadding),
+        ) {
+            item {
+                Text(record.title.ifBlank { "冲突副本" }, style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
+                Text(
+                    when {
+                        failed -> "暂时无法读取副本，请返回后重试"
+                        songs == null -> "正在读取副本…"
+                        songs.isEmpty() -> "这份副本没有歌曲"
+                        else -> "共 ${songs.size} 首"
+                    },
+                    Modifier.padding(vertical = 12.dp), color = c.inkSecondary,
+                )
+            }
+            if (songs != null) items(songs.size) { index ->
+                val song = songs[index]
+                Text(
+                    "${index + 1}   ${song ?: "歌曲已不在本机曲库"}",
+                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    color = if (song == null) c.inkMuted else c.inkPrimary,
+                )
+                HorizontalDivider(color = c.hairline)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ConnectedCloudCopies(
     conflictCopies: List<ConflictCopyRecord>,
     onRestore: (ConflictCopyRecord) -> Unit,
     onDiscard: (ConflictCopyRecord) -> Unit,
+    onPreview: (ConflictCopyRecord) -> Unit,
 ) {
     val c = CloudyTheme.colors
     GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = c.warn, modifier = Modifier.size(19.dp))
+            Icon(CloudyIcons.Warning, contentDescription = null, tint = c.warn, modifier = Modifier.size(19.dp))
             Spacer(Modifier.width(8.dp))
             Text(
                 text = "同步冲突副本 (${conflictCopies.size})",
@@ -955,20 +1021,14 @@ internal fun ConnectedCloudCopies(
             )
         }
         Spacer(Modifier.height(10.dp))
-        conflictCopies.forEach { record ->
+        conflictCopies.forEachIndexed { index, record ->
+            if (index > 0) HorizontalDivider(color = c.hairline)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp)
-                    .clip(RoundedCornerShape(CloudyCorners.Card))
-                    .background(c.surfaceElevated)
-                    .padding(12.dp),
+                    .padding(vertical = 12.dp),
             ) {
-                Text(
-                    text = record.title.ifBlank { "冲突副本" },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = c.inkPrimary,
-                )
+                GroupRow(record.title.ifBlank { "冲突副本" }, value = "预览", onClick = { onPreview(record) })
                 if (record.summary.isNotBlank()) {
                     Text(
                         text = record.summary,
@@ -989,7 +1049,7 @@ internal fun ConnectedCloudCopies(
                 SyncActionRow(equalButtons = true, leading = { button ->
                     CloudySecondaryButton(
                         label = if (record.resolved) "再次恢复" else "恢复为新歌单",
-                        icon = Icons.Rounded.Restore,
+                        icon = CloudyIcons.Restore,
                         onClick = { onRestore(record) },
                         modifier = button,
                     )
@@ -1011,13 +1071,12 @@ internal fun ConnectedCloudApprovals(
     GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
         Text("待确认的新设备登录 (${pendingApprovals.size})", style = MaterialTheme.typography.titleMedium, color = c.warn)
         Spacer(Modifier.height(10.dp))
-        pendingApprovals.forEach { req ->
+        pendingApprovals.forEachIndexed { index, req ->
+            if (index > 0) HorizontalDivider(color = c.hairline)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(CloudyCorners.Card))
-                    .background(c.surfaceElevated)
-                    .padding(12.dp),
+                    .padding(vertical = 12.dp),
             ) {
                 Text(
                     "${req.deviceName.ifBlank { "新设备" }} · ${req.platform.ifBlank { "未知平台" }}",
@@ -1083,7 +1142,7 @@ internal fun ConnectedCloudAccount(
         }, action = { button ->
             CloudySecondaryButton(
                 label = if (profile?.hasPassword == true) "修改密码" else "补设密码",
-                icon = Icons.Rounded.Key,
+                icon = CloudyIcons.Key,
                 onClick = onPassword,
                 modifier = button,
             )
@@ -1092,7 +1151,7 @@ internal fun ConnectedCloudAccount(
         SyncActionRow(equalButtons = true, leading = { button ->
             CloudySecondaryButton(
                 label = "添加新设备",
-                icon = Icons.Rounded.AddLink,
+                icon = CloudyIcons.Link,
                 onClick = onGenerateDeviceInvite,
                 modifier = button,
             )
@@ -1134,7 +1193,7 @@ internal fun ConnectedCloudDevices(
     }
     GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Devices, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
+            Icon(CloudyIcons.Devices, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text("我的设备 (${ui.myDevices.size})", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
         }
@@ -1142,14 +1201,12 @@ internal fun ConnectedCloudDevices(
         if (ui.myDevices.isEmpty()) {
             Text("暂无设备", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
         } else {
-            ui.myDevices.forEach { dev ->
+            ui.myDevices.forEachIndexed { index, dev ->
+                if (index > 0) HorizontalDivider(color = c.hairline)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 5.dp)
-                        .clip(RoundedCornerShape(CloudyCorners.Card))
-                        .background(c.surfaceElevated)
-                        .padding(12.dp),
+                        .padding(vertical = 12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -1223,7 +1280,7 @@ internal fun ConnectedCloudDevices(
         Spacer(Modifier.height(12.dp))
         CloudySecondaryButton(
             label = "退出私人云",
-            icon = Icons.AutoMirrored.Rounded.Logout,
+            icon = CloudyIcons.Logout,
             isDanger = true,
             onClick = {
                 removal = null
@@ -1247,7 +1304,7 @@ internal fun ConnectedConflictNotice(
     var nextTapAt by remember(notice.id, dismissing) { mutableLongStateOf(0L) }
     GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = c.warn, modifier = Modifier.size(20.dp))
+            Icon(CloudyIcons.Warning, contentDescription = null, tint = c.warn, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text(
                 notice.summary, style = MaterialTheme.typography.titleMedium.copy(lineBreak = LineBreak.Heading),

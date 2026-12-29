@@ -1,6 +1,8 @@
 package com.markio520.cloudymusic.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +64,21 @@ import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.PageTopBar
 import androidx.compose.ui.graphics.Color
 
+/** Local syntax feedback. The shared core still checks network destinations and signatures. */
+internal fun validSourceSubscription(input: String): Boolean {
+    val raw = input.trim()
+    if (raw.length > 2048 || raw.toByteArray().size > 2048) return false
+    val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
+    val host = uri.host ?: return false
+    if (uri.userInfo != null || uri.query != null || uri.fragment != null || uri.rawAuthority.endsWith(':')) return false
+    if (uri.port != -1 && uri.port !in 1..65535) return false
+    if (uri.path.split('/').contains("..") || uri.path.any { it == '\\' || it == '%' || it.isISOControl() }) return false
+    if (uri.scheme.equals("https", ignoreCase = true)) return true
+    if (!uri.scheme.equals("http", ignoreCase = true)) return false
+    return host.equals("localhost", ignoreCase = true) || host == "[::1]" || host == "[0:0:0:0:0:0:0:1]" ||
+        (host.startsWith("127.") && host.split('.').let { parts -> parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 } })
+}
+
 /** Tile colours cycled over installed packs (mock 23). */
 private val SourceTileColors = listOf(Color(0xFF3D7BD9), Color(0xFF2E9191), Color(0xFF7C5CD6), Color(0xFFD6608E), Color(0xFFE0A526))
 
@@ -83,16 +100,21 @@ fun SourcesScreen(
     onBrowseSources: (() -> Unit)? = null,
     onSelectSearchScope: ((SearchScope) -> Unit)? = null,
     onSelectAudioQuality: ((AudioQualityPreference) -> Unit)? = null,
+    onHint: (String) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     var showUrlDialog by rememberSaveable { mutableStateOf(false) }
-    var urlInput by rememberSaveable { mutableStateOf("https://") }
+    var urlInput by remember { mutableStateOf("") }
+    val busyHint = "正在处理音源包，请稍候"
     var deletePackTarget by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
     var scopeMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(ui.sourcePacks) { onRefreshStatus() }
 
-    Box(
+    com.markio520.cloudymusic.ui.components.CloudyRefresh(
+        refreshing = ui.checkingSources,
+        onRefresh = onRefreshStatus,
+        enabled = !ui.isSourceBusy,
         modifier = Modifier
             .fillMaxSize()
             .background(c.background),
@@ -110,6 +132,12 @@ fun SourcesScreen(
                 Column {
                     PageTopBar(onBack = onBack)
                     PageTitle("音源管理", subtitle = "只用于搜索与播放在线歌曲，本地播放不受影响")
+                    if (ui.isSourceBusy) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp).fillMaxWidth(), color = c.accent,
+                        )
+                        GroupNote(if (ui.sourcePreview == null) "正在验证音源包…" else "正在安装音源包…")
+                    }
                 }
             }
 
@@ -130,12 +158,18 @@ fun SourcesScreen(
                                 },
                                 chevron = false,
                                 divider = idx > 0,
-                                onClick = { menu = true },
+                                onClick = { if (ui.isSourceBusy) onHint(busyHint) else menu = true },
                                 trailing = {
-                                    CloudySwitch(checked = pack.enabled, onCheckedChange = { onToggleSourcePack(pack.id, it) })
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(CloudyIcons.MoreV, "更多操作", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        CloudySwitch(checked = pack.enabled, onCheckedChange = {
+                                            if (ui.isSourceBusy) onHint(busyHint) else onToggleSourcePack(pack.id, it)
+                                        })
+                                    }
                                 },
                             )
-                            CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }) {
+                            CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }, title = "音源操作") {
                                 CloudyMenuItem(
                                     label = if (pack.enabled) "停用" else "启用",
                                     icon = CloudyIcons.Globe,
@@ -156,8 +190,7 @@ fun SourcesScreen(
                         titleWeight = FontWeight.SemiBold,
                         leading = { Icon(CloudyIcons.Add, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
                         chevron = false,
-                        enabled = !ui.isSourceBusy,
-                        onClick = onImportSourceFile,
+                        onClick = { if (ui.isSourceBusy) onHint(busyHint) else onImportSourceFile() },
                         divider = ui.sourcePacks.isNotEmpty(),
                     )
                     GroupRow(
@@ -166,8 +199,7 @@ fun SourcesScreen(
                         titleWeight = FontWeight.SemiBold,
                         leading = { Icon(CloudyIcons.Link, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
                         chevron = false,
-                        enabled = !ui.isSourceBusy,
-                        onClick = { showUrlDialog = true },
+                        onClick = { if (ui.isSourceBusy) onHint(busyHint) else showUrlDialog = true },
                         divider = true,
                     )
                 }
@@ -189,7 +221,7 @@ fun SourcesScreen(
                                         Icon(CloudyIcons.ChevronDown, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
                                     },
                                 )
-                                CloudyMenuSheet(expanded = scopeMenu, onDismissRequest = { scopeMenu = false }) {
+                                CloudyMenuSheet(expanded = scopeMenu, onDismissRequest = { scopeMenu = false }, title = "适用范围") {
                                     SearchScope.entries.forEach { scope ->
                                         CloudyMenuItem(
                                             label = scope.label,
@@ -231,20 +263,27 @@ fun SourcesScreen(
     }
 
     if (showUrlDialog) {
+        val valid = remember(urlInput) { validSourceSubscription(urlInput) }
         CloudyDialog(
             title = "音源订阅链接",
             onDismissRequest = { showUrlDialog = false },
             confirmLabel = "验证并预览",
+            confirmEnabled = valid && !ui.isSourceBusy,
             onConfirm = {
                 showUrlDialog = false
                 onPreviewSourceUrl(urlInput.trim())
             },
         ) {
-            CloudyTextField(
-                value = urlInput,
-                onValueChange = { urlInput = it },
-                placeholder = "https://...",
-            )
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CloudyTextField(
+                    value = urlInput, onValueChange = { urlInput = it }, placeholder = "https://…",
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
+                )
+                if (urlInput.isNotBlank() && !valid) Text(
+                    "请用完整的 HTTPS 地址或本机回环 HTTP 地址，去掉账号、参数和片段。",
+                    color = c.dangerInk, style = MaterialTheme.typography.bodyMedium,
+                )
+            }
         }
     }
 
@@ -267,10 +306,13 @@ fun SourcesScreen(
             title = "音源包签名校验通过",
             subtitle = "${preview.id} (v${preview.version})",
             onDismissRequest = onDismissSourcePreview,
-            confirmLabel = "信任并安装",
+            confirmLabel = if (ui.isSourceBusy) "安装中…" else "信任并安装",
+            confirmEnabled = !ui.isSourceBusy,
+            canDismiss = { !ui.isSourceBusy },
+            dismissLabel = if (ui.isSourceBusy) null else "取消",
             onConfirm = onConfirmInstallSource,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("来源：${preview.origin}", style = MaterialTheme.typography.bodyMedium, color = c.inkPrimary)
                 Text("所需权限：${preview.permissions.joinToString("、")}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                 Text("包含音源：${preview.children.joinToString("、") { it.name }}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)

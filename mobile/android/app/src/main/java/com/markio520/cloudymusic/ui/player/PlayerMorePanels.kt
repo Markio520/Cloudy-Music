@@ -33,14 +33,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.automirrored.rounded.TrendingFlat
-import com.markio520.cloudymusic.ui.icons.rounded.ContentCopy
-import com.markio520.cloudymusic.ui.icons.rounded.DownloadDone
-import com.markio520.cloudymusic.ui.icons.rounded.MusicNote
-import com.markio520.cloudymusic.ui.icons.rounded.RepeatOne
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,7 +65,6 @@ import com.markio520.cloudymusic.system.RingtoneKind
 import com.markio520.cloudymusic.system.Ringtones
 import com.markio520.cloudymusic.system.SystemShareAndShortcuts
 import com.markio520.cloudymusic.ui.components.supportsRenderEffectBlur
-import com.markio520.cloudymusic.ui.icons.rounded.Person
 import com.markio520.cloudymusic.model.AudioQualityPreference
 import com.markio520.cloudymusic.model.KaraokeStyle
 import com.markio520.cloudymusic.model.LyricDisplayMode
@@ -106,9 +100,9 @@ enum class PlayerMoreSubPanel {
 }
 
 fun playModeIcon(mode: PlayMode): ImageVector = when (mode) {
-    PlayMode.SEQUENTIAL -> Icons.AutoMirrored.Rounded.TrendingFlat
+    PlayMode.SEQUENTIAL -> CloudyIcons.ArrowRight
     PlayMode.REPEAT_ALL -> com.markio520.cloudymusic.ui.components.CloudyIcons.Repeat
-    PlayMode.REPEAT_ONE -> Icons.Rounded.RepeatOne
+    PlayMode.REPEAT_ONE -> CloudyIcons.RepeatOne
     PlayMode.SHUFFLE -> com.markio520.cloudymusic.ui.components.CloudyIcons.Shuffle
 }
 
@@ -140,7 +134,6 @@ fun PlayerMoreBottomSheet(
     /** Result of the last action; repeated inside the lyrics panel, which covers the snackbar. */
     onOpenAudioEffects: () -> Unit,
     onDownloadTrack: () -> Unit,
-    onAddToPlaylist: () -> Unit,
     sceneName: String = "",
     onOpenScenePicker: (() -> Unit)? = null,
     stageStyle: PlayerStageStyle = PlayerStageStyle.SCENE,
@@ -172,8 +165,7 @@ fun PlayerMoreBottomSheet(
     /** Shows the player's lyrics in a style not kept yet; null puts the kept one back. */
     onTryLyricStyle: (String?) -> Unit = {},
     /** Private FM only. */
-    onFmDislike: (() -> Unit)? = null,
-    onFmReduceArtist: () -> Unit = {},
+    onFmReduceArtist: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -181,7 +173,7 @@ fun PlayerMoreBottomSheet(
     val hasAudioFile = track.startMs == 0L && track.endMs == 0L &&
         (isDownloaded || SystemShareAndShortcuts.canShareAudioFile(track))
     val motionStyle = LyricMotionStyle.fromStorage(lyricsPrefs.motionStyle)
-    var panel by remember(initialPanel) { mutableStateOf(initialPanel) }
+    var panel by remember(track.identityKey, initialPanel) { mutableStateOf(initialPanel) }
     val clipboard = LocalClipboardManager.current
 
     CloudySheet(
@@ -198,13 +190,13 @@ fun PlayerMoreBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(androidx.compose.runtime.key(panel) { rememberScrollState() })
                 .padding(horizontal = if (menu) 0.dp else 20.dp, vertical = if (menu) 0.dp else 6.dp),
             verticalArrangement = Arrangement.spacedBy(if (menu) 0.dp else 12.dp),
         ) {
             when (panel) {
                 PlayerMoreSubPanel.MENU -> {
-                    // 08c: track card · 5 quick actions · volume · 播放器样式 / 换场景 / 音质 / 倍速 / 歌词.
+                    // 08c: track card · 4 quick actions · volume · 播放器样式 / 换场景 / 音质 / 倍速 / 歌词.
                     Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
@@ -221,7 +213,7 @@ fun PlayerMoreBottomSheet(
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             } else {
-                                Icon(Icons.Rounded.MusicNote, null, tint = c.inkMuted, modifier = Modifier.size(20.dp))
+                                Icon(CloudyIcons.Note, null, tint = c.inkMuted, modifier = Modifier.size(20.dp))
                             }
                         }
                         Spacer(Modifier.width(12.dp))
@@ -250,7 +242,7 @@ fun PlayerMoreBottomSheet(
                         open(track)
                     }
                     val artistChip: @Composable (Modifier) -> Unit = {
-                        if (track.artist.isNotBlank()) SongChip(Icons.Rounded.Person, "歌手", it) { go(onOpenArtist) }
+                        if (track.artist.isNotBlank()) SongChip(CloudyIcons.Mine, "歌手", it) { go(onOpenArtist) }
                     }
                     val albumChip: @Composable (Modifier) -> Unit = {
                         if (track.album.isNotBlank()) SongChip(CloudyIcons.Disc, "专辑", it) { go(onOpenAlbum) }
@@ -278,11 +270,11 @@ fun PlayerMoreBottomSheet(
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        maxItemsInEachRow = if (tight) 3 else 5,
+                        maxItemsInEachRow = if (tight) 2 else 4,
                     ) {
                         val tile = if (tight) 96.dp else 64.dp
                         QuickTile(
-                            icon = if (isDownloaded) Icons.Rounded.DownloadDone else CloudyIcons.Download,
+                            icon = if (isDownloaded) CloudyIcons.CheckCircle else CloudyIcons.Download,
                             label = if (isDownloaded) "已下载" else "下载",
                             width = tile,
                             onClick = {
@@ -290,10 +282,6 @@ fun PlayerMoreBottomSheet(
                                 onDismiss()
                             },
                         )
-                        QuickTile(CloudyIcons.PlaylistAdd, "加到歌单", tile) {
-                            onDismiss()
-                            onAddToPlaylist()
-                        }
                         QuickTile(CloudyIcons.Wave, "音效", tile) {
                             onDismiss()
                             onOpenAudioEffects()
@@ -305,28 +293,14 @@ fun PlayerMoreBottomSheet(
                             onDismiss()
                             onShareTrack()
                         }
-                        // Keeps the second row's two tiles on the columns above.
-                        if (tight) Spacer(Modifier.width(tile))
                     }
-                    if (onFmDislike != null) {
-                        val dislike: @Composable (Modifier) -> Unit = {
-                            SongChip(CloudyIcons.Dislike, "不喜欢这首", it) { onDismiss(); onFmDislike() }
-                        }
-                        val reduce: @Composable (Modifier) -> Unit = {
-                            SongChip(CloudyIcons.Dislike, "少推这位歌手", it) { onDismiss(); onFmReduceArtist() }
-                        }
-                        val edges = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
-                        // Side by side, the longer label would touch the edges of its chip on a narrow screen with large text.
-                        if (LocalConfiguration.current.screenWidthDp < 270 * LocalDensity.current.fontScale) {
-                            Column(edges, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                dislike(Modifier.fillMaxWidth())
-                                reduce(Modifier.fillMaxWidth())
-                            }
-                        } else {
-                            Row(edges, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                dislike(Modifier.weight(1f))
-                                reduce(Modifier.weight(1f))
-                            }
+                    if (onFmReduceArtist != null) {
+                        SongChip(
+                            CloudyIcons.Dislike, "少推这位歌手",
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
+                        ) {
+                            onDismiss()
+                            onFmReduceArtist()
                         }
                     }
                     SystemVolumeRow()
@@ -641,7 +615,7 @@ private fun SystemVolumeRow() {
             .semantics { contentDescription = "媒体音量 $level / $max" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(CloudyIcons.Wave, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(18.dp))
+        Icon(CloudyIcons.Volume, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(12.dp))
         CloudySlider(
             value = if (dragging) dragFraction else level.toFloat() / max,
@@ -701,6 +675,7 @@ internal fun SleepTimerPanelContent(
         ) {
             Text(
                 state.summaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                 color = c.accentInk, modifier = Modifier.align(Alignment.CenterVertically),
             )
             Row {
@@ -887,125 +862,104 @@ private fun LyricsManagePanelContent(
 
     SubPanelHeader("歌词管理", onBack = onBack)
 
-    // Keep these four choices on the sheet's vertical scroll axis, even after
-    // jumping back from the export actions. Wrap at large font sizes.
-    Text("显示内容", fontSize = 13.sp, color = c.inkSecondary)
+    val hasLyrics = playback.lyrics.isNotEmpty()
+    var expanded by remember(track.identityKey, hasLyrics) { mutableStateOf(hasLyrics) }
+    var layoutOpen by remember(track.identityKey) { mutableStateOf(false) }
+
+    @Composable
+    fun versions() {
+        Column {
+            LinkLine(if (hasLyrics) "换一个版本…" else "搜索歌词", onClick = onPickVersion)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = onBindLocal) { Text("导入本地歌词", color = c.accentInk) }
+                if (hasBound) TextButton(onClick = onUnbindLocal) { Text("解除绑定", color = c.inkSecondary) }
+                TextButton(onClick = onRefetch, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("重新匹配", color = c.accentInk)
+                }
+                if (hasLyrics) {
+                    TextButton(onClick = onExport, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("导出为 .lrc", color = c.accentInk)
+                    }
+                    TextButton(onClick = onCopy) {
+                        Icon(CloudyIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp), tint = c.inkPrimary)
+                        Spacer(Modifier.width(4.dp))
+                        Text("复制", color = c.inkPrimary)
+                    }
+                }
+            }
+        }
+    }
+
+    if (!hasLyrics) versions()
+    LyricsGroup("显示与动效", prefs.displayMode.label, expanded, { expanded = !expanded }) {
+        LyricChoices(LyricDisplayMode.entries, prefs.displayMode, { it.label }, onSetDisplayMode)
+        LinkLine("歌词动效", LyricMotionStyle.fromStorage(prefs.motionStyle).label, onClick = onPickStyle)
+        SwitchLine("整行亮起", prefs.wholeLine) { on -> onUpdatePrefs { it.copy(wholeLine = on) } }
+        if (canBlur) {
+            SwitchLine("模糊其余歌词", prefs.blurOthers) { on -> onUpdatePrefs { it.copy(blurOthers = on) } }
+        } else {
+            Text("模糊其余歌词需要 Android 12 以上。", fontSize = 12.5.sp, color = c.inkSecondary)
+        }
+        SwitchLine("隐藏作词作曲等制作信息", prefs.hideCredits) { on -> onUpdatePrefs { it.copy(hideCredits = on) } }
+        LyricColorLine(prefs.color) { color -> onUpdatePrefs { it.copy(color = color) } }
+        if (!prefs.wholeLine) {
+            Text("逐字动效", fontSize = 13.sp, color = c.inkSecondary)
+            LyricChoices(KaraokeStyle.entries, prefs.karaokeStyle, { it.label }, onSetKaraokeStyle)
+        }
+    }
+    val scale = "${(prefs.fontScale * 100).roundToInt()}%"
+    LyricsGroup("字号、对齐与时间", scale, layoutOpen, { layoutOpen = !layoutOpen }) {
+        Text("歌词字号 ($scale)", fontSize = 13.5.sp, color = c.inkPrimary)
+        CloudySlider(
+            value = prefs.fontScale,
+            onValueChange = { onSetFontScale(it.coerceIn(0.8f, 1.5f)) },
+            valueRange = 0.8f..1.5f,
+        )
+        LyricChoices(listOf(false, true), prefs.centered, { if (it) "居中" else "靠左" }, onSetCentered)
+        LinkLine("时间偏移", "%+.1f 秒".format(offsetMs / 1000.0), onClick = onOpenOffset)
+    }
+    if (hasLyrics) versions()
+}
+
+@Composable
+private fun LyricsGroup(title: String, value: String, open: Boolean, toggle: () -> Unit, content: @Composable () -> Unit) {
+    val c = CloudyTheme.colors
+    Column {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(
+                onClickLabel = if (open) "收起" else "展开", onClick = toggle,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, Modifier.weight(1f), fontSize = 14.sp, color = c.inkPrimary, fontWeight = FontWeight.SemiBold)
+            if (!open) Text(value, fontSize = 13.sp, color = c.inkSecondary)
+            Icon(if (open) CloudyIcons.ChevronDown else CloudyIcons.ChevronRight, null, Modifier.size(16.dp), tint = c.inkMuted)
+        }
+        if (open) content()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> LyricChoices(items: List<T>, selected: T, label: (T) -> String, choose: (T) -> Unit) {
+    val c = CloudyTheme.colors
     FlowRow(
-        modifier = Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        LyricDisplayMode.entries.forEach { mode ->
-            val active = prefs.displayMode == mode
+        items.forEach { item ->
+            val active = selected == item
             Box(
-                modifier = Modifier
-                    .clip(CircleShape)
+                modifier = Modifier.clip(CircleShape)
                     .background(if (active) c.accent else c.hoverVeil)
-                    .selectable(active, role = Role.RadioButton) { onSetDisplayMode(mode) }
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp).wrapContentHeight()
+                    .selectable(active, role = Role.RadioButton) { choose(item) }
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .padding(horizontal = 12.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(mode.label, fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
+                Text(label(item), fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
             }
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onPickStyle),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("歌词动效", fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
-        Text(LyricMotionStyle.fromStorage(prefs.motionStyle).label, fontSize = 13.5.sp, color = c.inkSecondary)
-        Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
-    }
-    SwitchLine("整行亮起", prefs.wholeLine) { on -> onUpdatePrefs { it.copy(wholeLine = on) } }
-    if (canBlur) {
-        SwitchLine("模糊其余歌词", prefs.blurOthers) { on -> onUpdatePrefs { it.copy(blurOthers = on) } }
-    } else {
-        Text("模糊其余歌词需要 Android 12 以上，这台手机不支持。", fontSize = 12.5.sp, color = c.inkSecondary)
-    }
-    SwitchLine("隐藏作词作曲等制作信息", prefs.hideCredits) { on -> onUpdatePrefs { it.copy(hideCredits = on) } }
-    LyricColorLine(prefs.color) { color -> onUpdatePrefs { it.copy(color = color) } }
-
-    // 逐字动效: 关闭 / 小 / 中 / 大. 整行亮起 overrides it.
-    if (!prefs.wholeLine) {
-    Text("逐字动效", fontSize = 13.sp, color = c.inkSecondary)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KaraokeStyle.entries.forEach { style ->
-            val active = prefs.karaokeStyle == style
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (active) c.accent else c.hoverVeil)
-                    .selectable(active, role = Role.RadioButton) { onSetKaraokeStyle(style) }
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp).wrapContentHeight()
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-            ) {
-                Text(style.label, fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
-            }
-        }
-    }
-
-    }
-
-    Text("对齐", fontSize = 13.sp, color = c.inkSecondary)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(false to "靠左", true to "居中").forEach { (centered, label) ->
-            val active = prefs.centered == centered
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (active) c.accent else c.hoverVeil)
-                    .selectable(active, role = Role.RadioButton) { onSetCentered(centered) }
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp).wrapContentHeight()
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-            ) {
-                Text(label, fontSize = 12.5.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
-            }
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onOpenOffset),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("时间偏移", fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
-        Text("%+.1f 秒".format(offsetMs / 1000.0), fontSize = 13.5.sp, color = c.inkSecondary)
-        Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
-    }
-
-    // Font scale
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text("歌词字号 (${(prefs.fontScale * 100).roundToInt()}%)", fontSize = 13.5.sp, color = c.inkPrimary)
-    }
-    CloudySlider(
-        value = prefs.fontScale,
-        onValueChange = { onSetFontScale(it.coerceIn(0.8f, 1.5f)) },
-        valueRange = 0.8f..1.5f,
-    )
-
-    LinkLine("换一个版本…", onClick = onPickVersion)
-
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        TextButton(onClick = onBindLocal) { Text("选择本地歌词", color = c.accentInk) }
-        if (hasBound) {
-            TextButton(onClick = onUnbindLocal) { Text("解除绑定", color = c.inkSecondary) }
-        }
-        TextButton(onClick = onRefetch, modifier = Modifier.heightIn(min = 48.dp)) { Text("重新匹配", color = c.accentInk) }
-        if (playback.lyrics.isNotEmpty()) {
-            TextButton(onClick = onExport, modifier = Modifier.heightIn(min = 48.dp)) { Text("导出为 .lrc", color = c.accentInk) }
-        }
-        TextButton(onClick = onCopy) {
-            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = c.inkPrimary)
-            Spacer(Modifier.width(4.dp))
-            Text("复制", color = c.inkPrimary)
         }
     }
 }
@@ -1027,16 +981,16 @@ internal fun FloatingLyricsSection(
     ) {
         Text("桌面悬浮歌词", fontSize = 14.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
         CloudySwitch(
-            checked = config.enabled,
+            checked = config.enabled && hasOverlayPermission,
             onCheckedChange = { want ->
                 if (want && !hasOverlayPermission) onRequestPermission() else onUpdate(config.copy(enabled = want))
             },
         )
     }
-    if (!config.enabled) return
+    if (!config.enabled || !hasOverlayPermission) return
     LyricChipRow(
         "显示",
-        listOf("双行" to config.twoLines, "优先翻译" to config.showTranslation, "暂停时隐藏" to config.hideWhenPaused, "锁定位置" to config.locked),
+        listOf("双行" to config.twoLines, "优先翻译" to config.showTranslation, "暂停时隐藏" to config.hideWhenPaused, "锁定位置（防误触）" to config.locked),
     ) { label ->
         onUpdate(
             when (label) {

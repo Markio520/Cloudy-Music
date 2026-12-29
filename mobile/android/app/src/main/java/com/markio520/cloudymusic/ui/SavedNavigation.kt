@@ -5,6 +5,9 @@ import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.SearchScope
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
+
+internal fun newOverlayKey(): String = "overlay:" + UUID.randomUUID()
 
 /** List pages whose songs come back with the library; other collections are only lists of the moment. */
 private val LastingCollections = setOf("virtual_likes", "virtual_recent", "virtual_local")
@@ -18,8 +21,8 @@ internal fun MainUiState.saveNavigation(): String {
     var detail = 0
     var music = 0
     val pages = JSONArray()
-    for (overlay in overlayStack) {
-        val page = JSONObject().put("page", overlay.name)
+    for ((index, overlay) in overlayStack.withIndex()) {
+        val page = JSONObject().put("page", overlay.name).put("key", overlayKeys.getOrNull(index))
         val kept = when (overlay) {
             AppOverlay.PLAYLIST_DETAIL -> {
                 val (playlist, _, collection) = details.getOrNull(detail++) ?: break
@@ -55,6 +58,7 @@ internal fun MainUiState.restoreNavigation(saved: String?): MainUiState = runCat
         searchScope = SearchScope.entries.firstOrNull { it.name == scope } ?: searchScope,
     )
     val pages = root.getJSONArray("pages")
+    val seen = mutableSetOf<String>()
     for (i in 0 until pages.length()) {
         val page = pages.getJSONObject(i)
         val overlay = AppOverlay.valueOf(page.getString("page"))
@@ -65,9 +69,8 @@ internal fun MainUiState.restoreNavigation(saved: String?): MainUiState = runCat
                 if (page.has("id")) state.openDetail(PlaylistItem(id = page.getString("id"), name = name), emptyList(), null)
                 else state.openDetail(null, emptyList(), VirtualCollection(page.getString("list"), name, "", "", emptyList()))
             }
-            AppOverlay.MUSIC_DETAIL -> state.copy(
-                overlayStack = state.overlayStack + overlay,
-                musicPages = state.musicPages + when {
+            AppOverlay.MUSIC_DETAIL -> state.pushMusicPage(
+                when {
                     page.has("artist") -> MusicPage.Artist(page.getString("artist"))
                     page.has("album") -> MusicPage.Album(
                         page.getString("album"), page.optString("by"), page.optLong("mediaAlbumId").takeIf { it > 0L },
@@ -76,7 +79,14 @@ internal fun MainUiState.restoreNavigation(saved: String?): MainUiState = runCat
                     else -> MusicPage.Custom(page.getString("smart"))
                 },
             )
-            else -> state.push(overlay)
+            // Removing an intermediate playlist can leave two distinct visits adjacent.
+            AppOverlay.NONE -> break
+            else -> state.appendOverlay(overlay)
+        }
+        // Older snapshots have no keys. Never reuse a duplicate or a primary tab's key.
+        val key = page.optString("key")
+        if (state.overlayKeys.size == i + 1 && key.startsWith("overlay:") && seen.add(key)) {
+            state = state.copy(overlayKeys = state.overlayKeys.dropLast(1) + key)
         }
     }
     state

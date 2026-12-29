@@ -17,11 +17,19 @@ import com.markio520.cloudymusic.ui.components.BatchActionBarSpace
 import com.markio520.cloudymusic.ui.components.SwipeSongRow
 import com.markio520.cloudymusic.ui.components.rememberSwipeReveal
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.withTapFeedback
 import com.markio520.cloudymusic.ui.components.pressScale
 import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,14 +55,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.Cloud
-import com.markio520.cloudymusic.ui.icons.rounded.Folder
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.ui.platform.LocalDensity
 import com.markio520.cloudymusic.ui.components.mistHeaderBackground
-import com.markio520.cloudymusic.ui.icons.rounded.PhoneAndroid
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -103,8 +107,8 @@ import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.MusicPage
 import com.markio520.cloudymusic.ui.components.AlbumGalleryCard
 import com.markio520.cloudymusic.ui.components.AnimatedEqBars
-import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
-import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.CloudyDialog
+import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.QualityBadge
@@ -115,8 +119,6 @@ import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import androidx.compose.foundation.layout.heightIn
-import com.markio520.cloudymusic.ui.icons.rounded.GraphicEq
-import com.markio520.cloudymusic.ui.icons.rounded.SwapVert
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -125,6 +127,8 @@ import coil.compose.AsyncImage
 import com.markio520.cloudymusic.data.discovery.AutoSmartPlaylistType
 import com.markio520.cloudymusic.model.albumsMatching
 import com.markio520.cloudymusic.ui.components.BarIconButton
+import com.markio520.cloudymusic.ui.components.PageTopBar
+import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.listBadge
 import com.markio520.cloudymusic.ui.theme.CloudyType
 @OptIn(ExperimentalLayoutApi::class)
@@ -168,6 +172,7 @@ fun SearchScreen(
     /** Second argument: call once the songs were added (leaves multi-select). */
     onBatchAddToPlaylist: (List<TrackItem>, () -> Unit) -> Unit = { _, _ -> },
     onBatchDownload: (List<TrackItem>) -> Unit = {},
+    onAddMusic: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     val focusRequester = remember { FocusRequester() }
@@ -176,14 +181,17 @@ fun SearchScreen(
     }
 
     var sortBy by rememberSaveable { mutableStateOf(SearchSortBy.RELEVANCE) }
-    var qualityFilter by rememberSaveable { mutableStateOf(SearchQualityFilter.ALL) }
-    var sourceFilter by rememberSaveable { mutableStateOf(SearchSourceFilter.ALL) }
+    var qualityFilter by rememberSaveable { mutableStateOf(emptyList<SearchQualityFilter>()) }
+    var sourceFilter by rememberSaveable { mutableStateOf(emptyList<SearchSourceFilter>()) }
+    var typing by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
     val q = ui.searchQuery.trim()
     var showAllTracks by rememberSaveable(q, ui.searchScope) { mutableStateOf(false) }
     var showAllPlaylists by rememberSaveable(q, ui.searchScope) { mutableStateOf(false) }
     val canSubmit = q.isNotEmpty() && !ui.isSearching
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = {
+        typing = false
         keyboard?.hide()
         onSearchSubmit()
     }
@@ -193,9 +201,20 @@ fun SearchScreen(
         rememberProjection(q, SnapshotRef(discoveryContext), sortBy, qualityFilter, sourceFilter, debounceMs = 150L) {
             val result = SmartDiscoveryEngine.searchEnhanced(
                 query = q, context = discoveryContext, sortBy = sortBy,
-                qualityFilter = qualityFilter, sourceFilter = sourceFilter,
+                // The quality labels are nested minimums. Their union is the least restrictive minimum.
+                qualityFilter = when {
+                    SearchQualityFilter.HIGH_QUALITY in qualityFilter -> SearchQualityFilter.HIGH_QUALITY
+                    SearchQualityFilter.LOSSLESS in qualityFilter -> SearchQualityFilter.LOSSLESS
+                    else -> qualityFilter.firstOrNull() ?: SearchQualityFilter.ALL
+                },
+                sourceFilter = sourceFilter.singleOrNull() ?: SearchSourceFilter.ALL,
             )
-            val hits = result.tracks.uniqueRows { it.track.identityKey }
+            val rows = if (sourceFilter.size <= 1) result.tracks else result.tracks.filter { hit ->
+                (SearchSourceFilter.LOCAL in sourceFilter && hit.track.isLocal) ||
+                    (SearchSourceFilter.CLOUD in sourceFilter && !hit.track.isLocal) ||
+                    (SearchSourceFilter.DOWNLOADED in sourceFilter && discoveryContext.isDownloaded(hit.track))
+            }
+            val hits = rows.uniqueRows { it.track.identityKey }
             result.copy(tracks = hits) to hits.map { it.track }
         }
     } else null
@@ -211,7 +230,11 @@ fun SearchScreen(
         }
     } else null
     val enabledSourcesCount = remember(ui.sourcePacks) { ui.sourcePacks.count { it.enabled } }
-    val filtersActive = sortBy != SearchSortBy.RELEVANCE || qualityFilter != SearchQualityFilter.ALL || sourceFilter != SearchSourceFilter.ALL
+    val filtersActive = sortBy != SearchSortBy.RELEVANCE || qualityFilter.isNotEmpty() || sourceFilter.isNotEmpty()
+    val suggestions = if (typing && q.isNotEmpty()) {
+        (ui.searchHistory.filter { it.contains(q, ignoreCase = true) } + local?.first?.suggestions.orEmpty())
+            .filterNot { it.equals(q, ignoreCase = true) }.distinct().take(4)
+    } else emptyList()
 
     // Multi-select covers every song found, local and online, in the order shown.
     val selectionState = remember(q, ui.searchScope) { mutableStateOf(BatchSelectionState()) }
@@ -285,37 +308,18 @@ fun SearchScreen(
                 }
                 return@LazyColumn
             }
-            // Sticky header: page title (tab only) + 40dp plain search capsule with the funnel inside
+            // Sticky header: page title + plain search capsule with the funnel inside
             // (designs 13 / 14). Painted with the page backdrop so it has no visible edge.
             stickyHeader(key = "search_field") {
                 val statusTop = WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()
                 Column(Modifier.fillMaxWidth().mistHeaderBackground(c, statusTop)) {
-                if (onBack == null) {
-                    Text(
-                        text = "搜索",
-                        style = MaterialTheme.typography.displaySmall,
-                        color = c.inkPrimary,
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp),
-                    )
-                }
+                if (onBack != null) PageTopBar(onBack)
+                PageTitle("搜索", modifier = Modifier.padding(top = if (onBack == null) 6.dp else 0.dp))
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = if (onBack == null) 20.dp else 8.dp,
-                            end = 20.dp,
-                            top = if (onBack == null) 8.dp else 6.dp,
-                            bottom = 6.dp,
-                        ),
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (onBack != null) BarIconButton(
-                        icon = CloudyIcons.Back,
-                        contentDescription = "返回",
-                        onClick = onBack,
-                        iconSize = 20.dp,
-                    )
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -345,7 +349,7 @@ fun SearchScreen(
                             }
                             BasicTextField(
                                 value = ui.searchQuery,
-                                onValueChange = onQueryChange,
+                                onValueChange = { typing = true; onQueryChange(it) },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.inkPrimary, fontSize = CloudyType.Body),
                                 cursorBrush = SolidColor(c.accent),
@@ -359,6 +363,7 @@ fun SearchScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(focusRequester)
+                                    .onFocusChanged { if (!it.isFocused) typing = false }
                                     .semantics { contentDescription = "搜索歌曲、歌手、专辑或歌词" },
                             )
                         }
@@ -396,7 +401,38 @@ fun SearchScreen(
                 }
             }
 
+            items(suggestions, key = { "suggestion_$it" }) { term ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clickable(role = Role.Button) {
+                            typing = false
+                            focus.clearFocus()
+                            onQueryChange(term)
+                        }
+                        .padding(horizontal = 22.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(CloudyIcons.Search, null, tint = c.inkSecondary, modifier = Modifier.size(18.dp))
+                    Text(term, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             if (q.isEmpty()) {
+                if (ui.libraryReady && ui.localTracks.isEmpty() && ui.searchHistory.isEmpty()) {
+                    item(key = "start_search") {
+                        Column(Modifier.padding(horizontal = 20.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                if (ui.searchScope == SearchScope.REMOTE) "输入歌名或歌手，点搜索查找在线歌曲"
+                                else "添加本地音乐后，可以按歌名、歌手、专辑或歌词查找",
+                                style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary,
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (ui.searchScope != SearchScope.REMOTE) CloudySecondaryButton("添加音乐", onAddMusic)
+                                if (ui.searchScope != SearchScope.LOCAL && enabledSourcesCount == 0) CloudySecondaryButton("管理音源", onOpenSources)
+                            }
+                        }
+                    }
+                }
                 // 最近搜索: one row per entry with a clock icon and ✕ (design 13).
                 if (ui.searchHistory.isNotEmpty()) {
                     item(key = "history_header") {
@@ -510,22 +546,23 @@ fun SearchScreen(
                 }
 
                 if (ui.searchScope != SearchScope.REMOTE && localResults != null) {
-                    // Suggestions strip
-                    val suggestions = localResults.suggestions.filterNot { it.equals(q, ignoreCase = true) }.take(6)
-                    if (suggestions.isNotEmpty()) {
+                    // After editing, keep related terms reachable without pushing the song rows down.
+                    val related = localResults.suggestions.filterNot { it.equals(q, ignoreCase = true) }.take(6)
+                    if (!typing && related.isNotEmpty()) {
                         item(key = "search_suggestions") {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 2.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                items(suggestions, key = { "sug_$it" }) { sug ->
+                                items(related, key = { it }) { term ->
                                     Box(
-                                        modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { onQueryChange(sug) }
+                                        modifier = Modifier.clip(CircleShape)
+                                            .clickable(role = Role.Button) { onQueryChange(term) }
                                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            sug, fontSize = CloudyType.Secondary, color = c.inkSecondary, maxLines = 1,
+                                            term, fontSize = CloudyType.Secondary, color = c.inkSecondary, maxLines = 1,
                                             modifier = Modifier.clip(CircleShape).background(c.segTrack)
                                                 .padding(horizontal = 11.dp, vertical = 5.dp),
                                         )
@@ -608,6 +645,13 @@ fun SearchScreen(
                                 color = c.inkSecondary,
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                             )
+                            if (filtersActive) CloudySecondaryButton(
+                                "重置筛选", modifier = Modifier.padding(horizontal = 20.dp),
+                                onClick = { qualityFilter = emptyList(); sourceFilter = emptyList(); sortBy = SearchSortBy.RELEVANCE },
+                            ) else Text(
+                                "试试更短的关键词，或输入歌手名", style = MaterialTheme.typography.bodyMedium,
+                                color = c.inkSecondary, modifier = Modifier.padding(horizontal = 20.dp),
+                            )
                         }
                     } else {
                         val shown = if (showAllTracks) localResults.tracks.size else minOf(3, localResults.tracks.size)
@@ -631,6 +675,7 @@ fun SearchScreen(
                                         onTapResult(localTracks, index)
                                     },
                                     onToggleFavorite = { onToggleFavorite(hit.track) },
+                                    onLongClick = { enterBatch(); batch = batch.toggle(hit.track.identityKey) },
                                     onMoreClick = onOpenTrackActions?.let { cb -> { cb(hit.track) } }
                                         ?: { onPlayNext(hit.track) },
                                 )
@@ -762,7 +807,7 @@ fun SearchScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
+                                        Icon(CloudyIcons.Folder, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
                                         Text(
                                             text = highlightAnnotated(hit.folderName, hit.nameHighlights, c.accentInk),
                                             fontSize = CloudyType.Secondary,
@@ -846,6 +891,8 @@ fun SearchScreen(
                                     isActuallyPlaying = track.identityKey == currentPlayingKey && isPlaying,
                                     isFavorite = track.identityKey in ui.favoriteKeys,
                                     onClick = { onTapResult(remoteTracks, index) },
+                                    onLongClick = { enterBatch(); batch = batch.toggle(track.identityKey) },
+                                    onLongClickLabel = "多选",
                                     onToggleFavorite = { onToggleFavorite(track) },
                                     onPlayNext = { onPlayNext(track) },
                                     onAddToPlaylist = { onRequestAddToPlaylist(track) },
@@ -963,6 +1010,7 @@ private fun SearchSectionTitle(text: String, more: String? = null, onMore: (() -
 }
 
 /** Song row with match highlights (and a lyrics snippet when the match was in the lyrics). */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun HighlightedSearchTrackRow(
     hit: TrackSearchHit,
@@ -970,6 +1018,7 @@ private fun HighlightedSearchTrackRow(
     isActuallyPlaying: Boolean,
     isFavorite: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onMoreClick: () -> Unit,
 ) {
@@ -979,7 +1028,7 @@ private fun HighlightedSearchTrackRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "多选")
             .padding(start = 20.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1039,7 +1088,7 @@ private fun HighlightedSearchTrackRow(
                 )
             }
         }
-        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = withTapFeedback(onToggleFavorite), modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
                 contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
@@ -1086,10 +1135,10 @@ private fun SearchFilterMenu(
     onSelectScope: (SearchScope) -> Unit,
     sortBy: SearchSortBy,
     onSortBy: (SearchSortBy) -> Unit,
-    qualityFilter: SearchQualityFilter,
-    onQualityFilter: (SearchQualityFilter) -> Unit,
-    sourceFilter: SearchSourceFilter,
-    onSourceFilter: (SearchSourceFilter) -> Unit,
+    qualityFilter: List<SearchQualityFilter>,
+    onQualityFilter: (List<SearchQualityFilter>) -> Unit,
+    sourceFilter: List<SearchSourceFilter>,
+    onSourceFilter: (List<SearchSourceFilter>) -> Unit,
     active: Boolean,
 ) {
     val c = CloudyTheme.colors
@@ -1103,52 +1152,57 @@ private fun SearchFilterMenu(
                 modifier = Modifier.size(18.dp),
             )
         }
-        CloudyMenuSheet(expanded = expanded, onDismissRequest = { expanded = false }) {
-            MenuGroupLabel("搜索范围")
-            SearchScope.entries.forEach { option ->
-                CloudyMenuItem(
-                    label = option.label,
-                    icon = when {
-                        option == scope -> CloudyIcons.Check
-                        option == SearchScope.LOCAL -> Icons.Rounded.PhoneAndroid
-                        option == SearchScope.REMOTE -> Icons.Rounded.Cloud
-                        else -> CloudyIcons.Search
-                    },
-                    selected = option == scope,
-                    onClick = {
-                        expanded = false
-                        onSelectScope(option)
-                    },
-                )
+        if (expanded) CloudyDialog(docked = true,
+            title = "搜索范围与筛选", confirmLabel = "完成", dismissLabel = "重置",
+            onDismissRequest = { expanded = false }, onConfirm = { expanded = false },
+            onSecondary = {
+                onQualityFilter(emptyList())
+                onSourceFilter(emptyList())
+                onSortBy(SearchSortBy.RELEVANCE)
+                onSelectScope(SearchScope.ALL)
+            },
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                FilterOptions("搜索范围", SearchScope.entries, { it.label }, { it == scope }, onSelectScope)
+                if (scope != SearchScope.REMOTE) {
+                    FilterOptions("排序", SearchSortBy.entries, { it.label }, { it == sortBy }, onSortBy)
+                    FilterOptions("音质 · 可多选", SearchQualityFilter.entries, { it.label }, {
+                        it in qualityFilter || (it == SearchQualityFilter.ALL && qualityFilter.isEmpty())
+                    }) { onQualityFilter(qualityFilter.toggleFilter(it, SearchQualityFilter.ALL)) }
+                    FilterOptions("来源 · 可多选", SearchSourceFilter.entries, { it.label }, {
+                        it in sourceFilter || (it == SearchSourceFilter.ALL && sourceFilter.isEmpty())
+                    }) { onSourceFilter(sourceFilter.toggleFilter(it, SearchSourceFilter.ALL)) }
+                }
             }
-            if (scope != SearchScope.REMOTE) {
-                MenuGroupLabel("排序")
-                SearchSortBy.entries.forEach { item ->
-                    CloudyMenuItem(
-                        label = item.label,
-                        icon = if (item == sortBy) CloudyIcons.Check else Icons.Rounded.SwapVert,
-                        selected = item == sortBy,
-                        onClick = { expanded = false; onSortBy(item) },
-                    )
-                }
-                MenuGroupLabel("音质")
-                SearchQualityFilter.entries.forEach { item ->
-                    CloudyMenuItem(
-                        label = item.label,
-                        icon = if (item == qualityFilter) CloudyIcons.Check else Icons.Rounded.GraphicEq,
-                        selected = item == qualityFilter,
-                        onClick = { expanded = false; onQualityFilter(item) },
-                    )
-                }
-                MenuGroupLabel("来源")
-                SearchSourceFilter.entries.forEach { item ->
-                    CloudyMenuItem(
-                        label = item.label,
-                        icon = if (item == sourceFilter) CloudyIcons.Check else Icons.Rounded.Folder,
-                        selected = item == sourceFilter,
-                        onClick = { expanded = false; onSourceFilter(item) },
-                    )
-                }
+        }
+    }
+}
+
+private fun <T> List<T>.toggleFilter(option: T, all: T): List<T> = when {
+    option == all -> emptyList()
+    option in this -> this - option
+    else -> this + option
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> FilterOptions(
+    title: String, options: List<T>, label: (T) -> String, isSelected: (T) -> Boolean, select: (T) -> Unit,
+) {
+    val c = CloudyTheme.colors
+    MenuGroupLabel(title)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        options.forEach { item ->
+            val chosen = isSelected(item)
+            Row(
+                Modifier.heightIn(min = 48.dp).clip(CircleShape)
+                    .background(if (chosen) c.accentSoft else c.hoverVeil)
+                    .semantics { this.selected = chosen }
+                    .clickable(role = Role.Button) { select(item) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (chosen) Icon(CloudyIcons.Check, null, tint = c.accentInk, modifier = Modifier.size(16.dp))
+                Text(label(item), fontSize = CloudyType.Value, color = if (chosen) c.accentInk else c.inkPrimary)
             }
         }
     }

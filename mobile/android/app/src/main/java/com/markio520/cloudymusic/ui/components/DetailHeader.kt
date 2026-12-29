@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -98,9 +101,14 @@ fun BlurredCoverBackdrop(
         if (!failed) {
             // Dark covers in the light theme (and the reverse) are shown fainter so the header text stays readable.
             var average by remember(coverUri) { mutableStateOf<Color?>(null) }
-            val shownAlpha = average?.let { readableBackdropAlpha(it, c, alpha) } ?: 0f
+            val shownAlpha by animateFloatAsState(
+                targetValue = average?.let { readableBackdropAlpha(it, c, alpha) } ?: 0f,
+                animationSpec = Motion.tween(if (stillDecor()) 0 else Motion.MEDIUM),
+                label = "detailBackdrop",
+            )
             val request = remember(coverUri) {
-                ImageRequest.Builder(context).data(coverUri).size(32).allowHardware(false).build()
+                // Fade the layer once its contrast is known. The palette reader needs the raw drawable.
+                ImageRequest.Builder(context).data(coverUri).size(32).allowHardware(false).crossfade(false).build()
             }
             AsyncImage(
                 model = request,
@@ -264,6 +272,8 @@ fun DetailHeader(
     onAccentLineClick: (() -> Unit)? = null,
     meta: String? = null,
     description: String? = null,
+    onTitleClick: (() -> Unit)? = null,
+    onCoverClick: (() -> Unit)? = null,
     extra: @Composable ColumnScope.() -> Unit = {},
 ) {
     val c = CloudyTheme.colors
@@ -280,12 +290,18 @@ fun DetailHeader(
             Modifier
                 .size(coverSize)
                 .cssShadow(RoundedCornerShape(14.dp), CssShadow(Color.Black.copy(alpha = 0.55f), 18.dp, 36.dp, (-16).dp))
-                .clip(RoundedCornerShape(14.dp)),
+                .clip(RoundedCornerShape(14.dp))
+                .then(if (onCoverClick != null) Modifier
+                    .clickable(onClickLabel = "更换歌单封面", onClick = onCoverClick)
+                    .semantics { contentDescription = "更换歌单封面" } else Modifier),
         ) { cover(coverSize) }
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f).padding(bottom = 2.dp)) {
             Text(
                 text = title,
+                modifier = if (onTitleClick != null) Modifier
+                    .clickable(onClickLabel = "重命名歌单", onClick = onTitleClick)
+                    .heightIn(min = 48.dp).wrapContentHeight() else Modifier,
                 fontSize = CloudyType.DetailTitle,
                 lineHeight = 27.sp,
                 fontWeight = FontWeight.Bold,

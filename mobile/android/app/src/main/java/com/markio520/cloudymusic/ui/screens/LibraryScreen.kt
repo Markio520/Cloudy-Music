@@ -28,6 +28,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.FlowRow
 import com.markio520.cloudymusic.ui.components.CloudyDialog
@@ -60,11 +65,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.platform.LocalDensity
 import com.markio520.cloudymusic.model.albumsMatching
+import com.markio520.cloudymusic.model.albumGroup
+import com.markio520.cloudymusic.model.UNKNOWN_ARTIST
+import com.markio520.cloudymusic.model.isUnknownArtist
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.FolderOpen
-import com.markio520.cloudymusic.ui.icons.rounded.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -95,6 +100,8 @@ import com.markio520.cloudymusic.model.librarySource
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.AlbumGalleryCard
 import com.markio520.cloudymusic.ui.components.BarIconButton
+import com.markio520.cloudymusic.ui.components.PageTopBar
+import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.mistHeaderBackground
@@ -125,7 +132,6 @@ enum class LibraryBrowse(val title: String, val segment: String) {
 
 private val librarySegments = listOf("playlists" to "歌单", "songs" to "歌曲", "albums" to "专辑", "artists" to "歌手", "folders" to "文件夹")
 
-private const val UNKNOWN_ARTIST = "未知歌手"
 
 /** One row of 音乐库 → 歌手 (design 06): name, cover used as avatar, song and album counts. */
 internal data class LibraryArtist(val name: String, val tracks: List<TrackItem>, val albumCount: Int, val avatarUri: String)
@@ -146,8 +152,8 @@ internal fun libraryArtists(tracks: List<TrackItem>, byName: Boolean, ascending:
         LibraryArtist(
             name = group.name,
             tracks = list,
-            albumCount = list.asSequence().map { it.album.trim() }.filter { it.isNotEmpty() && it != "未知专辑" }.distinct().count(),
-            avatarUri = list.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty(),
+            albumCount = list.asSequence().mapNotNull { it.albumGroup() }.distinct().count(),
+            avatarUri = if (group.name == UNKNOWN_ARTIST) "" else list.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty(),
         )
     }
     if (!byName) return groups
@@ -177,9 +183,31 @@ internal fun letterSections(tracks: List<TrackItem>, field: LibrarySortField): L
         LibrarySortField.ARTIST -> { track -> track.artist }
         else -> return emptyList()
     }
+    return groupLetters(tracks, name)
+}
+
+private inline fun <T> groupLetters(rows: List<T>, name: (T) -> String): List<Pair<Char, Int>> {
     val first = linkedMapOf<Char, Int>()
-    tracks.forEachIndexed { index, track -> first.putIfAbsent(LibraryManager.nameLetter(name(track)), index) }
+    rows.forEachIndexed { index, row -> first.putIfAbsent(LibraryManager.nameLetter(name(row)), index) }
     return first.toList()
+}
+
+private inline fun <T> collectionLetters(rows: List<T>, name: (T) -> String): List<Pair<Char, Int>> {
+    if (rows.size < 12) return emptyList()
+    return groupLetters(rows, name).sortedBy { if (it.first == '#') Int.MAX_VALUE else it.first.code }
+        .takeIf { it.size > 1 }.orEmpty()
+}
+
+internal fun libraryGridColumns(widthDp: Int): Int = ((widthDp - 28) / 168).coerceIn(2, 6)
+
+internal fun folderParents(path: String): List<Pair<String, String>> {
+    val parents = mutableListOf("全部文件夹" to "")
+    var prefix = ""
+    for (part in path.split('/').dropLast(1)) {
+        prefix = if (prefix.isEmpty()) part else "$prefix/$part"
+        parents += part to prefix
+    }
+    return parents
 }
 
 /** Sort label next to the count line (designs 03 / 05 / 06). */
@@ -237,6 +265,7 @@ internal fun LibraryScreen(
     listingCache: MutableMap<String, LibraryListing> = remember { mutableMapOf() },
     /** Counted plays by song, read only while the list is sorted by them. */
     playStats: StateFlow<Map<String, TrackPlayStats>>? = null,
+    onScan: () -> Unit = onAddMusic,
 ) {
     val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
@@ -327,6 +356,7 @@ internal fun LibraryScreen(
     val listState = rememberLibraryScroll(
         segTab, loading = if (segTab == "playlists") playlistGroups == null else listing == null,
         filtering = segTab != "playlists" && searching, query = q,
+        folderPath = currentFolderPath,
     )
     val swipes = key(listState) { com.markio520.cloudymusic.ui.components.rememberSwipeReveal(listState) }
     var orderingPlaylists by remember(segTab) { mutableStateOf(false) }
@@ -345,7 +375,8 @@ internal fun LibraryScreen(
     BackHandler(enabled = batchState.active) { batchState = batchState.exit() }
     // Everything above the first song: page header, search field, toolbar, filter chip.
     val rowsAbove = 2 + (if (searching) 1 else 0) + (if (filtersActive) 1 else 0)
-    val letters = if (segTab == "songs" && !batchState.active) listing?.letters.orEmpty() else emptyList()
+    val letters = if (!batchState.active) listing?.letters.orEmpty() else emptyList()
+    val albumColumns = if (albumGrid) libraryGridColumns(LocalConfiguration.current.screenWidthDp) else 1
     val playingRow = currentPlayingKey?.let { listing?.positions?.get(it) } ?: -1
     val playingHidden by remember(listState, playingRow, rowsAbove) {
         derivedStateOf {
@@ -361,7 +392,10 @@ internal fun LibraryScreen(
     }
     fun headerHeight() = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "lib_header" }?.size ?: 0
 
-    Box(
+    com.markio520.cloudymusic.ui.components.CloudyRefresh(
+        refreshing = ui.isScanningLocal,
+        onRefresh = onScan,
+        enabled = !batchState.active && ui.libraryReady,
         modifier = Modifier
             .fillMaxSize()
             .background(c.background),
@@ -384,24 +418,7 @@ internal fun LibraryScreen(
                         .fillMaxWidth()
                         .mistHeaderBackground(c, statusTop),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = if (browse != null) 8.dp else 20.dp, end = 10.dp, top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (browse != null) {
-                            IconButton(onClick = onBack) {
-                                Icon(CloudyIcons.Back, contentDescription = "返回", tint = c.inkPrimary)
-                            }
-                        }
-                        Text(
-                            text = browse?.title ?: "音乐库",
-                            style = if (browse != null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displaySmall,
-                            color = c.inkPrimary,
-                            // `.head` aligns the title to the bottom of the 44dp icon buttons (design 03).
-                            modifier = Modifier.weight(1f).then(if (browse == null) Modifier.align(Alignment.Bottom) else Modifier),
-                        )
+                    val headerActions: @Composable () -> Unit = {
                         if (segTab != "playlists" && ui.localTracks.isNotEmpty()) {
                             BarIconButton(
                                 icon = CloudyIcons.Search,
@@ -427,27 +444,44 @@ internal fun LibraryScreen(
                                 onClick = { if (segTab == "playlists") showPlaylistAddMenu = true else onAddMusic() },
                             )
                             com.markio520.cloudymusic.ui.components.CloudyMenuSheet(
-                                expanded = showPlaylistAddMenu,
+                                expanded = showPlaylistAddMenu, title = "添加歌单",
                                 onDismissRequest = { showPlaylistAddMenu = false },
                             ) {
                                 com.markio520.cloudymusic.ui.components.CloudyMenuItem(label = "新建歌单…", icon = CloudyIcons.Add, onClick = {
                                     showPlaylistAddMenu = false
                                     playlistEdit.creating = true
                                 })
-                                com.markio520.cloudymusic.ui.components.CloudyMenuItem(label = "导入歌单…", icon = Icons.Rounded.FolderOpen, onClick = {
+                                com.markio520.cloudymusic.ui.components.CloudyMenuItem(label = "导入歌单…", icon = CloudyIcons.Folder, onClick = {
                                     showPlaylistAddMenu = false
                                     onImportPlaylist()
                                 })
                             }
                         }
                     }
-                    if (browse == null) {
+                    if (browse != null) {
+                        PageTopBar(onBack) { headerActions() }
+                        PageTitle(browse.title)
+                        Spacer(Modifier.height(4.dp))
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "音乐库",
+                                style = MaterialTheme.typography.displaySmall,
+                                color = c.inkPrimary,
+                                modifier = Modifier.weight(1f).align(Alignment.Bottom),
+                            )
+                            headerActions()
+                        }
                         // Five equal segments must leave room for three full-size glyphs in 文件夹.
                         val inset = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp <
                             250 * LocalDensity.current.fontScale
                         ) 8.dp else 20.dp
                         DesktopSegmentedControl(
                             items = librarySegments,
+                            minHeight = 40.dp,
                             selected = tabSegment,
                             onSelect = {
                                 chosenSegment = it
@@ -456,8 +490,6 @@ internal fun LibraryScreen(
                             fill = true,
                             modifier = Modifier.padding(start = inset, end = inset, top = 12.dp),
                         )
-                    } else {
-                        Spacer(Modifier.height(4.dp))
                     }
                 }
             }
@@ -505,10 +537,19 @@ internal fun LibraryScreen(
                         }
                         Column(Modifier.weight(1f).padding(start = 4.dp)) {
                             Text(parts.last(), fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "${folder?.trackCount ?: 0} 首 · " + (listOf("全部文件夹") + parts.dropLast(1)).joinToString(" › "),
-                                fontSize = CloudyType.Small, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                                folderParents(currentFolderPath).forEachIndexed { index, (label, path) ->
+                                    if (index > 0) Text(" › ", color = c.inkMuted)
+                                    Text(
+                                        if (index == 0) "${folder?.trackCount ?: 0} 首 · $label" else label,
+                                        fontSize = CloudyType.Small, color = c.accentInk,
+                                        modifier = Modifier.clickable {
+                                            batchState = batchState.exit()
+                                            currentFolderPath = path
+                                        }.padding(vertical = 10.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -569,6 +610,7 @@ internal fun LibraryScreen(
                                 Spacer(Modifier.width(8.dp))
                                 DesktopSegmentedControl(
                                     items = listOf(true to "网格", false to "列表"),
+                                    minHeight = 40.dp,
                                     selected = albumGrid,
                                     onSelect = { albumGrid = it },
                                     icons = mapOf(true to CloudyIcons.Grid, false to CloudyIcons.Playlist),
@@ -620,7 +662,7 @@ internal fun LibraryScreen(
                 items(5) { TrackRowSkeleton() }
             } else if (ui.localTracks.isEmpty()) {
                 item {
-                    EmptyMusicLibrary(onAddMusic, onOpenPrivateCloud)
+                    EmptyMusicLibrary(onAddMusic, onOpenPrivateCloud, onScan)
                 }
             } else if (listing == null) {
                 item(key = "lib_loading") { androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -635,20 +677,20 @@ internal fun LibraryScreen(
                             EmptyStateView(title = "没有可识别的专辑")
                         }
                         if (albumGrid) {
-                            // Two-column photo grid without play buttons (design 05).
                             items(
-                                count = (albums.size + 1) / 2,
-                                key = { "alb_" + albums[it * 2].tracks.first().identityKey },
+                                count = (albums.size + albumColumns - 1) / albumColumns,
+                                key = { "alb_" + albums[it * albumColumns].tracks.first().identityKey },
                                 contentType = { "album-grid" },
                             ) { row ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .staggerIn(staggerGate, row)
-                                        .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+                                        .padding(start = 20.dp, end = if (letters.isEmpty()) 20.dp else 32.dp, bottom = 20.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    for (i in row * 2 until minOf(albums.size, row * 2 + 2)) {
+                                    val first = row * albumColumns
+                                    for (i in first until minOf(albums.size, first + albumColumns)) {
                                         val album = albums[i]
                                         AlbumGalleryCard(
                                             title = album.name,
@@ -658,13 +700,13 @@ internal fun LibraryScreen(
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
-                                    if (row * 2 + 1 == albums.size) Spacer(Modifier.weight(1f))
+                                    repeat((first + albumColumns - albums.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                         } else {
                             itemsIndexed(albums, key = { _, it -> "albl_${it.tracks.first().identityKey}" }, contentType = { _, _ -> "album" }) { row, album ->
                                 LibraryListRow(
-                                    modifier = Modifier.staggerIn(staggerGate, row),
+                                    modifier = Modifier.staggerIn(staggerGate, row).padding(end = if (letters.isEmpty()) 0.dp else LetterBarWidth),
                                     title = album.name,
                                     subtitle = "${album.artist} · ${album.tracks.size} 首",
                                     onClick = { onOpenAlbum(album) },
@@ -712,9 +754,11 @@ internal fun LibraryScreen(
                                             onPlayNext = { onPlayNext(track) },
                                             onAddToPlaylist = { onRequestAddToPlaylist(track) },
                                             onMoreClick = { onOpenTrackActions(track) },
-                                            onLongClick = if (batchState.active) ({
-                                                batchState = batchState.selectRange(activeBatchTracks, track.identityKey, batchPositions)
-                                            }) else null,
+                                            onLongClick = {
+                                                batchState = if (batchState.active) batchState.selectRange(activeBatchTracks, track.identityKey, batchPositions)
+                                                else batchState.toggle(track.identityKey)
+                                            },
+                                            onLongClickLabel = if (batchState.active) "选到这里" else "多选",
                                             contentPadding = when {
                                                 batchState.active -> PaddingValues(start = 4.dp, end = 6.dp)
                                                 letters.isNotEmpty() -> PaddingValues(start = 20.dp, end = LetterBarWidth)
@@ -730,7 +774,7 @@ internal fun LibraryScreen(
                         // Plain list with round avatars (design 06): the artist's album cover, else the initial.
                         itemsIndexed(artists, key = { _, it -> "art_${it.name}" }, contentType = { _, _ -> "artist" }) { row, artist ->
                             LibraryListRow(
-                                modifier = Modifier.staggerIn(staggerGate, row),
+                                modifier = Modifier.staggerIn(staggerGate, row).padding(end = if (letters.isEmpty()) 0.dp else LetterBarWidth),
                                 title = artist.name,
                                 subtitle = buildString {
                                     append("${artist.tracks.size} 首")
@@ -772,6 +816,7 @@ internal fun LibraryScreen(
                                     androidx.compose.material3.Checkbox(
                                         checked = selected,
                                         onCheckedChange = { batchState = batchState.toggle(track.identityKey) },
+                                        modifier = Modifier.padding(start = 8.dp),
                                     )
                                 }
                                 Box(Modifier.weight(1f)) {
@@ -797,7 +842,13 @@ internal fun LibraryScreen(
                                             onPlayNext = { onPlayNext(track) },
                                             onAddToPlaylist = { onRequestAddToPlaylist(track) },
                                             onMoreClick = { onOpenTrackActions(track) },
-                                            onLongClick = if (batchState.active) ({ batchState = batchState.selectRange(activeBatchTracks, track.identityKey) }) else null,
+                                            onLongClick = {
+                                                batchState = if (batchState.active) batchState.selectRange(activeBatchTracks, track.identityKey)
+                                                else batchState.toggle(track.identityKey)
+                                            },
+                                            onLongClickLabel = if (batchState.active) "选到这里" else "多选",
+                                            contentPadding = if (batchState.active) PaddingValues(start = 4.dp, end = 6.dp)
+                                                else com.markio520.cloudymusic.ui.components.TrackRowPadding,
                                         )
                                     }
                                 }
@@ -822,7 +873,7 @@ internal fun LibraryScreen(
                                             .background(c.tileGreen),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = c.emerald, modifier = Modifier.size(20.dp))
+                                        Icon(CloudyIcons.Folder, contentDescription = null, tint = c.emerald, modifier = Modifier.size(20.dp))
                                     }
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -842,7 +893,8 @@ internal fun LibraryScreen(
             LetterBar(
                 letters = remember(letters) { letters.map { it.first } },
                 onLetter = { index ->
-                    scope.launch { listState.scrollToItem(rowsAbove + letters[index].second, -headerHeight()) }
+                    val columns = if (segTab == "albums") albumColumns else 1
+                    scope.launch { listState.scrollToItem(rowsAbove + letters[index].second / columns, -headerHeight()) }
                 },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -923,7 +975,7 @@ internal fun LibraryScreen(
         }
 
         if (showSortFilterSheet) {
-            CloudyDialog(
+            CloudyDialog(docked = true,
                 title = "排序与筛选",
                 onDismissRequest = { showSortFilterSheet = false },
                 confirmLabel = "完成",
@@ -950,6 +1002,7 @@ internal fun LibraryScreen(
                         }
                         DesktopSegmentedControl(
                             items = listOf(true to "正序", false to "倒序"),
+                            minHeight = 40.dp,
                             selected = prefs.ascending,
                             onSelect = { onUpdateCategoryPrefs(categoryKey, prefs.copy(ascending = it)) },
                             fill = true,
@@ -991,24 +1044,33 @@ private val LetterBarWidth = 24.dp
 
 /** Letters along the right edge: tap or drag to jump. */
 @Composable
-private fun LetterBar(letters: List<Char>, onLetter: (Int) -> Unit, modifier: Modifier = Modifier) {
+private fun BoxScope.LetterBar(letters: List<Char>, onLetter: (Int) -> Unit, modifier: Modifier = Modifier) {
     val c = CloudyTheme.colors
-    var active by remember { androidx.compose.runtime.mutableIntStateOf(-1) }
+    val haptic = LocalHapticFeedback.current
+    var active by remember(letters) { androidx.compose.runtime.mutableIntStateOf(-1) }
     val jump by rememberUpdatedState(onLetter)
     Column(
         modifier
             .width(LetterBarWidth)
+            .height((letters.size * 18).dp)
             .pointerInput(letters) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     fun at(y: Float) {
                         val index = (y / size.height * letters.size).toInt().coerceIn(letters.indices)
-                        if (index != active) { active = index; jump(index) }
+                        if (index != active) {
+                            active = index
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            jump(index)
+                        }
                     }
                     at(down.position.y)
                     down.consume()
-                    drag(down.id) { change -> at(change.position.y); change.consume() }
-                    active = -1
+                    try {
+                        drag(down.id) { change -> at(change.position.y); change.consume() }
+                    } finally {
+                        active = -1
+                    }
                 }
             }
             .semantics {
@@ -1024,8 +1086,17 @@ private fun LetterBar(letters: List<Char>, onLetter: (Int) -> Unit, modifier: Mo
                 lineHeight = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (index == active) c.accentInk else c.inkMuted,
-                modifier = Modifier.padding(vertical = 1.dp).clearAndSetSemantics {},
+                maxLines = 1,
+                modifier = Modifier.weight(1f).clearAndSetSemantics {},
             )
+        }
+    }
+    letters.getOrNull(active)?.let { letter ->
+        Box(
+            Modifier.align(Alignment.Center).size(80.dp).background(c.accent, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(letter.toString(), color = c.accentOnSolid, fontSize = 34.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1061,14 +1132,17 @@ internal fun buildLibraryListing(
     val prefs = stored ?: CategorySortFilterPrefs()
     var visited = 0
     val identities = identityIndex(localTracks.size)
-    val unique = localTracks.uniqueRows(identities) {
+    val rows = localTracks.uniqueRows(identities) {
         if (visited++ % 256 == 0) checkActive()
         it.identityKey
     }
+    val unique = if (extra.albumArtists.isEmpty() && extra.discNumbers.isEmpty() &&
+        extra.trackNumbers.isEmpty() && extra.years.isEmpty()) rows else rows.map(extra::enrich)
     val matching = if (query.isEmpty()) unique else unique.filter {
         if (visited++ % 256 == 0) checkActive()
         it.title.contains(query, ignoreCase = true) ||
             it.artist.contains(query, ignoreCase = true) ||
+            it.albumArtist.contains(query, ignoreCase = true) ||
             it.album.contains(query, ignoreCase = true)
     }
     checkActive()
@@ -1077,9 +1151,7 @@ internal fun buildLibraryListing(
         prefs = prefs,
         recentPlayTimes = recentEntries.associate { (track, ts) -> track.identityKey to ts },
         trackFileSizes = extra.fileSizes,
-        trackNumbers = extra.trackNumbers,
         playCounts = playCounts,
-        trackYears = extra.years,
     )
     checkActive()
     return when (segment) {
@@ -1087,18 +1159,18 @@ internal fun buildLibraryListing(
             query, tracks, request = request,
             folderRoot = com.markio520.cloudymusic.data.local.LibraryManager.buildFolderTree(tracks, extra.folderPaths),
         )
-        "albums" -> LibraryListing(
-            query, tracks, request = request,
-            albums = unique.albumsMatching(tracks).let { list ->
+        "albums" -> {
+            val albums = unique.albumsMatching(tracks).let { list ->
                 if (prefs.sortField == LibrarySortField.TITLE || prefs.sortField == LibrarySortField.ALBUM) {
                     list.sortedByName(prefs.ascending) { it.name }
                 } else list
-            },
-        )
-        "artists" -> LibraryListing(
-            query, tracks, request = request,
-            artists = libraryArtists(tracks, libraryArtistsByName(stored), ascending = stored == null || prefs.ascending),
-        )
+            }
+            LibraryListing(query, tracks, request = request, albums = albums, letters = collectionLetters(albums) { it.name })
+        }
+        "artists" -> {
+            val artists = libraryArtists(tracks, libraryArtistsByName(stored), ascending = stored == null || prefs.ascending)
+            LibraryListing(query, tracks, request = request, artists = artists, letters = collectionLetters(artists) { it.name })
+        }
         "sources" -> LibraryListing(query, tracks, request = request, sources = tracks.groupBy { it.librarySource() }.entries.toList())
         else -> {
             // Sorting preserves identities. Only reuse the deduplication map when no row was
@@ -1148,7 +1220,7 @@ internal fun LibraryListRow(
 @Composable
 internal fun ArtistAvatar(name: String, coverUri: String, size: Dp) {
     val c = CloudyTheme.colors
-    if (coverUri.isNotBlank()) {
+    if (coverUri.isNotBlank() && !name.isUnknownArtist()) {
         CoverArt(coverUri = coverUri, size = size, cornerRadius = size / 2, seed = name)
         return
     }
@@ -1159,8 +1231,8 @@ internal fun ArtistAvatar(name: String, coverUri: String, size: Dp) {
             .background(c.segTrack),
         contentAlignment = Alignment.Center,
     ) {
-        if (name == UNKNOWN_ARTIST || name.isBlank()) {
-            Icon(Icons.Rounded.Person, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(size * 0.45f))
+        if (name.isUnknownArtist()) {
+            Icon(CloudyIcons.Mine, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(size * 0.45f))
         } else {
             Text(
                 text = remember(name) { avatarInitial(name, uppercase = true) },

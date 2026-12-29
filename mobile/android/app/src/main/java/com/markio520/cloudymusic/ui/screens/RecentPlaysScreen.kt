@@ -10,19 +10,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -32,15 +29,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.automirrored.rounded.QueueMusic
-import com.markio520.cloudymusic.ui.icons.rounded.CheckBox
-import com.markio520.cloudymusic.ui.icons.rounded.CheckBoxOutlineBlank
-import com.markio520.cloudymusic.ui.icons.rounded.Checklist
-import com.markio520.cloudymusic.ui.icons.rounded.History
-import com.markio520.cloudymusic.ui.icons.rounded.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,32 +49,40 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.model.RecentPlayGroup
 import com.markio520.cloudymusic.model.BatchSelectionState
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.model.groupRecentPlaysByDate
 import com.markio520.cloudymusic.ui.components.BatchSelectionButton
+import com.markio520.cloudymusic.ui.components.BatchActionBar
 import com.markio520.cloudymusic.ui.components.BarIconButton
-import com.markio520.cloudymusic.ui.components.CircularIconButton
+import com.markio520.cloudymusic.ui.components.PageTitle
+import com.markio520.cloudymusic.ui.components.PageTopBar
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.ui.components.LocalInstalledSources
-import com.markio520.cloudymusic.ui.components.QualityBadge
 import com.markio520.cloudymusic.ui.components.listBadge
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.TrackRow
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import kotlinx.coroutines.launch
 
 internal class RecentRows(val groups: List<RecentPlayGroup>) {
     val tracks = groups.flatMap { group -> group.items.asSequence().map { it.first } }
     val keys = com.markio520.cloudymusic.ui.player.queueRowKeys(tracks)
     val offsets = IntArray(groups.size).also { starts ->
         for (i in 1 until groups.size) starts[i] = starts[i - 1] + groups[i - 1].items.size
+    }
+
+    /** Each date contributes a heading before its songs. Repeated rows target the most recent occurrence. */
+    fun listIndexOf(key: String?): Int {
+        if (key == null) return -1
+        val index = tracks.indexOfFirst { it.identityKey == key }
+        return if (index < 0) -1 else index + offsets.indexOfLast { it <= index } + 1
     }
 }
 
@@ -103,7 +101,6 @@ internal fun recentRows(items: List<Pair<TrackItem, Long>>, query: String): Rece
  * - 支持单条删除、清空全部（二次确认，筛选状态下明确标注清空范围与总数）、清空后撤销横幅
  * - 支持点击重播、添加到歌单、以及遵循可见范围规则的批量操作
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RecentPlaysScreen(
     recentItems: List<Pair<TrackItem, Long>>,
@@ -128,6 +125,9 @@ fun RecentPlaysScreen(
     onBatchRemove: ((List<TrackItem>) -> Unit)? = null,
     onOpenTrackActions: ((TrackItem) -> Unit)? = null,
     totalRecordCount: Int = recentItems.size,
+    onAppendToQueue: ((List<TrackItem>) -> Unit)? = null,
+    onBatchFavorite: ((List<TrackItem>) -> Unit)? = null,
+    onBatchDownload: ((List<TrackItem>) -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -143,10 +143,14 @@ fun RecentPlaysScreen(
     val orderedSelected = remember(batchState, rows) { batchState.orderedSelected(visibleTracks) }
     val normalState = rememberLazyListState()
     val listState = if (searchQuery.isBlank()) normalState else rememberLazyListState()
+    val playingRow = remember(rows, currentPlayingKey) { rows?.listIndexOf(currentPlayingKey) ?: -1 }
+    val scope = rememberCoroutineScope()
 
     // 切换搜索筛选后自动剔除隐藏项的选中状态；计算中不清掉仍可能命中的选择。
     LaunchedEffect(rows, batchState.active) {
-        if (batchState.active && rows != null) {
+        if (!batchState.active) {
+            pruneNotice = null
+        } else if (rows != null) {
             val pruned = batchState.pruneToVisible(visibleTracks)
             if (pruned.prunedCount > 0) {
                 batchState = pruned.state
@@ -170,85 +174,45 @@ fun RecentPlaysScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding().sideInsets(),
+                .statusBarsPadding().sideInsets().imePadding(),
         ) {
-            // 顶部栏
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BarIconButton(
-                    icon = if (batchState.active) CloudyIcons.Close else CloudyIcons.Back,
-                    contentDescription = if (batchState.active) "退出批量选择" else "返回",
-                    onClick = {
-                        if (batchState.active) {
-                            batchState = batchState.exit()
-                            pruneNotice = null
-                        } else {
-                            onBack()
-                        }
-                    },
+            if (!batchState.active) PageTopBar(onBack) {
+                if (playingRow >= 0) BarIconButton(
+                    icon = CloudyIcons.Locate,
+                    contentDescription = "定位正在播放",
+                    onClick = { scope.launch { listState.scrollToItem(playingRow) } },
                 )
-                Spacer(Modifier.width(6.dp))
-                // Actions that do not fit on one line wrap below.
-                FlowRow(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    if (totalRecordCount > 0 && !batchState.active) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (recentItems.isNotEmpty()) BarIconButton(
-                                icon = Icons.Rounded.Checklist,
-                                contentDescription = "批量管理",
-                                onClick = { batchState = batchState.enter() },
-                            )
-                            BarIconButton(
-                                icon = CloudyIcons.Trash,
-                                contentDescription = "清空全部",
-                                tint = c.dangerInk,
-                                onClick = { clearRequest = Any() },
-                            )
-                        }
-                    } else if (batchState.active && rows != null) {
-                        val allSelected = visibleTracks.isNotEmpty() && orderedSelected.size == visibleTracks.size
-                        Row {
-                            BatchSelectionButton(
-                                if (allSelected) "取消全选" else "全选当前(${visibleTracks.size})",
-                                enabled = visibleTracks.isNotEmpty(),
-                            ) { batchState = batchState.toggleSelectAll(visibleTracks) }
-                            if (orderedSelected.size in 1 until visibleTracks.size) {
-                                BatchSelectionButton("反选", true) { batchState = batchState.invert(visibleTracks) }
-                            }
-                        }
-                    }
+                if (totalRecordCount > 0) {
+                    if (recentItems.isNotEmpty()) BarIconButton(
+                        icon = CloudyIcons.Checklist,
+                        contentDescription = "批量管理",
+                        onClick = { batchState = batchState.enter() },
+                    )
+                    BarIconButton(
+                        icon = CloudyIcons.Trash,
+                        contentDescription = "清空全部",
+                        tint = c.dangerInk,
+                        onClick = { clearRequest = Any() },
+                    )
                 }
             }
 
-            Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)) {
-                val picked = if (rows == null) batchState.count else orderedSelected.size
-                Text(
-                    text = if (batchState.active) "已选 $picked 首" else "最近播放",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = c.inkPrimary,
-                )
-                Text(
-                    text = if (searchQuery.isNotBlank() || totalRecordCount != recentItems.size) {
-                        "${visibleTracks.size} / $totalRecordCount"
-                    } else {
-                        "${recentItems.size} 首"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
-                )
-            }
+            val picked = if (rows == null) batchState.count else orderedSelected.size
+            PageTitle(
+                title = if (batchState.active) "已选 $picked 首" else "最近播放",
+                subtitle = if (searchQuery.isNotBlank() || totalRecordCount != recentItems.size) {
+                    "${visibleTracks.size} / $totalRecordCount"
+                } else {
+                    "${recentItems.size} 首"
+                },
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
 
             // 顶部搜索框
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CloudyTextField(
@@ -260,10 +224,9 @@ fun RecentPlaysScreen(
                 )
                 if (searchQuery.isNotBlank()) {
                     Spacer(Modifier.width(6.dp))
-                    CircularIconButton(
+                    BarIconButton(
                         icon = CloudyIcons.Close,
                         contentDescription = "清除搜索",
-                        size = 32.dp,
                         iconSize = 16.dp,
                         onClick = { searchQuery = "" },
                     )
@@ -311,7 +274,7 @@ fun RecentPlaysScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Replay,
+                        imageVector = CloudyIcons.Restore,
                         contentDescription = null,
                         tint = c.accent,
                         modifier = Modifier.size(18.dp),
@@ -351,7 +314,7 @@ fun RecentPlaysScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     EmptyStateView(
-                        icon = Icons.Rounded.History,
+                        icon = CloudyIcons.Clock,
                         title = when {
                             searchQuery.isNotBlank() -> "未找到匹配的播放记录"
                             totalRecordCount > 0 -> "曲目暂时不在曲库中"
@@ -418,6 +381,8 @@ fun RecentPlaysScreen(
                                     onPlayNext = { onPlayNext(track) },
                                     onAddToPlaylist = { onAddToPlaylist(track) },
                                     onRemove = { onRemoveItem(track) },
+                                    onLongClickLabel = "多选",
+                                    onLongClick = { batchState = batchState.toggle(track.identityKey) },
                                     onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
                                     contentPadding = PaddingValues(start = 8.dp),
                                 )
@@ -430,43 +395,22 @@ fun RecentPlaysScreen(
             // 批量操作底部栏
             if (batchState.active && rows != null) {
                 val actions = BatchActions(selectionState, orderedSelected)
-                val hasSelected = orderedSelected.isNotEmpty()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(c.navBarSurface)
-                        .border(1.dp, c.hairline)
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .padding(bottom = bottomContentPadding),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (onBatchPlayNext != null) {
-                        BatchActionItem(
-                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                            label = "下一首播",
-                            enabled = hasSelected,
-                            onClick = { actions.submit(onBatchPlayNext) },
-                        )
-                    }
-                    if (onBatchAddToPlaylist != null) {
-                        BatchActionItem(
-                            icon = CloudyIcons.PlaylistAdd,
-                            label = "加入歌单",
-                            enabled = hasSelected,
-                            onClick = { actions.choosePlaylist(onBatchAddToPlaylist) },
-                        )
-                    }
-                    if (onBatchRemove != null) {
-                        BatchActionItem(
-                            icon = CloudyIcons.Trash,
-                            label = "删除记录",
-                            enabled = hasSelected,
-                            isDanger = true,
-                            onClick = { actions.submit(onBatchRemove) },
-                        )
-                    }
-                }
+                BatchActionBar(
+                    selectedCount = orderedSelected.size,
+                    totalVisibleCount = visibleTracks.size,
+                    onToggleSelectAll = { batchState = batchState.toggleSelectAll(visibleTracks) },
+                    onInvert = { batchState = batchState.invert(visibleTracks) },
+                    onExit = { actions.exit(); pruneNotice = null },
+                    onPlayNext = onBatchPlayNext?.let { next -> { actions.submit(next) } },
+                    onAppendToQueue = onAppendToQueue?.let { append -> { actions.submit(append) } },
+                    onAddToPlaylist = onBatchAddToPlaylist?.let { add -> { actions.choosePlaylist(add) } },
+                    onFavorite = onBatchFavorite?.let { favorite -> { actions.submit(favorite) } },
+                    allFavorited = rememberAllFavorited(orderedSelected, favoriteKeys),
+                    onDownload = onBatchDownload?.let { download -> { actions.submit(download) } },
+                    onRemove = onBatchRemove?.let { remove -> { actions.submit(remove) } },
+                    removeLabel = "从最近播放移除",
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = (bottomContentPadding - 8.dp).coerceAtLeast(8.dp)),
+                )
             }
         }
     }
@@ -506,7 +450,7 @@ private fun SelectableRecentRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = if (selected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+            imageVector = if (selected) CloudyIcons.Select else CloudyIcons.Square,
             contentDescription = null,
             tint = if (selected) c.accentInk else c.inkSecondary,
             modifier = Modifier.size(22.dp),
@@ -536,33 +480,5 @@ private fun SelectableRecentRow(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun BatchActionItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    enabled: Boolean,
-    isDanger: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    val tint = when {
-        !enabled -> c.inkMuted
-        isDanger -> c.dangerInk
-        else -> c.inkPrimary
-    }
-    Column(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(CloudyCorners.Small))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.height(2.dp))
-        Text(text = label, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = tint)
     }
 }

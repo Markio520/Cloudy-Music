@@ -32,9 +32,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -83,6 +85,7 @@ fun SwipeSongRow(
     content: @Composable () -> Unit,
 ) {
     val c = CloudyTheme.colors
+    val haptics = LocalHapticFeedback.current
     val full = with(LocalDensity.current) { (SwipeActionWidth * 3 + endInset).toPx() }
     val revealed by remember(reveal, key) { derivedStateOf { reveal.openKey == key } }
     val target = if (enabled && revealed) -full else 0f
@@ -108,7 +111,7 @@ fun SwipeSongRow(
     }
     Box(
         modifier
-            .pointerInput(enabled, key, reveal, full) {
+            .pointerInput(enabled, key, reveal, full, haptics) {
                 if (!enabled) return@pointerInput
                 val tracker = VelocityTracker()
                 val fling = 800.dp.toPx()
@@ -122,6 +125,7 @@ fun SwipeSongRow(
                     onDragEnd = {
                         val velocity = tracker.calculateVelocity().x
                         val open = velocity < -fling || (velocity <= fling && offset < -full * 0.4f)
+                        if (open && !revealed) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         reveal.openKey = if (open) key else null
                         dragging = false
                     },
@@ -147,11 +151,12 @@ fun SwipeSongRow(
                 ) {
                     SwipeAction(CloudyIcons.PlayNext, "下一首", Color(0xFF5B6579)) { run(onPlayNext) }
                     SwipeAction(CloudyIcons.PlaylistAdd, "加歌单", Color(0xFF79869B)) { run(onAddToPlaylist) }
+                    val favorite = withTapFeedback(onToggleFavorite)
                     SwipeAction(
                         if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
                         if (isFavorite) "取消喜欢" else "喜欢",
                         c.heart,
-                    ) { run(onToggleFavorite) }
+                    ) { run(favorite) }
                 }
             }
         }

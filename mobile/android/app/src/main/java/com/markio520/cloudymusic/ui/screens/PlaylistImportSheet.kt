@@ -1,6 +1,9 @@
 package com.markio520.cloudymusic.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.markio520.cloudymusic.data.playlistExtensions
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -66,7 +69,7 @@ internal fun PlaylistImportSheet(
             }
         },
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             DesktopSegmentedControl(
                 items = listOf(true to "粘贴文字", false to "从文件导入"),
                 selected = paste,
@@ -98,7 +101,7 @@ internal fun PlaylistImportSheet(
                     Text("剪贴板里没有文字", fontSize = CloudyType.Secondary, color = c.warn, modifier = Modifier.padding(top = 8.dp))
                 }
             } else {
-                Text("支持 M3U8、CSV、Excel、JSON、TXT", fontSize = CloudyType.Secondary, color = c.inkSecondary)
+                Text("支持 " + playlistExtensions.joinToString("、") { it.uppercase() }, fontSize = CloudyType.Secondary, color = c.inkSecondary)
             }
         }
     }

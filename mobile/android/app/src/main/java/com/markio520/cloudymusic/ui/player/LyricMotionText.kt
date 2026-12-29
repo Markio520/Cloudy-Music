@@ -267,8 +267,9 @@ internal class LyricInk(
         state.track.line(config, state.pos, index, pose)
         val focus = pose.focus.toFloat()
         val color = lerp(Color.White, ink, focus)
-        // Never brighter than the words sung over it; on a light scene as bright as they are.
-        val under = (if (lightScene && g.text.translated) minOf(0.95, pose.sung) else minOf(0.82, pose.sung * 0.9)).toFloat()
+        // On light artwork keep translations legible through the dim phases of word effects.
+        // The line layer still handles the shared fade between lyrics.
+        val under = if (lightScene && g.text.translated) 1f else minOf(0.82, pose.sung * 0.9).toFloat()
         g.sub?.let { letters(it, color, Offset(0f, g.subTop), alpha = 1f - (1f - under) * focus) }
         if (g.words == 0 || config.wholeLine) return letters(g.main, color)
 
@@ -487,7 +488,7 @@ internal fun LyricMotionLine(
                 // A translation's own on a light scene. As one picture, so that a line shown faintly fades it whole:
                 // fading draw by draw would leave some of it under the letters.
                 val under = glyphs?.sub?.takeIf { ink.lightScene && glyphs.text.translated }
-                fun DrawScope.soften() = softShadow(under!!, Offset(0f, glyphs!!.subTop))
+                fun DrawScope.soften() = softShadow(under!!, Offset(0f, glyphs!!.subTop), compact = true)
                 val soft = if (under == null) null else obtainGraphicsLayer().apply {
                     compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
                     record { soften() }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,20 +23,14 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.CheckBox
-import com.markio520.cloudymusic.ui.icons.rounded.CheckBoxOutlineBlank
-import com.markio520.cloudymusic.ui.icons.rounded.DoneAll
-import com.markio520.cloudymusic.ui.icons.rounded.FilterList
-import com.markio520.cloudymusic.ui.icons.rounded.MoreHoriz
-import com.markio520.cloudymusic.ui.icons.rounded.SwapVert
-import com.markio520.cloudymusic.ui.icons.rounded.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,7 +58,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.customActions
@@ -84,6 +78,7 @@ import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.CloudyTextField
+import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.ReorderHandle
 import com.markio520.cloudymusic.ui.components.LocalReduceMotion
 import com.markio520.cloudymusic.ui.components.Motion
@@ -152,13 +147,12 @@ private fun PlayModeChip(mode: PlayMode, onClick: () -> Unit) {
     val c = CloudyTheme.colors
     Row(
         modifier = Modifier
-            .padding(start = 8.dp)
             .clickable(onClickLabel = "切换播放模式", onClick = onClick)
             .heightIn(min = 48.dp)
             .padding(vertical = 6.dp)
             .clip(CircleShape)
             .background(c.hoverVeil)
-            .padding(horizontal = 10.dp)
+            .padding(horizontal = 7.dp)
             .semantics(mergeDescendants = true) { contentDescription = "播放模式：${mode.label}" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -168,7 +162,8 @@ private fun PlayModeChip(mode: PlayMode, onClick: () -> Unit) {
             when (mode) {
                 PlayMode.SEQUENTIAL -> "顺序"
                 PlayMode.SHUFFLE -> "随机"
-                else -> mode.label
+                PlayMode.REPEAT_ALL -> "循环"
+                PlayMode.REPEAT_ONE -> "单曲"
             },
             fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, maxLines = 1,
         )
@@ -239,49 +234,92 @@ fun EnhancedQueueSheet(
             inside
         },
     ) {
-        // With large type the buttons take their own line, so the title is not squeezed.
-        val separateActions = LocalConfiguration.current.screenWidthDp < 440 * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val canLocate = mode == QueueMode.LIST && playback.currentIndex in playback.queue.indices
         val headerButtons: @Composable () -> Unit = {
             if (mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
                 PlayModeChip(playback.playMode, onCyclePlayMode)
                 Text(
                     "停止并清空",
-                    modifier = Modifier.padding(start = 8.dp).clickable { confirmClearAction = "all" }
+                    modifier = Modifier.padding(start = 6.dp).clickable { confirmClearAction = "all" }
                         .heightIn(min = 48.dp).padding(vertical = 6.dp)
-                        .clip(CircleShape).background(c.hoverVeil).padding(horizontal = 10.dp).wrapContentHeight(),
+                        .clip(CircleShape).background(c.hoverVeil).padding(horizontal = 7.dp).wrapContentHeight(),
                     fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, maxLines = 1,
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 24.dp, end = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("播放队列", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
-                Text(
-                    if (q.isEmpty()) queueSummary(playback.queue.size, playback.queueTotalDurationMs)
-                    else "匹配 ${rows.size} 首 · 共 ${playback.queue.size} 首",
-                    fontSize = 12.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (!separateActions) headerButtons()
-            if (mode != QueueMode.LIST) {
-                TextButton(onClick = toList, modifier = Modifier.heightIn(min = 48.dp)) { Text("完成", color = c.accentInk) }
-            } else if (playback.queue.isNotEmpty()) {
-                if (!searching) {
-                    IconButton(onClick = { searching = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(CloudyIcons.Search, contentDescription = "搜索队列", tint = c.inkSecondary, modifier = Modifier.size(20.dp))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // Two 48dp actions, icons, spacing and padding, plus the title and six action characters.
+            val separateActions = maxWidth < (206 + 150 * LocalDensity.current.fontScale).dp
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        Modifier.weight(1f).then(
+                            if (canLocate) Modifier.clickable(onClickLabel = "定位当前播放") {
+                                toList()
+                                queueState.requestScrollToItem(playback.currentIndex)
+                            } else Modifier,
+                        ).heightIn(min = 48.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("播放队列", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1)
+                            if (canLocate) {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(CloudyIcons.Locate, "定位当前播放", tint = c.accentInk, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        Text(
+                            if (q.isEmpty()) queueSummary(playback.queue.size, playback.queueTotalDurationMs)
+                            else "匹配 ${rows.size} 首 · 共 ${playback.queue.size} 首",
+                            fontSize = 12.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!separateActions) headerButtons()
+                    if (mode != QueueMode.LIST) {
+                        TextButton(onClick = toList, modifier = Modifier.heightIn(min = 48.dp)) { Text("完成", color = c.accentInk) }
+                    } else if (playback.queue.isNotEmpty()) {
+                        if (!searching) {
+                            IconButton(onClick = { searching = true }, modifier = Modifier.size(48.dp)) {
+                                Icon(CloudyIcons.Search, contentDescription = "搜索队列", tint = c.inkSecondary, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
+                            Icon(CloudyIcons.More, contentDescription = "队列操作", tint = c.inkSecondary, modifier = Modifier.size(22.dp))
+                        }
                     }
                 }
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Rounded.MoreHoriz, contentDescription = "队列操作", tint = c.inkSecondary, modifier = Modifier.size(22.dp))
+
+                if (separateActions && mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 24.dp, bottom = 4.dp), Arrangement.End) { headerButtons() }
                 }
             }
         }
 
-        if (separateActions && mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 24.dp, bottom = 4.dp), Arrangement.End) { headerButtons() }
+        if (canLocate && !searching && playback.playMode == PlayMode.SHUFFLE &&
+            playback.queue.size > 1 && playback.shuffleOrder.size == playback.queue.size
+        ) {
+            val order = playback.shuffleOrder
+            val current = remember(order, playback.currentIndex) { order.indexOf(playback.currentIndex) }
+            if (current >= 0) key(order, current) {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("接下来", color = c.inkSecondary, fontSize = 12.sp)
+                    LazyRow(Modifier.weight(1f)) {
+                        items(order.size - 1) { offset ->
+                            val index = order[(current + 1 + offset) % order.size]
+                            val track = playback.queue.getOrNull(index) ?: return@items
+                            Text(
+                                "${offset + 1} · ${track.title}",
+                                modifier = Modifier.clickable { onSelectIndex(index) }.widthIn(min = 48.dp, max = 180.dp)
+                                    .heightIn(min = 48.dp).padding(horizontal = 10.dp).wrapContentHeight(),
+                                color = c.accentInk, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (searching && playback.queue.isNotEmpty()) {
@@ -401,18 +439,20 @@ fun EnhancedQueueSheet(
                                         QueueMode.REORDER -> Unit
                                     }
                                 }
-                                .padding(start = 24.dp, end = if (mode == QueueMode.REORDER) 14.dp else 24.dp),
+                                .padding(start = 16.dp, end = if (mode == QueueMode.LIST) 6.dp else 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (mode == QueueMode.BATCH) {
                                 Icon(
-                                    imageVector = if (checked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                    imageVector = if (checked) CloudyIcons.Select else CloudyIcons.Square,
                                     contentDescription = if (checked) "已选" else "未选",
                                     tint = if (checked) c.accent else c.inkMuted,
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Spacer(Modifier.width(12.dp))
                             }
+                            CoverArt(item.coverUri, 40.dp, cornerRadius = 8.dp, seed = item.title + item.artist)
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     text = item.title,
@@ -435,6 +475,11 @@ fun EnhancedQueueSheet(
                             } else if (active) {
                                 Spacer(Modifier.width(8.dp))
                                 AnimatedEqBars(isPlaying = playback.isPlaying, color = c.accent)
+                            }
+                            if (mode == QueueMode.LIST) {
+                                IconButton(onClick = { onRemoveIndex(realIdx) }, modifier = Modifier.size(48.dp)) {
+                                    Icon(CloudyIcons.Close, "移除第 ${realIdx + 1} 首：${item.title}", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -465,28 +510,28 @@ fun EnhancedQueueSheet(
         }
     }
 
-    CloudyMenuSheet(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+    CloudyMenuSheet(expanded = menuOpen, onDismissRequest = { menuOpen = false }, title = "队列操作") {
         fun pick(action: () -> Unit): () -> Unit = {
             menuOpen = false
             action()
         }
         CloudyMenuItem("搜索队列", CloudyIcons.Search, pick { searching = true })
-        CloudyMenuItem("调整顺序", Icons.Rounded.SwapVert, pick {
+        CloudyMenuItem("调整顺序", CloudyIcons.Sort, pick {
             mode = QueueMode.REORDER
             searching = false
             query = ""
         })
-        CloudyMenuItem("批量管理", Icons.Rounded.CheckBox, pick { mode = QueueMode.BATCH })
+        CloudyMenuItem("批量管理", CloudyIcons.Select, pick { mode = QueueMode.BATCH })
         CloudyMenuItem("存为歌单…", CloudyIcons.PlaylistAdd, pick { showSaveDialog = true })
         CloudyMenuDivider()
         if (playback.queueUndo != null) {
-            CloudyMenuItem("撤销上次改动", Icons.Rounded.Undo, pick(onUndo))
+            CloudyMenuItem("撤销上次改动", CloudyIcons.Undo, pick(onUndo))
         }
         if (playback.currentIndex > 0) {
-            CloudyMenuItem("清除已播放…", Icons.Rounded.DoneAll, pick { confirmClearAction = "played" })
+            CloudyMenuItem("清除已播放…", CloudyIcons.DoneAll, pick { confirmClearAction = "played" })
         }
         if (playback.queue.size > 1) {
-            CloudyMenuItem("清除当前以外…", Icons.Rounded.FilterList, pick { confirmClearAction = "others" })
+            CloudyMenuItem("清除当前以外…", CloudyIcons.Funnel, pick { confirmClearAction = "others" })
         }
         CloudyMenuItem("停止并清空队列…", CloudyIcons.Trash, pick { confirmClearAction = "all" }, isDanger = true)
     }

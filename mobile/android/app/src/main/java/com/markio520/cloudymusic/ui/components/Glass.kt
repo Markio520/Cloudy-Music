@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
+import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.ui.theme.CloudyColors
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import kotlin.math.max
@@ -186,11 +187,19 @@ data class GlassStyle(
 )
 
 object GlassStyles {
-    /** `.glass` light: rgba(252,249,250,.74) + rgba(255,255,255,.7) edge; dark: rgba(40,34,37,.72) + 10% white. */
-    fun pane(c: CloudyColors): GlassStyle = if (c.isDark) {
-        GlassStyle(Color(40, 34, 37).copy(alpha = 0.72f), Color.White.copy(alpha = 0.10f))
-    } else {
-        GlassStyle(Color(252, 249, 250).copy(alpha = 0.74f), Color.White.copy(alpha = 0.70f))
+    fun pane(c: CloudyColors): GlassStyle = when (c.material) {
+        SurfaceMaterial.SOLID -> GlassStyle(
+            tint = c.surfaceElevated, edge = c.hairline, blur = 0.dp, saturation = 1f,
+            shadows = CloudyShadows.SegCap,
+        )
+        SurfaceMaterial.FROSTED -> GlassStyle(
+            tint = c.surfaceElevated.copy(alpha = if (c.isDark) 0.86f else 0.88f),
+            edge = c.hairline, blur = 36.dp, saturation = 1.08f,
+        )
+        SurfaceMaterial.LIQUID -> GlassStyle(
+            tint = c.pillSurface.copy(alpha = if (c.isDark) 0.68f else 0.70f),
+            edge = c.glassBorder, blur = 24.dp, saturation = 1.55f,
+        )
     }
 
     /** `.ondark` glass (player): rgba(30,30,36,.55) + 12% white edge. */
@@ -215,7 +224,7 @@ fun glassPane(): GlassStyle = GlassStyles.pane(CloudyTheme.colors)
  * (from [LocalBackdrop]), tint and inner edge. Content is not clipped; add `clip(shape)` yourself if needed.
  */
 fun Modifier.glass(shape: Shape, style: GlassStyle, source: Backdrop? = null): Modifier = composed {
-    val backdrop = source ?: LocalBackdrop.current
+    val backdrop = if (style.blur > 0.dp && style.tint.alpha < 1f) source ?: LocalBackdrop.current else null
     val context = LocalContext.current
     val live = backdrop != null && remember { supportsRenderEffectBlur(context) }
     val blurLayer = if (live) rememberGraphicsLayer() else null

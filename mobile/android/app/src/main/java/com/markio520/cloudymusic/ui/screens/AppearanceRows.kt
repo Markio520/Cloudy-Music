@@ -1,6 +1,5 @@
 package com.markio520.cloudymusic.ui.screens
 
-import android.app.Activity
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -57,6 +56,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.markio520.cloudymusic.ui.theme.MotionLevel
 import com.markio520.cloudymusic.ui.theme.UiPrefs
+import com.markio520.cloudymusic.ui.theme.LocalUiPrefs
 import com.markio520.cloudymusic.ui.theme.fontScaleChoices
 import com.markio520.cloudymusic.ui.theme.readableCoverAccent
 import kotlin.math.abs
@@ -64,24 +64,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * The rows of 外观 → 界面: 界面动画, 字号, 字体, 应用图标, those in [shown]. All but the icon take effect by
- * recreating the activity.
- */
+/** The interface rows read the same appearance state as the root composition. */
 @Composable
 internal fun InterfaceRows(shown: Set<SettingsRow>, onMessage: (String) -> Unit) {
     val context = LocalContext.current
     val c = CloudyTheme.colors
     val scope = rememberCoroutineScope()
-    val prefs = remember { UiPrefs(context) }
-    var motion by remember { mutableStateOf(prefs.motion) }
-    var scale by remember { mutableFloatStateOf(prefs.fontScale) }
-    var font by remember { mutableStateOf(prefs.fontName) }
+    val prefs = LocalUiPrefs.current ?: remember(context) { UiPrefs(context) }
+    val motion = prefs.motion
+    val scale = prefs.fontScale
+    val font = remember(prefs, prefs.fontRevision) { prefs.fontName }
     var icon by remember { mutableStateOf(AppIcon.current(context)) }
     var menu by rememberSaveable { mutableStateOf<SettingsRow?>(null) }
-    fun apply() {
-        (context as? Activity)?.recreate()
-    }
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -92,27 +86,19 @@ internal fun InterfaceRows(shown: Set<SettingsRow>, onMessage: (String) -> Unit)
                     context.contentResolver.openInputStream(uri)!!.use { prefs.importFont(name, it) }
                 }.getOrDefault(false)
             }
-            if (ok) apply() else onMessage("无法使用这个文件：需要 40 MB 以内的 TTF、OTF 或 TTC 字体")
+            if (!ok) onMessage("请选择 40 MB 以内的 TTF、OTF 或 TTC 字体")
         }
     }
-    var first = true
-    fun divider(): Boolean = !first.also { first = false }
+    val first = listOf(SettingsRow.ANIMATION, SettingsRow.FONT_SIZE, SettingsRow.FONT, SettingsRow.ICON).firstOrNull { it in shown }
 
     if (SettingsRow.ANIMATION in shown) ChoiceRow(
         title = "界面动画",
-        divider = divider(),
+        divider = false,
         choices = {
             DesktopSegmentedControl(
                 items = MotionLevel.entries.map { it to it.label },
                 selected = motion,
-                onSelect = {
-                    if (it != motion) {
-                        // Only 关闭 changes how the window composes; the rest is read on recreation too.
-                        motion = it
-                        prefs.motion = it
-                        apply()
-                    }
-                },
+                onSelect = { if (it != motion) prefs.motion = it },
             )
         },
     )
@@ -121,32 +107,24 @@ internal fun InterfaceRows(shown: Set<SettingsRow>, onMessage: (String) -> Unit)
             title = "字号",
             subtitle = "在系统字号之上缩放",
             value = fontScaleChoices.minBy { abs(it.first - scale) }.second,
-            divider = divider(),
+            divider = first != SettingsRow.FONT_SIZE,
             onClick = { menu = SettingsRow.FONT_SIZE },
         )
-        CloudyMenuSheet(expanded = menu == SettingsRow.FONT_SIZE, onDismissRequest = { menu = null }) {
+        CloudyMenuSheet(expanded = menu == SettingsRow.FONT_SIZE, onDismissRequest = { menu = null }, title = "字体大小") {
             fontScaleChoices.forEach { (value, label) ->
                 CloudyMenuItem(label, CloudyIcons.Check, selected = scale == value, onClick = {
                     menu = null
-                    if (scale != value) {
-                        scale = value
-                        prefs.fontScale = value
-                        apply()
-                    }
+                    if (scale != value) prefs.fontScale = value
                 })
             }
         }
     }
     if (SettingsRow.FONT in shown) Box {
-        GroupRow(title = "字体", value = font.ifEmpty { "系统" }, divider = divider(), onClick = { menu = SettingsRow.FONT })
-        CloudyMenuSheet(expanded = menu == SettingsRow.FONT, onDismissRequest = { menu = null }) {
+        GroupRow(title = "字体", value = font.ifEmpty { "系统" }, divider = first != SettingsRow.FONT, onClick = { menu = SettingsRow.FONT })
+        CloudyMenuSheet(expanded = menu == SettingsRow.FONT, onDismissRequest = { menu = null }, title = "选择字体") {
             CloudyMenuItem("系统字体", CloudyIcons.Check, selected = font.isEmpty(), onClick = {
                 menu = null
-                if (font.isNotEmpty()) {
-                    prefs.useSystemFont()
-                    font = ""
-                    apply()
-                }
+                if (font.isNotEmpty()) prefs.useSystemFont()
             })
             CloudyMenuItem("从文件导入…", CloudyIcons.Folder, onClick = {
                 menu = null
@@ -156,7 +134,7 @@ internal fun InterfaceRows(shown: Set<SettingsRow>, onMessage: (String) -> Unit)
         }
     }
     if (SettingsRow.ICON in shown) Column {
-        GroupRow(title = "应用图标", value = icon.label, divider = divider())
+        GroupRow(title = "应用图标", value = icon.label, divider = first != SettingsRow.ICON)
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -217,9 +195,18 @@ fun CustomAccentSheet(initial: Long, onPick: (Long) -> Unit, onDismiss: () -> Un
                 Triple("饱和度", saturation, 0f..1f),
                 Triple("明度", value, 0f..1f),
             ).forEachIndexed { index, (label, current, range) ->
-                Text(label, fontSize = CloudyType.Secondary, color = c.inkSecondary)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(label, fontSize = CloudyType.Secondary, color = c.inkSecondary)
+                    val number = if (index == 0) "${current.toInt()}°" else "${(current * 100).toInt()}%"
+                    Text(number, fontSize = CloudyType.Secondary, color = c.inkSecondary)
+                }
                 CloudySlider(
                     value = current,
+                    gradientColors = when (index) {
+                        0 -> (0..6).map { Color.hsv(it * 60f, 1f, 1f) }
+                        1 -> listOf(Color.hsv(hue, 0f, value), Color.hsv(hue, 1f, value))
+                        else -> listOf(Color.Black, Color.hsv(hue, saturation, 1f))
+                    },
                     onValueChange = {
                         when (index) {
                             0 -> hue = it
@@ -228,11 +215,11 @@ fun CustomAccentSheet(initial: Long, onPick: (Long) -> Unit, onDismiss: () -> Un
                         }
                     },
                     valueRange = range,
-                    modifier = Modifier.semantics { contentDescription = label },
+                    modifier = Modifier.height(48.dp).semantics { contentDescription = label },
                 )
             }
             val used = readableCoverAccent(picked, c.isDark)
-            Text("文字和按钮上实际使用的颜色（过浅或过深会调整到看得清）", fontSize = CloudyType.Secondary, color = used)
+            Text("主题色预览", fontSize = CloudyType.Secondary, color = used)
             Spacer(Modifier.height(8.dp))
             CloudyPrimaryButton(
                 "使用此颜色",

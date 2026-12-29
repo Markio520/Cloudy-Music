@@ -17,6 +17,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -40,9 +44,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.rounded.Album
-import com.markio520.cloudymusic.ui.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -246,6 +247,7 @@ fun <T> DesktopSegmentedControl(
     fill: Boolean = false,
     /** Optional icon per item (e.g. 网格 / 列表 toggle on 音乐库 → 专辑); shown instead of the label. */
     icons: Map<T, ImageVector> = emptyMap(),
+    minHeight: Dp = 30.dp,
 ) {
     val c = CloudyTheme.colors
     val reduce = LocalReduceMotion.current
@@ -270,7 +272,7 @@ fun <T> DesktopSegmentedControl(
     Box(
         modifier = modifier
             .then(if (fill) Modifier.fillMaxWidth() else Modifier)
-            .heightIn(min = 30.dp)
+            .heightIn(min = minHeight)
             .clip(CircleShape)
             .background(c.segTrack)
             .padding(3.dp),
@@ -295,7 +297,7 @@ fun <T> DesktopSegmentedControl(
                 Box(
                     modifier = Modifier
                         .then(if (fill) Modifier.weight(1f) else Modifier)
-                        .heightIn(min = 24.dp)
+                        .heightIn(min = (minHeight - 6.dp).coerceAtLeast(24.dp))
                         .onPlaced { slots[value] = it.positionInParent().x to it.size.width.toFloat() }
                         .clip(CircleShape)
                         .selectable(
@@ -483,7 +485,7 @@ fun CoverArt(
             )
         } else {
             Icon(
-                imageVector = fallbackIcon ?: Icons.Rounded.MusicNote,
+                imageVector = fallbackIcon ?: CloudyIcons.Note,
                 contentDescription = null,
                 tint = when {
                     fallbackIcon != null -> c.inkPrimary.copy(alpha = 0.85f)
@@ -541,9 +543,6 @@ private fun TrackItem.rowSubtitle(withAlbum: Boolean): String = buildList {
 /** Default row padding: content starts at 20dp like the page, icons end 6dp from the edge. */
 val TrackRowPadding = PaddingValues(start = 20.dp, end = 6.dp)
 
-/** A song title is at most this many CJK characters wide, the ellipsis included. */
-private const val TITLE_MAX_CHARS = 12
-
 /** A badge that would leave a longer title less than this beside it moves to the artist line. */
 private const val TITLE_MIN_CHARS = 6
 
@@ -570,23 +569,19 @@ internal fun BadgePlacement(
         val moved = with(LocalDensity.current) {
             fun widthOf(text: String, style: TextStyle) = measurer.measure(text, style, maxLines = 1).size.width
             val room = constraints.maxWidth - widthOf(badge, badgeStyle) - (BadgeGap + QualityBadgePadding * 2).roundToPx()
-            val wanted = minOf(widthOf(title, titleStyle), widthOf("汉".repeat(TITLE_MAX_CHARS), titleStyle))
-            wanted > room && room < widthOf("汉".repeat(TITLE_MIN_CHARS), titleStyle)
+            room < widthOf("汉".repeat(TITLE_MIN_CHARS), titleStyle) && widthOf(title, titleStyle) > room
         }
         Column { content(badge.takeUnless { moved }, badge.takeIf { moved }) }
     }
 }
 
-/** One line: the title, capped at [TITLE_MAX_CHARS], with [badge] right after it. */
+/** Measure the badge first and let the title use the remaining row, without stretching short titles. */
 @Composable
 internal fun SongTitleLine(title: AnnotatedString, style: TextStyle, badge: String?) {
-    val measurer = rememberTextMeasurer()
-    val widest = remember(measurer, style) { measurer.measure("汉".repeat(TITLE_MAX_CHARS), style, maxLines = 1).size.width }
-    val cap = with(LocalDensity.current) { widest.toDp() }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = title,
-            modifier = Modifier.weight(1f, fill = false).widthIn(max = cap),
+            modifier = Modifier.weight(1f, fill = false),
             style = style,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -650,6 +645,7 @@ fun TrackRow(
     recommendationReason: String = "",
     contentPadding: PaddingValues = TrackRowPadding,
     /** In place of the menu, for example to select a range. */
+    onLongClickLabel: String = "选到这里",
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
@@ -665,7 +661,7 @@ fun TrackRow(
             .playingTint(isPlaying, c.accent)
             .combinedClickable(
                 onClick = onClick,
-                onLongClickLabel = if (onLongClick != null) "选到这里" else if (hasMenu) "更多操作" else null,
+                onLongClickLabel = if (onLongClick != null) onLongClickLabel else if (hasMenu) "更多操作" else null,
                 onLongClick = onLongClick ?: openMenu.takeIf { hasMenu },
             )
             .padding(contentPadding)
@@ -702,7 +698,7 @@ fun TrackRow(
                 if (artistBadge != null && secondReason != null) QualityBadge(secondReason)
             }
         }
-        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
+        IconButton(onClick = withTapFeedback(onToggleFavorite), modifier = Modifier.size(40.dp)) {
             Icon(
                 imageVector = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
                 contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
@@ -771,6 +767,7 @@ fun IndexedTrackRow(
     showCover: Boolean = false,
     showArtist: Boolean = false,
     contentPadding: PaddingValues = TrackRowPadding,
+    onLongClickLabel: String = "选到这里",
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = CloudyTheme.colors
@@ -786,7 +783,7 @@ fun IndexedTrackRow(
             .combinedClickable(
                 enabled = enabled,
                 onClick = onClick,
-                onLongClickLabel = if (onLongClick != null) "选到这里" else if (hasMenu) "更多操作" else null,
+                onLongClickLabel = if (onLongClick != null) onLongClickLabel else if (hasMenu) "更多操作" else null,
                 onLongClick = onLongClick ?: openMenu.takeIf { hasMenu },
             )
             .padding(contentPadding)
@@ -802,6 +799,7 @@ fun IndexedTrackRow(
             } else {
                 Text(
                     text = "${index + 1}",
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                     fontSize = CloudyType.Action,
                     color = c.inkMuted,
                     maxLines = 1,
@@ -826,6 +824,7 @@ fun IndexedTrackRow(
         }
         Text(
             text = if (track.playable) formatShortDuration(track.durationMs) else "—",
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             fontSize = CloudyType.Secondary,
             color = c.inkMuted,
             modifier = Modifier.padding(start = 8.dp),
@@ -859,28 +858,88 @@ fun IndexedTrackRow(
     }
 }
 
-/**
- * Bottom navigation of the four main pages: a floating glass capsule with 首页 / 音乐库 / 搜索 / 我的.
- * [FloatingMiniPlayer] floats above it while there is a song.
- */
+internal enum class DiscSwipe { PREVIOUS, NEXT }
+
+// Horizontal drag detection has already crossed the system touch slop.
+internal fun discSwipe(distanceDp: Float): DiscSwipe? = when {
+    distanceDp <= -12f -> DiscSwipe.NEXT
+    distanceDp >= 12f -> DiscSwipe.PREVIOUS
+    else -> null
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CapsuleBottomBar(
     selectedTab: MainTab,
     onSelectTab: (MainTab) -> Unit,
     modifier: Modifier = Modifier,
+    track: TrackItem? = null,
+    hasLocalTracks: Boolean = false,
+    isPlaying: Boolean = false,
+    progress: () -> Float = { 0f },
+    onOpenPlayer: () -> Unit = {},
+    onTogglePlay: () -> Unit = {},
+    onPrevious: () -> Unit = {},
+    onNext: () -> Unit = {},
+    onAddMusic: () -> Unit = {},
+    onShuffle: () -> Unit = {},
+    onCoverBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
+    val c = CloudyTheme.colors
     Row(
         modifier = modifier
             .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+            .widthIn(max = 600.dp)
+            .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .glass(CircleShape, glassPane().copy(shadows = listOf(CloudyShadows.Tile)))
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BottomBarItem(CloudyIcons.Home, "首页", selectedTab == MainTab.HOME) { onSelectTab(MainTab.HOME) }
         BottomBarItem(CloudyIcons.Library, "音乐库", selectedTab == MainTab.LIBRARY) { onSelectTab(MainTab.LIBRARY) }
+        Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+            if (track == null) {
+                IconButton(
+                    onClick = if (hasLocalTracks) onShuffle else onAddMusic,
+                    modifier = Modifier.size(50.dp).background(c.accent, CircleShape),
+                ) {
+                    Icon(
+                        if (hasLocalTracks) CloudyIcons.Play else CloudyIcons.Add,
+                        contentDescription = if (hasLocalTracks) "随机播放" else "添加音乐",
+                        tint = c.accentOnSolid, modifier = Modifier.size(26.dp),
+                    )
+                }
+            } else {
+                PlaybackDisc(
+                    track, isPlaying, progress, onCoverBounds, coverSize = 52.dp,
+                    modifier = Modifier.clip(CircleShape)
+                        .semantics {
+                            contentDescription = "打开播放页"
+                            stateDescription = track.title + if (isPlaying) "，播放中" else "，已暂停"
+                        }
+                        .pointerInput(track.identityKey, onPrevious, onNext) {
+                            var distance = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { distance = 0f },
+                                onDragEnd = {
+                                    when (discSwipe(distance / density)) {
+                                        DiscSwipe.PREVIOUS -> onPrevious()
+                                        DiscSwipe.NEXT -> onNext()
+                                        null -> Unit
+                                    }
+                                },
+                            ) { _, dx -> distance += dx }
+                        }
+                        .combinedClickable(
+                            role = Role.Button, onClick = onOpenPlayer,
+                            onLongClickLabel = if (isPlaying) "暂停" else "播放", onLongClick = onTogglePlay,
+                        ),
+                    showPauseBadge = true,
+                )
+            }
+        }
         BottomBarItem(CloudyIcons.Search, "搜索", selectedTab == MainTab.SEARCH) { onSelectTab(MainTab.SEARCH) }
         BottomBarItem(CloudyIcons.Mine, "我的", selectedTab == MainTab.MINE) { onSelectTab(MainTab.MINE) }
     }
@@ -911,19 +970,78 @@ private fun androidx.compose.foundation.layout.RowScope.BottomBarItem(
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
         Spacer(Modifier.height(3.dp))
-        Text(
-            text = label,
-            fontSize = CloudyType.Badge,
-            lineHeight = 14.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (active) c.accentInk else tint,
-            maxLines = 1,
-            softWrap = false,
-        )
+        BoxWithConstraints {
+            val style = LocalTextStyle.current.copy(
+                fontSize = CloudyType.Badge, lineHeight = 14.sp, letterSpacing = 0.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            )
+            val measurer = rememberTextMeasurer()
+            val naturalWidth = measurer.measure(label, style, maxLines = 1).size.width
+            // Keep the full tab hit target, but size the label to its glyphs and a pixel of air on each side.
+            val scale = ((constraints.maxWidth - 2).coerceAtLeast(1) / naturalWidth.coerceAtLeast(1).toFloat()).coerceAtMost(1f)
+            Text(
+                text = label, style = style, fontSize = CloudyType.Badge * scale,
+                modifier = Modifier.width(with(LocalDensity.current) { (naturalWidth + 2).toDp() }),
+                textAlign = TextAlign.Center,
+                color = if (active) c.accentInk else tint,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
-/** The mini player: above the bottom bar on the main pages, on its own at the foot of sub-pages. */
+@Composable
+private fun PlaybackDisc(
+    track: TrackItem,
+    isPlaying: Boolean,
+    progress: () -> Float,
+    onCoverBounds: (androidx.compose.ui.geometry.Rect) -> Unit,
+    coverSize: Dp,
+    modifier: Modifier = Modifier,
+    showPauseBadge: Boolean = false,
+) {
+    val c = CloudyTheme.colors
+    val angle = rememberDiscRotation(isPlaying, track.identityKey)
+    val ringState = androidx.compose.runtime.key(track.identityKey) { animatedProgress(progress) }
+    Box(
+        modifier = modifier
+            .size(coverSize + 6.dp)
+            .drawBehind {
+                val stroke = 2.2.dp.toPx()
+                val inset = stroke / 2f
+                val arc = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke)
+                drawArc(c.hairline, 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(stroke))
+                val ring = ringState.value
+                if (ring > 0f) {
+                    drawArc(c.accent, -90f, 360f * ring, false, Offset(inset, inset), arc, style = Stroke(stroke, cap = StrokeCap.Round))
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(coverSize)
+                .onGloballyPositioned { onCoverBounds(it.boundsInRoot()) }
+                .graphicsLayer { rotationZ = angle.value }
+                .background(Color(0xFF1A1B22), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            CoverArt(
+                coverUri = track.coverUri, size = coverSize, cornerRadius = coverSize / 2,
+                seed = track.identityKey, fallbackIcon = CloudyIcons.Note,
+            )
+        }
+        if (showPauseBadge && !isPlaying) {
+            Box(Modifier.size(coverSize).background(Color.Black.copy(alpha = 0.26f), CircleShape))
+            Icon(
+                CloudyIcons.Play, contentDescription = null, tint = c.accentOnSolid,
+                modifier = Modifier.offset(13.dp, 13.dp).size(19.dp).background(c.accent, CircleShape).padding(4.dp),
+            )
+        }
+    }
+}
+
+/** Standalone mini player at the foot of secondary pages. */
 @Composable
 fun FloatingMiniPlayer(
     track: TrackItem,
@@ -940,12 +1058,11 @@ fun FloatingMiniPlayer(
     onCoverBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
     val c = CloudyTheme.colors
-    val angle = rememberDiscRotation(isPlaying, track.identityKey)
-    val ringState = androidx.compose.runtime.key(track.identityKey) { animatedProgress(progress) }
 
     // `.mini.glass` (design 10): 60dp capsule, 12dp from the sides; cover inside a 50dp progress ring.
     Row(
         modifier = modifier
+            .widthIn(max = 640.dp)
             .fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, bottom = bottomGap)
             .heightIn(min = 60.dp)
@@ -955,35 +1072,7 @@ fun FloatingMiniPlayer(
             .padding(start = 4.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(50.dp)
-                .drawBehind {
-                    val stroke = 2.2.dp.toPx()
-                    val inset = stroke / 2f
-                    val arc = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke)
-                    drawArc(c.hairline, 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(stroke))
-                    val ring = ringState.value
-                    if (ring > 0f) {
-                        drawArc(c.accent, -90f, 360f * ring, false, Offset(inset, inset), arc, style = Stroke(stroke, cap = StrokeCap.Round))
-                    }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .onGloballyPositioned { onCoverBounds(it.boundsInRoot()) }
-                    .graphicsLayer { rotationZ = angle.value }
-                    .background(Color(0xFF1A1B22), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                CoverArt(
-                    coverUri = track.coverUri, size = 44.dp, cornerRadius = 22.dp,
-                    seed = track.identityKey, fallbackIcon = Icons.Rounded.MusicNote,
-                )
-            }
-        }
+        PlaybackDisc(track, isPlaying, progress, onCoverBounds, coverSize = 44.dp)
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1002,7 +1091,7 @@ fun FloatingMiniPlayer(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onTogglePlay, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = withTapFeedback(onTogglePlay), modifier = Modifier.width(40.dp).height(48.dp)) {
             Icon(
                 imageVector = if (isPlaying) CloudyIcons.Pause else CloudyIcons.Play,
                 contentDescription = if (isPlaying) "暂停" else "播放",
@@ -1010,7 +1099,7 @@ fun FloatingMiniPlayer(
                 modifier = Modifier.size(20.dp),
             )
         }
-        IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = onNext, modifier = Modifier.width(40.dp).height(48.dp)) {
             Icon(
                 imageVector = CloudyIcons.Next,
                 contentDescription = "下一首",
@@ -1018,7 +1107,7 @@ fun FloatingMiniPlayer(
                 modifier = Modifier.size(20.dp),
             )
         }
-        IconButton(onClick = onOpenQueue, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = onOpenQueue, modifier = Modifier.width(40.dp).height(48.dp)) {
             Icon(
                 imageVector = CloudyIcons.Playlist,
                 contentDescription = "队列",
@@ -1073,7 +1162,7 @@ fun AlbumGalleryCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Album,
+                        imageVector = CloudyIcons.Disc,
                         contentDescription = null,
                         tint = if (c.isDark) Color.White.copy(alpha = 0.36f) else c.inkPrimary.copy(alpha = 0.24f),
                         modifier = Modifier.size(34.dp),
@@ -1134,7 +1223,7 @@ fun AlbumGalleryCard(
 fun EmptyStateView(
     title: String,
     modifier: Modifier = Modifier,
-    icon: ImageVector = Icons.Rounded.Album,
+    icon: ImageVector = CloudyIcons.Disc,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     secondaryActionLabel: String? = null,

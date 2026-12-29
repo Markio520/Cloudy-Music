@@ -2,6 +2,7 @@ package com.markio520.cloudymusic.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import com.markio520.cloudymusic.overlay.FloatingLyricsConfig
 import com.markio520.cloudymusic.overlay.FloatingStyle
 import com.markio520.cloudymusic.ui.components.CloudySlider
 import com.markio520.cloudymusic.ui.components.CloudySwitch
+import com.markio520.cloudymusic.ui.components.withTapFeedback
 import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.components.GroupCard
 import com.markio520.cloudymusic.ui.components.GroupHeader
@@ -133,14 +135,14 @@ fun DesktopLyricsScreen(
         fun toggle(title: String, checked: Boolean, divider: Boolean = true, change: (Boolean) -> Unit) = GroupRow(
             title = title,
             divider = divider,
-            onClick = { change(!checked) },
+            onClick = withTapFeedback { change(!checked) },
             chevron = false,
             trailing = { CloudySwitch(checked = checked, onCheckedChange = change) },
         )
         toggle("显示桌面歌词", on, divider = false) { want ->
             if (want && !hasOverlayPermission) onRequestPermission() else onUpdate(config.copy(enabled = want))
         }
-        toggle("锁定（点不到）", config.locked) { onUpdate(config.copy(locked = it)) }
+        toggle("锁定位置（防误触）", config.locked) { onUpdate(config.copy(locked = it)) }
         toggle("两行", config.twoLines) { onUpdate(config.copy(twoLines = it)) }
         toggle("显示翻译", config.showTranslation) { onUpdate(config.copy(showTranslation = it)) }
         toggle("暂停时隐藏", config.hideWhenPaused) { onUpdate(config.copy(hideWhenPaused = it)) }
@@ -167,19 +169,20 @@ fun DesktopLyricsScreen(
             )
         }
         ChoiceRow(title = "颜色", divider = true) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
                 floatingColors.forEach { (hex, label) ->
                     val active = hex == config.textColorHex
                     Box(
-                        Modifier.size(28.dp).clip(CircleShape)
-                            .background(if (active) CloudyTheme.colors.accent else CloudyTheme.colors.hairline)
-                            .padding(if (active) 3.dp else 1.dp).clip(CircleShape)
-                            .background(Color(android.graphics.Color.parseColor(hex)))
+                        Modifier.size(48.dp).clip(CircleShape)
+                            .clickable(role = Role.RadioButton) { onUpdate(config.copy(textColorHex = hex)) }
                             .semantics {
                                 contentDescription = label
                                 selected = active
                             }
-                            .clickable(role = Role.RadioButton) { onUpdate(config.copy(textColorHex = hex)) },
+                            .padding(10.dp).clip(CircleShape)
+                            .background(if (active) CloudyTheme.colors.accent else CloudyTheme.colors.hairline)
+                            .padding(if (active) 3.dp else 1.dp).clip(CircleShape)
+                            .background(Color(android.graphics.Color.parseColor(hex))),
                     )
                 }
             }

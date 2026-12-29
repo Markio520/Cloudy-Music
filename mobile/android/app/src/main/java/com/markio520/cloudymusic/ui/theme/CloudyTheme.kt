@@ -17,7 +17,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.model.AccentPreset
@@ -38,7 +38,7 @@ object CloudyCorners {
 
 /**
  * Desktop-aligned Cloudy Music design tokens:
- * - Light base #FFFFFF / Dark base #141416 with 2.8%~3.6% accent breathing tint
+ * - Light base #F1F3F6 / Dark base #141416 with a subtle accent tint
  * - 8 desktop presets + Cover dynamic accent
  * - 3-tier surface materials: SOLID / FROSTED / LIQUID
  * - WCAG AA verified ink & accent-on-solid contrast
@@ -118,7 +118,7 @@ private fun actionInk(color: Color, surface: Color, dark: Boolean, tint: Float =
 }
 
 private fun pageBackground(isDark: Boolean, accent: Color): Color =
-    lerp(if (isDark) Color(0xFF141416) else Color(0xFFFFFFFF), accent, if (isDark) 0.036f else 0.028f)
+    lerp(if (isDark) Color(0xFF141416) else Color(0xFFF1F3F6), accent, if (isDark) 0.036f else 0.018f)
 
 /** Darkens (light theme) or lightens (dark theme) a cover colour until text in it reads at 4.5:1 on the page. */
 internal fun readableCoverAccent(cover: Color, isDark: Boolean): Color {
@@ -151,9 +151,8 @@ fun buildCloudyColors(
         else -> Color(accentPreset.darkHex)
     }
 
-    val basePane = if (isDark) Color(0xFF222226) else Color(0xFFF5F5F7)
     val bgBreath = pageBackground(isDark, accent)
-    val paneBreath = lerp(basePane, accent, if (isDark) 0.055f else 0.040f)
+    val paneBreath = if (isDark) lerp(Color(0xFF222226), accent, 0.055f) else Color.White
 
     val cardBg: Color
     val pillBg: Color
@@ -210,10 +209,10 @@ fun buildCloudyColors(
         segTrack = if (isDark) Color(0x12FFFFFF) else Color(0x0E000000),
         segActive = if (isDark) Color(0x2BFFFFFF) else Color(0xFFFFFFFF),
         inkPrimary = if (isDark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F),
-        inkSecondary = if (isDark) Color(0xADEBEBF5) else Color(0xBD3C3C43),
+        inkSecondary = if (isDark) Color(0xADEBEBF5) else Color(0xC73C3C43),
         inkMuted = if (isDark) Color(0x80EBEBF5) else Color(0x943C3C43),
         accent = accent,
-        accentInk = actionInk(accent, card, isDark),
+        accentInk = actionInk(accent, if (isDark) card else bgBreath, isDark),
         dangerInk = actionInk(danger, dangerSurface, isDark, maxOf(0.14f, dangerAlpha)),
         accentBright = accentBright,
         accentSoft = accent.copy(alpha = if (isDark) 0.18f else 0.10f),
@@ -371,9 +370,9 @@ fun CloudyMusicTheme(
     CompositionLocalProvider(LocalCloudyColors provides colors) {
         val typography = remember(fontFamily) { if (fontFamily == null) CloudyTypography else CloudyTypography.withFont(fontFamily) }
         MaterialTheme(colorScheme = m3Scheme, typography = typography) {
-            // Mocks use CSS `line-height: normal` unless a size says otherwise; M3's default body style
-            // would give every bare `Text(fontSize = …)` a 21sp line and push small captions apart.
-            CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(lineHeight = TextUnit.Unspecified, fontFamily = fontFamily)) {
+            // Bare labels inherit the body ratio (21 / 15), including after a font-size override.
+            // Explicit typography and individual line heights still take precedence.
+            CompositionLocalProvider(LocalTextStyle provides typography.bodyLarge.copy(lineHeight = 1.4.em)) {
                 content()
             }
         }

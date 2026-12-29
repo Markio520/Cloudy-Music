@@ -18,9 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.automirrored.rounded.PlaylistPlay
-import com.markio520.cloudymusic.ui.icons.rounded.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -164,7 +161,7 @@ private fun PlaylistSortButton(sort: PlaylistSort, onSort: (PlaylistSort) -> Uni
     var open by remember { mutableStateOf(false) }
     Box {
         HeaderButton(CloudyIcons.Sort, "歌单排序，当前${sort.label}") { open = true }
-        CloudyMenuSheet(expanded = open, onDismissRequest = { open = false }) {
+        CloudyMenuSheet(expanded = open, onDismissRequest = { open = false }, title = "歌单操作") {
             PlaylistSort.entries.forEach { choice ->
                 CloudyMenuItem(label = choice.label, icon = CloudyIcons.Sort, selected = choice == sort, onClick = {
                     open = false
@@ -255,13 +252,13 @@ private fun PlaylistRow(
             IconButton(onClick = { menu = true }) {
                 Icon(CloudyIcons.MoreV, contentDescription = "歌单操作", tint = c.inkMuted, modifier = Modifier.size(20.dp))
             }
-            CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }) {
-                CloudyMenuItem(label = "打开歌单", icon = Icons.AutoMirrored.Rounded.PlaylistPlay, onClick = {
+            CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }, title = "歌单操作") {
+                CloudyMenuItem(label = "打开歌单", icon = CloudyIcons.PlaylistPlay, onClick = {
                     menu = false
                     onOpenPlaylist(pl)
                 })
                 if (onPinPlaylist != null) {
-                    CloudyMenuItem(label = "固定到桌面", icon = Icons.Rounded.PushPin, onClick = {
+                    CloudyMenuItem(label = "固定到桌面", icon = CloudyIcons.PushPin, onClick = {
                         menu = false
                         onPinPlaylist(pl)
                     })

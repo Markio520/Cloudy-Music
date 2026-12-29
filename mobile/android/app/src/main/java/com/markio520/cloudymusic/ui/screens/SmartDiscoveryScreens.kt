@@ -9,6 +9,7 @@ import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import androidx.compose.foundation.layout.FlowRow
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.withTapFeedback
 import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,21 +36,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import com.markio520.cloudymusic.ui.icons.Icons
-import com.markio520.cloudymusic.ui.icons.automirrored.rounded.TrendingUp
-import com.markio520.cloudymusic.ui.icons.rounded.Album
-import com.markio520.cloudymusic.ui.icons.rounded.AutoAwesome
-import com.markio520.cloudymusic.ui.icons.rounded.Folder
-import com.markio520.cloudymusic.ui.icons.rounded.GraphicEq
-import com.markio520.cloudymusic.ui.icons.rounded.History
-import com.markio520.cloudymusic.ui.icons.rounded.HourglassEmpty
-import com.markio520.cloudymusic.ui.icons.rounded.LibraryAdd
-import com.markio520.cloudymusic.ui.icons.rounded.MusicNote
-import com.markio520.cloudymusic.ui.icons.rounded.Repeat
-import com.markio520.cloudymusic.ui.icons.rounded.SaveAlt
-import com.markio520.cloudymusic.ui.icons.rounded.StarOutline
-import com.markio520.cloudymusic.ui.icons.rounded.Tune
-import com.markio520.cloudymusic.ui.icons.rounded.Verified
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -87,7 +74,8 @@ import com.markio520.cloudymusic.data.discovery.SmartRuleField
 import com.markio520.cloudymusic.data.discovery.SmartSortBy
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.AlbumGalleryCard
-import com.markio520.cloudymusic.ui.components.CircularIconButton
+import com.markio520.cloudymusic.ui.components.PageTitle
+import com.markio520.cloudymusic.ui.components.PageTopBar
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.components.EmptyStateView
@@ -104,7 +92,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.markio520.cloudymusic.ui.icons.rounded.Person
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -150,6 +137,7 @@ fun SmartPlaylistsHubScreen(
     var editingPlaylist by remember { mutableStateOf<CustomSmartPlaylist?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var deletingPlaylist by remember { mutableStateOf<CustomSmartPlaylist?>(null) }
+    val columns = libraryGridColumns(LocalConfiguration.current.screenWidthDp)
 
     Box(
         modifier = modifier
@@ -162,62 +150,30 @@ fun SmartPlaylistsHubScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding().sideInsets(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomContentPadding),
+            contentPadding = PaddingValues(bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Top Bar
             item(key = "header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularIconButton(
-                        icon = CloudyIcons.Back,
-                        contentDescription = "返回",
-                        onClick = onBack,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "智能歌单",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = c.inkPrimary,
-                        )
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
+                Column {
+                    PageTopBar(onBack) {
+                        CloudySecondaryButton(
+                            label = "新建规则",
+                            icon = CloudyIcons.Add,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            onClick = {
                                 editingPlaylist = null
                                 showCreateDialog = true
                             },
-                        color = c.accent,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = CloudyIcons.Add,
-                                contentDescription = null,
-                                tint = c.accentOnSolid,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "新建规则",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = c.accentOnSolid,
-                            )
-                        }
+                        )
                     }
+                    PageTitle("智能歌单")
                 }
             }
 
             // Section 1: Automatic Smart Collections (12 types)
             item(key = "auto_section_header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -226,7 +182,7 @@ fun SmartPlaylistsHubScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = CloudyIcons.Sparkle,
                             contentDescription = null,
                             tint = c.accent,
                             modifier = Modifier.size(18.dp),
@@ -245,10 +201,10 @@ fun SmartPlaylistsHubScreen(
                 }
             }
 
-            val autoPairs = AutoSmartPlaylistType.entries.chunked(2)
+            val autoPairs = AutoSmartPlaylistType.entries.chunked(columns)
             items(autoPairs, key = { pair -> pair.joinToString("_") { it.id } }) { pair ->
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     pair.forEach { type ->
@@ -260,7 +216,7 @@ fun SmartPlaylistsHubScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    if (pair.size == 1) {
+                    repeat(columns - pair.size) {
                         Spacer(Modifier.weight(1f))
                     }
                 }
@@ -269,7 +225,7 @@ fun SmartPlaylistsHubScreen(
             // Section 2: Custom Smart Playlists
             item(key = "custom_section_header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -278,7 +234,7 @@ fun SmartPlaylistsHubScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Tune,
+                            imageVector = CloudyIcons.Sliders,
                             contentDescription = null,
                             tint = c.accent,
                             modifier = Modifier.size(18.dp),
@@ -299,9 +255,9 @@ fun SmartPlaylistsHubScreen(
 
             if (customPlaylists.isEmpty()) {
                 item(key = "custom_empty") {
-                    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
+                    GlassCard(modifier = Modifier.padding(horizontal = 20.dp), cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
                         EmptyStateView(
-                            icon = Icons.Rounded.Tune,
+                            icon = CloudyIcons.Sliders,
                             title = "还没有自定义智能歌单",
                             actionLabel = "立即创建",
                             onAction = {
@@ -451,6 +407,7 @@ private fun CustomSmartPlaylistRowCard(
 ) {
     val c = CloudyTheme.colors
     GlassCard(
+        modifier = Modifier.padding(horizontal = 20.dp),
         cornerRadius = CloudyCorners.Card,
         padding = 14.dp,
         onClick = onOpen,
@@ -467,7 +424,7 @@ private fun CustomSmartPlaylistRowCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                    imageVector = CloudyIcons.Sparkle,
                     contentDescription = null,
                     tint = c.accent,
                     modifier = Modifier.size(22.dp),
@@ -500,7 +457,7 @@ private fun CustomSmartPlaylistRowCard(
             }
             IconButton(onClick = onSaveAsRegular, enabled = matchedCount != null, modifier = Modifier.size(34.dp)) {
                 Icon(
-                    imageVector = Icons.Rounded.SaveAlt,
+                    imageVector = CloudyIcons.Download,
                     contentDescription = "保存为普通歌单",
                     tint = c.inkSecondary,
                     modifier = Modifier.size(18.dp),
@@ -809,7 +766,7 @@ private fun SmartRuleEditorRow(
                     SmartRuleField.entries.forEach { field ->
                         CloudyMenuItem(
                             label = field.label,
-                            icon = Icons.Rounded.Tune,
+                            icon = CloudyIcons.Sliders,
                             selected = field == rule.field,
                             onClick = {
                                 onUpdate(rule.copy(field = field))
@@ -888,10 +845,8 @@ fun SmartPlaylistDetailScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "top_bar") {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BarIconButton(CloudyIcons.Back, "返回", onBack)
-                    Spacer(Modifier.weight(1f))
-                    if (onEditRules != null) BarIconButton(Icons.Rounded.Tune, "编辑规则", onEditRules)
+                PageTopBar(onBack) {
+                    if (onEditRules != null) BarIconButton(CloudyIcons.Sliders, "编辑规则", onEditRules)
                 }
             }
 
@@ -913,14 +868,14 @@ fun SmartPlaylistDetailScreen(
             if (tracks.isNotEmpty()) item(key = "play_all") {
                 PlayAllBar(count = null, onPlayAll = { onPlayAll(tracks) }, modifier = Modifier.padding(top = 8.dp)) {
                     BarIconButton(CloudyIcons.Shuffle, "随机播放", { onShufflePlay(tracks) }, tint = c.inkSecondary)
-                    BarIconButton(Icons.Rounded.SaveAlt, "存为歌单", { onSaveAsRegularPlaylist(title, tracks) }, tint = c.inkSecondary)
+                    BarIconButton(CloudyIcons.Download, "存为歌单", { onSaveAsRegularPlaylist(title, tracks) }, tint = c.inkSecondary)
                 }
             }
 
             if (tracks.isEmpty()) {
                 item(key = "empty") {
                     EmptyStateView(
-                        icon = Icons.Rounded.AutoAwesome,
+                        icon = CloudyIcons.Sparkle,
                         title = "暂无匹配曲目",
                     )
                 }
@@ -958,6 +913,7 @@ private enum class ArtistDetailTab(val label: String) {
     FAVORITES("收藏"),
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ArtistDetailScreen(
     artist: ArtistDetailModel,
@@ -983,14 +939,27 @@ fun ArtistDetailScreen(
     val songsState = rememberLazyListState()
     val albumsState = rememberLazyListState()
     val favoritesState = rememberLazyListState()
-    val listState = when (selectedTab) {
+    fun stateFor(tab: ArtistDetailTab) = when (tab) {
         ArtistDetailTab.ALL_TRACKS -> songsState
         ArtistDetailTab.ALBUMS -> albumsState
         ArtistDetailTab.FAVORITES -> favoritesState
     }
-    val collapsed = rememberCollapsedTitle(listState, headerItems = 1, thresholdPx = 420)
+    val listState = stateFor(selectedTab)
+    val configuration = LocalConfiguration.current
+    val columns = libraryGridColumns(configuration.screenWidthDp)
+    val screenHeight = configuration.screenHeightDp.dp
+    val photoHeight = (screenHeight * 0.37f).coerceIn(146.dp, 324.dp)
     val hasPhoto = artist.coverUri.isNotBlank()
     val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+    val collapseAt = if (hasPhoto) photoHeight - 92.dp else 80.dp
+    val collapsed = rememberCollapsedTitle(listState, headerItems = 1, thresholdPx = with(LocalDensity.current) { collapseAt.roundToPx() })
+    // Leave enough scroll range for the pinned tabs even with no favourites or just one album.
+    val contentHeight = when (selectedTab) {
+        ArtistDetailTab.ALL_TRACKS -> 54.dp * artist.tracks.size
+        ArtistDetailTab.FAVORITES -> 54.dp * artist.favoriteTracks.size
+        ArtistDetailTab.ALBUMS -> (configuration.screenWidthDp.dp / columns) * ((artist.albums.size + columns - 1) / columns)
+    }
+    val bottom = maxOf(bottomContentPadding, screenHeight - statusTop - DetailTopBarHeight - 60.dp - contentHeight)
 
     fun androidx.compose.foundation.lazy.LazyListScope.songs(list: List<TrackItem>, prefix: String) {
         items(list, key = { "${prefix}_${it.identityKey}" }, contentType = { "song" }) { track ->
@@ -1016,8 +985,8 @@ fun ArtistDetailScreen(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().sideInsets(),
-            contentPadding = PaddingValues(bottom = bottomContentPadding),
+            modifier = Modifier.fillMaxSize().statusBarsPadding().sideInsets().padding(top = DetailTopBarHeight),
+            contentPadding = PaddingValues(bottom = bottom),
         ) {
             // Full-width photo header (design 17): representative cover, name 24, meta, 52dp play button.
             item(key = "artist_hero") {
@@ -1026,7 +995,7 @@ fun ArtistDetailScreen(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .height(340.dp + statusTop),
+                                .height(photoHeight),
                         ) {
                             AsyncImage(
                                 model = artist.coverUri,
@@ -1054,15 +1023,12 @@ fun ArtistDetailScreen(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(top = statusTop + DetailTopBarHeight + when {
-                                hasPhoto -> 200.dp
-                                androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480 -> 8.dp
-                                else -> 8.dp
-                            })
+                            .padding(top = if (hasPhoto) photoHeight - 92.dp else 8.dp)
                             .padding(horizontal = 20.dp),
                     ) {
                         if (!hasPhoto) {
-                            CoverArt(coverUri = "", size = 96.dp, cornerRadius = 48.dp, seed = artist.name)
+                            val avatar = (screenHeight * 0.15f).coerceIn(48.dp, 96.dp)
+                            CoverArt(coverUri = "", size = avatar, cornerRadius = avatar / 2, seed = artist.name)
                             Spacer(Modifier.height(12.dp))
                         }
                         Text("歌手", fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp, color = c.inkSecondary)
@@ -1103,13 +1069,24 @@ fun ArtistDetailScreen(
                 }
             }
 
-            item(key = "artist_tabs") {
+            stickyHeader(key = "artist_tabs") {
                 DesktopSegmentedControl(
                     items = ArtistDetailTab.entries.map { it to it.label },
                     selected = selectedTab,
-                    onSelect = { selectedTab = it },
+                    onSelect = { next ->
+                        if (next != selectedTab) {
+                            val target = stateFor(next)
+                            if (listState.firstVisibleItemIndex == 0) {
+                                target.requestScrollToItem(0, listState.firstVisibleItemScrollOffset)
+                            } else if (target.firstVisibleItemIndex == 0) {
+                                target.requestScrollToItem(1)
+                            }
+                            selectedTab = next
+                        }
+                    },
                     fill = true,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
+                    minHeight = 40.dp,
+                    modifier = Modifier.background(c.background).padding(horizontal = 20.dp, vertical = 10.dp),
                 )
             }
 
@@ -1118,7 +1095,7 @@ fun ArtistDetailScreen(
                     if (artist.tracks.isEmpty()) {
                         item(key = "empty_all") {
                             EmptyStateView(
-                                icon = Icons.Rounded.MusicNote,
+                                icon = CloudyIcons.Note,
                                 title = "暂无歌曲",
                             )
                         }
@@ -1131,14 +1108,14 @@ fun ArtistDetailScreen(
                     if (artist.albums.isEmpty()) {
                         item(key = "empty_albums") {
                             EmptyStateView(
-                                icon = Icons.Rounded.Album,
+                                icon = CloudyIcons.Disc,
                                 title = "暂无专辑",
                             )
                         }
                     } else {
                         items(
-                            count = (artist.albums.size + 1) / 2,
-                            key = { "artist-album_" + artist.albums[it * 2].key },
+                            count = (artist.albums.size + columns - 1) / columns,
+                            key = { "artist-album_" + artist.albums[it * columns].key },
                             contentType = { "album-grid" },
                         ) { row ->
                             Row(
@@ -1147,7 +1124,8 @@ fun ArtistDetailScreen(
                                     .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                for (i in row * 2 until minOf(artist.albums.size, row * 2 + 2)) {
+                                val first = row * columns
+                                for (i in first until minOf(artist.albums.size, first + columns)) {
                                     val album = artist.albums[i]
                                     val sub = buildString {
                                         if (album.year > 0) append("${album.year} · ")
@@ -1161,7 +1139,7 @@ fun ArtistDetailScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
-                                if (row * 2 + 1 == artist.albums.size) {
+                                repeat((first + columns - artist.albums.size).coerceAtLeast(0)) {
                                     Spacer(Modifier.weight(1f))
                                 }
                             }
@@ -1189,13 +1167,13 @@ fun ArtistDetailScreen(
             title = artist.name,
             collapsed = collapsed,
             onBack = onBack,
-            tint = if (hasPhoto) Color.White else c.inkPrimary,
+            tint = c.inkPrimary,
         ) {
             Box {
                 BarIconButton(
                     icon = CloudyIcons.More,
                     contentDescription = "更多",
-                    tint = if (hasPhoto && !collapsed) Color.White else c.inkPrimary,
+                    tint = c.inkPrimary,
                     onClick = { showMenu = true },
                 )
                 CloudyMenuSheet(expanded = showMenu, onDismissRequest = { showMenu = false }) {
@@ -1243,6 +1221,7 @@ fun AlbumDetailScreen(
     onPlayTrack: (TrackItem, List<TrackItem>) -> Unit,
     onToggleFavoriteTrack: (TrackItem) -> Unit,
     onOpenRelatedAlbum: (AlbumDetailModel) -> Unit,
+    onAddAllToPlaylist: ((List<TrackItem>) -> Unit)? = null,
     onPlayNext: ((TrackItem) -> Unit)? = null,
     onAddToPlaylist: ((TrackItem) -> Unit)? = null,
     onMore: (TrackItem) -> Unit,
@@ -1333,7 +1312,7 @@ fun AlbumDetailScreen(
                         tint = if (isAlbumFavorited) c.heart else c.inkSecondary,
                         enabled = allTracks.isNotEmpty(),
                         modifier = Modifier.heartBounce(isAlbumFavorited),
-                        onClick = { onToggleFavoriteAlbum(album) },
+                        onClick = withTapFeedback { onToggleFavoriteAlbum(album) },
                     )
                 }
             }
@@ -1342,7 +1321,7 @@ fun AlbumDetailScreen(
             if (allTracks.isEmpty()) {
                 item(key = "album_empty") {
                     EmptyStateView(
-                        icon = Icons.Rounded.Album,
+                        icon = CloudyIcons.Disc,
                         title = "专辑暂无曲目",
                     )
                 }
@@ -1358,7 +1337,7 @@ fun AlbumDetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Album,
+                                    imageVector = CloudyIcons.Disc,
                                     contentDescription = null,
                                     tint = c.accent,
                                     modifier = Modifier.size(16.dp),
@@ -1381,7 +1360,7 @@ fun AlbumDetailScreen(
                     itemsIndexed(discTracks, key = { _, t -> "disc_${discNum}_${t.identityKey}" }, contentType = { _, _ -> "song" }) { index, track ->
                         val playing = track.identityKey == currentTrackId
                         IndexedTrackRow(
-                            index = index,
+                            index = if (track.trackNumber > 0) track.trackNumber - 1 else index,
                             track = track,
                             isPlaying = playing,
                             isActuallyPlaying = playing && isActuallyPlaying,
@@ -1430,15 +1409,21 @@ fun AlbumDetailScreen(
                         onPlayAlbum(allTracks.shuffled())
                     })
                     if (artistLinked) {
-                        CloudyMenuItem(label = "查看歌手「${album.albumArtist}」", icon = Icons.Rounded.Person, onClick = {
+                        CloudyMenuItem(label = "查看歌手「${album.albumArtist}」", icon = CloudyIcons.Mine, onClick = {
                             showMenu = false
                             onOpenArtist(album.albumArtist)
                         })
                     }
-                    CloudyMenuItem(label = if (isAlbumFavorited) "取消收藏专辑" else "收藏整张专辑", icon = CloudyIcons.Heart, enabled = allTracks.isNotEmpty(), onClick = {
+                    CloudyMenuItem(label = if (isAlbumFavorited) "取消收藏专辑" else "收藏整张专辑", icon = CloudyIcons.Heart, enabled = allTracks.isNotEmpty(), onClick = withTapFeedback {
                         showMenu = false
                         onToggleFavoriteAlbum(album)
                     })
+                    if (onAddAllToPlaylist != null) {
+                        CloudyMenuItem(label = "全部加入歌单…", icon = CloudyIcons.PlaylistAdd, enabled = allTracks.isNotEmpty(), onClick = {
+                            showMenu = false
+                            onAddAllToPlaylist(allTracks)
+                        })
+                    }
                     CloudyMenuItem(label = "下载整张专辑", icon = CloudyIcons.Download, enabled = allTracks.isNotEmpty(), onClick = {
                         showMenu = false
                         onDownloadAlbum(album)
@@ -1454,18 +1439,18 @@ fun AlbumDetailScreen(
 // ============================================================================
 
 private fun autoSmartPlaylistIcon(type: AutoSmartPlaylistType): ImageVector = when (type) {
-    AutoSmartPlaylistType.RECENT_ADDED -> Icons.Rounded.LibraryAdd
-    AutoSmartPlaylistType.RECENT_PLAYED -> Icons.Rounded.History
-    AutoSmartPlaylistType.MOST_PLAYED -> Icons.AutoMirrored.Rounded.TrendingUp
+    AutoSmartPlaylistType.RECENT_ADDED -> CloudyIcons.PlaylistAdd
+    AutoSmartPlaylistType.RECENT_PLAYED -> CloudyIcons.Clock
+    AutoSmartPlaylistType.MOST_PLAYED -> CloudyIcons.TrendingUp
     AutoSmartPlaylistType.RECENT_FAVORITED -> CloudyIcons.HeartFilled
-    AutoSmartPlaylistType.LONG_UNPLAYED -> Icons.Rounded.HourglassEmpty
-    AutoSmartPlaylistType.NEVER_PLAYED -> Icons.Rounded.StarOutline
-    AutoSmartPlaylistType.LOSSLESS -> Icons.Rounded.GraphicEq
-    AutoSmartPlaylistType.HI_RES -> Icons.Rounded.Verified
+    AutoSmartPlaylistType.LONG_UNPLAYED -> CloudyIcons.HourglassEmpty
+    AutoSmartPlaylistType.NEVER_PLAYED -> CloudyIcons.Star
+    AutoSmartPlaylistType.LOSSLESS -> CloudyIcons.Wave
+    AutoSmartPlaylistType.HI_RES -> CloudyIcons.Shield
     AutoSmartPlaylistType.DOWNLOADED -> CloudyIcons.Download
-    AutoSmartPlaylistType.LOCAL -> Icons.Rounded.Folder
-    AutoSmartPlaylistType.RECENT_REPEATED -> Icons.Rounded.Repeat
-    AutoSmartPlaylistType.TODAY_RECOMMEND -> Icons.Rounded.AutoAwesome
+    AutoSmartPlaylistType.LOCAL -> CloudyIcons.Folder
+    AutoSmartPlaylistType.RECENT_REPEATED -> CloudyIcons.Repeat
+    AutoSmartPlaylistType.TODAY_RECOMMEND -> CloudyIcons.Sparkle
 }
 
 private fun formatTotalDuration(totalMs: Long): String {

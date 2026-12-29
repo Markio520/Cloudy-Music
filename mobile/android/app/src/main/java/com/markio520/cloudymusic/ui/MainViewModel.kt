@@ -33,6 +33,7 @@ import com.markio520.cloudymusic.core.AccountProfile
 import com.markio520.cloudymusic.core.AuthorizedDevice
 import com.markio520.cloudymusic.core.CloudDevice
 import com.markio520.cloudymusic.data.CloudyRepository.Binding
+import com.markio520.cloudymusic.data.toSearchTrack
 import com.markio520.cloudymusic.core.CoreResult
 import com.markio520.cloudymusic.core.DeviceLimitMeta
 import com.markio520.cloudymusic.core.DevicePairingInvite
@@ -172,6 +173,8 @@ internal fun approvalWaitMs(expiresSec: Long, nowMs: Long): Long =
 data class MainUiState(
     val selectedTab: MainTab = MainTab.HOME,
     val overlayStack: List<AppOverlay> = emptyList(),
+    /** One saveable-state identity per visit, including successive artist and album details. */
+    internal val overlayKeys: List<String> = overlayStack.map { newOverlayKey() },
     val musicPages: List<MusicPage> = emptyList(),
     /** Contents of list pages covered by a later list page, bottom first. */
     val detailsBelow: List<Triple<PlaylistItem?, List<TrackItem>, VirtualCollection?>> = emptyList(),
@@ -233,6 +236,7 @@ data class MainUiState(
     val sourcesReady: Boolean = false,
     val sourcePreview: SourcePackPreview? = null,
     val isSourceBusy: Boolean = false,
+    val checkingSources: Boolean = false,
     // Playlist Import
     val importing: Boolean = false,
     val importTask: ImportTask? = null,
@@ -257,6 +261,7 @@ data class MainUiState(
     val scenePickerOpen: Boolean = false,
     /** Last-modified stamp of `filesDir/avatar.webp`; 0 when no avatar is set (shows the nickname initial). */
     val avatarStamp: Long = 0L,
+    val localNickname: String = "",
     // Toast / Banner feedback
     val snackbarMessage: String? = null,
     /** The button next to [snackbarMessage]: its label and what it does. */
@@ -274,10 +279,16 @@ data class MainUiState(
         // Pages of the list pages, bottom first; the last one shows the active list.
         val gone = (detailsBelow.map { it.first?.id } + activePlaylist?.id).map { it == id }
         var page = 0
-        val stack = overlayStack.filterNot { overlay -> overlay == AppOverlay.PLAYLIST_DETAIL && gone.getOrElse(page++) { false } }
-            .filterNot { it == AppOverlay.PLAYLIST_IMPORT_MANAGE && activePlaylist?.id == id }
+        val kept = overlayStack.indices.filterNot { index ->
+            when (overlayStack[index]) {
+                AppOverlay.PLAYLIST_DETAIL -> gone.getOrElse(page++) { false }
+                AppOverlay.PLAYLIST_IMPORT_MANAGE -> activePlaylist?.id == id
+                else -> false
+            }
+        }
         val next = copy(
-            overlayStack = stack,
+            overlayStack = kept.map(overlayStack::get),
+            overlayKeys = kept.map(overlayKeys::get),
             playlists = playlists.filterNot { it.id == id },
             detailsBelow = below,
             playlistRemoveUndo = playlistRemoveUndo?.takeIf { it.playlistId != id },
@@ -287,15 +298,23 @@ data class MainUiState(
     }
 
     val activeOverlay: AppOverlay get() = overlayStack.lastOrNull() ?: AppOverlay.NONE
+    internal val pageKey: String get() = overlayKeys.lastOrNull() ?: selectedTab.name
+    val canMatchOnline: Boolean get() = searchScope != SearchScope.LOCAL && sourcePacks.any { it.enabled }
 
     fun push(overlay: AppOverlay): MainUiState {
         if (overlay == AppOverlay.NONE) return clearOverlays()
         if (overlay == activeOverlay) return this
-        return copy(overlayStack = overlayStack + overlay)
+        return appendOverlay(overlay)
     }
 
+    internal fun appendOverlay(overlay: AppOverlay) =
+        copy(overlayStack = overlayStack + overlay, overlayKeys = overlayKeys + newOverlayKey())
+
+    internal fun pushMusicPage(page: MusicPage): MainUiState =
+        appendOverlay(AppOverlay.MUSIC_DETAIL).copy(musicPages = musicPages + page)
+
     fun pop(): MainUiState {
-        val previous = copy(overlayStack = overlayStack.dropLast(1))
+        val previous = copy(overlayStack = overlayStack.dropLast(1), overlayKeys = overlayKeys.dropLast(1))
         return when (activeOverlay) {
             AppOverlay.PLAYLIST_DETAIL -> previous.restoreDetail()
             AppOverlay.MUSIC_DETAIL -> previous.copy(musicPages = musicPages.dropLast(1))
@@ -320,12 +339,16 @@ data class MainUiState(
     val isSearchVisible: Boolean
         get() = activeOverlay == AppOverlay.SEARCH || (activeOverlay == AppOverlay.NONE && selectedTab == MainTab.SEARCH)
 
-    fun clearOverlays() = clearDetail().copy(overlayStack = emptyList(), musicPages = emptyList())
+    fun clearOverlays() = clearDetail().copy(overlayStack = emptyList(), overlayKeys = emptyList(), musicPages = emptyList())
 
     /** Shows a list page. A list already open further down the stack is kept for the way back. */
     fun openDetail(playlist: PlaylistItem?, tracks: List<TrackItem>, collection: VirtualCollection?): MainUiState {
         val covered = activeOverlay != AppOverlay.PLAYLIST_DETAIL && AppOverlay.PLAYLIST_DETAIL in overlayStack
-        return push(AppOverlay.PLAYLIST_DETAIL).copy(
+        val sameList = activePlaylist?.id == playlist?.id && activeCollection?.id == collection?.id
+        val page = if (activeOverlay == AppOverlay.PLAYLIST_DETAIL && !sameList) {
+            copy(overlayKeys = overlayKeys.dropLast(1) + newOverlayKey())
+        } else push(AppOverlay.PLAYLIST_DETAIL)
+        return page.copy(
             activePlaylist = playlist,
             activePlaylistTracks = tracks,
             activeCollection = collection,
@@ -577,7 +600,8 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             withContext(preferences) {
                 sceneStore.load()
                 val stamp = if (sceneStore.hasAvatar()) sceneStore.avatarFile.lastModified().coerceAtLeast(1L) else 0L
-                _ui.update { it.copy(avatarStamp = stamp) }
+                val nickname = repo.db.getState("local_nickname")
+                _ui.update { it.copy(avatarStamp = stamp, localNickname = nickname) }
             }
         }
         settingsLoaded = viewModelScope.launch {
@@ -702,7 +726,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     fun openMusicPage(page: MusicPage) {
         _ui.update {
             if (it.activeOverlay == AppOverlay.MUSIC_DETAIL && it.musicPages.lastOrNull() == page) it
-            else it.copy(overlayStack = it.overlayStack + AppOverlay.MUSIC_DETAIL, musicPages = it.musicPages + page)
+            else it.pushMusicPage(page)
         }
     }
 
@@ -742,7 +766,10 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     fun setAccentPreset(preset: AccentPreset) {
-        viewModelScope.launch(preferences) { repo.setAccentPreset(preset) }
+        viewModelScope.launch(preferences) {
+            repo.setAccentPreset(preset)
+            com.markio520.cloudymusic.widget.CloudyWidgetUpdater.refreshTheme(app)
+        }
         _ui.update { it.copy(accentPreset = preset) }
     }
 
@@ -751,6 +778,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         viewModelScope.launch(preferences) {
             try {
                 repo.selectCustomAccent(argb)
+                com.markio520.cloudymusic.widget.CloudyWidgetUpdater.refreshTheme(app)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 val saved = repo.getCustomAccent()
@@ -777,12 +805,6 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     fun setSurfaceMaterial(material: SurfaceMaterial) {
         viewModelScope.launch(preferences) { repo.setSurfaceMaterial(material) }
         _ui.update { it.copy(surfaceMaterial = material) }
-    }
-
-    fun cycleStageStyle() {
-        val next = _ui.value.stageStyle.next()
-        viewModelScope.launch(preferences) { repo.setPlayerStageStyle(next) }
-        _ui.update { it.copy(stageStyle = next) }
     }
 
     fun setStageStyle(style: PlayerStageStyle) {
@@ -824,6 +846,20 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
 
     fun deleteSceneImage(id: String) {
         viewModelScope.launch(preferences) { sceneStore.deleteUserImage(id) }
+    }
+
+    fun setLocalNickname(value: String) {
+        viewModelScope.launch(preferences) {
+            val name = value.trim()
+            try {
+                repo.db.putState("local_nickname", name)
+                _ui.update { it.copy(localNickname = name) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showMessage("本地昵称未能保存，请重试")
+            }
+        }
     }
 
     fun importAvatar(uri: Uri) {
@@ -915,6 +951,21 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     // --- Local Library ---
+
+    fun onTagsSaved(track: TrackItem, fileWritten: Boolean) {
+        if (fileWritten) mediaStoreRead = false
+        playback.onTagsChanged(track)
+        fun List<TrackItem>.withEdit() = map { if (it.identityKey == track.identityKey) track else it }
+        _ui.update { ui ->
+            val current = ui.activeCollection
+            ui.copy(
+                activeCollection = current?.copy(tracks = current.tracks.withEdit()),
+                remoteSearchResults = ui.remoteSearchResults.withEdit(),
+            )
+        }
+        refreshLibrary()
+        showMessage(if (fileWritten) "已写入原文件并更新曲库" else "已在 Cloudy 保存，原文件未修改")
+    }
 
     /** Reads the whole library. Playing a song or tapping a heart uses the two narrower reads below. */
     fun refreshLibrary() {
@@ -1054,12 +1105,16 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         }
     }
 
-    suspend fun openDownloads(taskId: String? = null) {
+    suspend fun openDownloads(taskId: String? = null, selection: Set<String>? = null) {
         val before = _ui.value
         val revision = playback.controlRevision
         val tasks = downloadTasks.value
         val found = withContext(Dispatchers.Default) {
-            downloadedLibrary(tasks, before.localTracks, taskId)
+            if (selection == null) downloadedLibrary(tasks, before.localTracks, taskId)
+            else {
+                val selected = tasks.filter { it.hasCompletedFile && it.id in selection }
+                downloadedLibrary(selected, before.localTracks, selected.firstOrNull()?.id)
+            }
         }
         var checked = tasks
         while (checked !== downloadTasks.value) {
@@ -1069,7 +1124,11 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         val now = _ui.value
         if (before.selectedTab != now.selectedTab || before.overlayStack !== now.overlayStack ||
             now.localTracks !== before.localTracks || now.isPlayerExpanded != before.isPlayerExpanded) return
-        if (taskId != null) {
+        if (selection != null) {
+            if (revision != playback.controlRevision) return
+            if (found.tracks.isEmpty()) showMessage("未能定位已下载文件，请先扫描本地曲库")
+            else playTracksFrom(found.tracks, 0, "local")
+        } else if (taskId != null) {
             if (revision != playback.controlRevision) return
             if (found.index >= 0) tapSong(found.tracks, found.index)
             else showMessage("未能定位已下载文件，请先扫描本地曲库")
@@ -1092,8 +1151,33 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
 
     fun playNext(track: TrackItem) = playback.insert(track, false, ::showMessage)
 
-    suspend fun playlistMembership(track: TrackItem) = withContext(Dispatchers.IO) {
-        repo.db.playlistsContaining(track.identityKey)
+    suspend fun playlistMembership(tracks: List<TrackItem>) = try {
+        repo.playlistMembership(tracks)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        showMessage("读取歌单失败，请重试")
+        null
+    }
+
+    fun updatePlaylistMembership(
+        tracks: List<TrackItem>, add: Set<String>, remove: Set<String>, onSaved: () -> Unit = {},
+    ) {
+        if (tracks.isEmpty() || (add.isEmpty() && remove.isEmpty())) return
+        viewModelScope.launch {
+            try {
+                repo.updatePlaylistMembership(tracks, add, remove)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                refreshPlaylists()
+                showMessage("未能保存更改，请检查歌单后重试")
+                return@launch
+            }
+            onSaved()
+            if (add.isEmpty()) refreshPlaylists() else refreshAfterAdding(tracks)
+            showMessage("已更新 ${add.size + remove.size} 个歌单")
+        }
     }
 
     /**
@@ -1559,21 +1643,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             val res = repo.searchDeclarativeSources(q)
             if (!isActive || _ui.value.searchQuery.trim() != q) return@launch
             if (res.ok && res.data != null) {
-                val mapped = res.data!!.map { r ->
-                    TrackItem(
-                        identityKey = "src:${r.sourceId.toByteArray().size}:${r.sourceId}:${r.key}",
-                        title = r.title,
-                        artist = r.artists.joinToString(" / ").ifBlank { "未知艺术家" },
-                        album = r.album,
-                        durationMs = r.durationMs,
-                        coverUri = r.coverUrl,
-                        sourceId = r.sourceId,
-                        sourceKey = r.key,
-                        format = r.codec.uppercase(),
-                        bitrateKbps = r.bitrate,
-                        rawSourceJson = r.rawJson,
-                    )
-                }
+                val mapped = app.proAudio.applyTagOverrides(res.data!!.map { it.toSearchTrack() })
                 _ui.update { it.copy(isSearching = false, remoteSearchResults = mapped) }
             } else {
                 _ui.update { it.copy(isSearching = false, searchError = res.error) }
@@ -1996,31 +2066,41 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
 
     fun refreshSourceStatus() {
         viewModelScope.launch {
-            val unavailable = repo.unavailableSourcePacks()
-            _ui.update { it.copy(unavailableSourcePacks = unavailable) }
+            if (_ui.value.checkingSources) return@launch
+            _ui.update { it.copy(checkingSources = true) }
+            try {
+                val unavailable = repo.unavailableSourcePacks()
+                _ui.update { it.copy(unavailableSourcePacks = unavailable) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showMessage("音源检查失败，请稍后重试")
+            } finally {
+                _ui.update { it.copy(checkingSources = false) }
+            }
         }
     }
 
-    fun previewSourceUrl(url: String) {
-        if (url.isBlank()) return
-        viewModelScope.launch {
-            _ui.update { it.copy(isSourceBusy = true) }
-            val res = repo.previewSourceUrl(url.trim())
-            _ui.update { it.copy(isSourceBusy = false) }
-            if (res.ok && res.data != null) {
-                _ui.update { it.copy(sourcePreview = res.data) }
-            } else showMessage(res.error.ifBlank { "音源包验签失败" })
-        }
-    }
+    fun previewSourceUrl(url: String) = previewSource { repo.previewSourceUrl(url.trim()) }
 
-    fun previewSourceContent(content: String) {
+    fun previewSourceContent(content: String) = previewSource { repo.previewSourceContent(content) }
+
+    private fun previewSource(load: suspend () -> CoreResult<SourcePackPreview>) {
+        if (_ui.value.isSourceBusy) return
+        _ui.update { it.copy(isSourceBusy = true) }
         viewModelScope.launch {
-            _ui.update { it.copy(isSourceBusy = true) }
-            val res = repo.previewSourceContent(content)
-            _ui.update { it.copy(isSourceBusy = false) }
-            if (res.ok && res.data != null) {
-                _ui.update { it.copy(sourcePreview = res.data) }
-            } else showMessage(res.error.ifBlank { "音源包验签失败" })
+            try {
+                val res = load()
+                if (res.ok && res.data != null) {
+                    _ui.update { it.copy(sourcePreview = res.data) }
+                } else showMessage(res.error.ifBlank { "音源包验签失败" })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showMessage("无法验证音源包，请稍后重试")
+            } finally {
+                _ui.update { it.copy(isSourceBusy = false) }
+            }
         }
     }
 
@@ -2032,6 +2112,11 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             try {
                 repo.installSourcePack(preview)
                 _ui.update { it.copy(sourcePreview = null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showMessage("音源包安装失败，请稍后重试")
+                return@launch
             } finally {
                 _ui.update { it.copy(isSourceBusy = false) }
             }
@@ -2060,6 +2145,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     }
 
     override fun onCleared() {
+        audioChanges?.let { runCatching { app.contentResolver.unregisterContentObserver(it) } }
         downloadManager.setOnLocalLibraryChangedListener(null)
         approvalPollJob?.cancel()
         super.onCleared()
@@ -2231,6 +2317,15 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         }
     }
 
+    fun setMinScanFileSizeKb(kb: Int) {
+        viewModelScope.launch(preferences) {
+            val size = kb.coerceAtLeast(0)
+            LibraryManager.saveMinFileSizeKb(repo.db.asKeyValueStore(), size)
+            _ui.update { it.copy(scanConfig = it.scanConfig.copy(minFileSizeKb = size)) }
+            withContext(Dispatchers.Main) { scans.requestSoon() }
+        }
+    }
+
     private val scans = ScanQueue(viewModelScope) { incremental ->
         _ui.update { it.copy(isScanningLocal = true, scanProgress = null) }
         try {
@@ -2250,6 +2345,15 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         } finally {
             _ui.update { it.copy(isScanningLocal = false, scanProgress = null) }
             refreshLibrary()
+        }
+    }
+
+    // Coalesce bulk inserts/deletes with pending rule changes. Never start a first scan
+    // or launch a permission prompt in response to a background provider notification.
+    private val audioChanges = com.markio520.cloudymusic.data.local.observeExternalAudio(app.contentResolver) {
+        if (_ui.value.scanConfig.lastStats != null &&
+            com.markio520.cloudymusic.data.local.LocalAudioScanner.hasAudioPermission(app)) {
+            scans.requestSoon()
         }
     }
 
@@ -2490,11 +2594,15 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         emptyList()
     }
 
-    fun rematchPendingImportItems(playlistId: String) = startImportTask(ImportTask.MATCHING) {
+    suspend fun onlineImportCandidates(query: String): List<TrackItem> =
+        if (_ui.value.canMatchOnline) repo.searchImportSources(query) else emptyList()
+
+    fun rematchPendingImportItems(playlistId: String, online: Boolean = false) = startImportTask(ImportTask.MATCHING) {
         val rec = _ui.value.playlistImportRecords[playlistId] ?: return@startImportTask
-        val (found, similar) = repo.matchPending(rec)
+        val (found, similar) = repo.matchPending(rec, if (online) ::onlineImportCandidates else null)
         if (found.isEmpty()) return@startImportTask showMessage(
-            if (similar > 0) "$similar 条有相近的歌，请逐条选择" else "未找到新的可匹配本地歌曲",
+            if (similar > 0) "$similar 条有相近的歌，请逐条选择"
+            else if (online) "未找到新的可匹配歌曲" else "未找到新的可匹配本地歌曲",
         )
         withContext(kotlinx.coroutines.NonCancellable) {
             // A row may have been locked or matched by hand while the search ran.
@@ -2605,7 +2713,9 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 showMessage("歌词不可读或超过 2 MB")
                 return@launch
             }
-            repo.updateTrackLyrics(identityKey, content)
+            val target = playback.state.value.queue.firstOrNull { it.identityKey == identityKey }
+            if (target != null) withContext(Dispatchers.IO) { repo.db.storeTrackLyrics(target, content) }
+            else repo.updateTrackLyrics(identityKey, content)
             withContext(Dispatchers.IO) { repo.setPickedLyrics(identityKey, "") }
             persistLyricsPrefs(_ui.value.lyricsPrefs.bindLocalLyrics(identityKey, uri.toString()))
             playback.reloadCurrentLyrics()
@@ -2633,7 +2743,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             }
             val lrc = repo.fetchDeclarativeLyrics(track).orEmpty()
             if (lrc.isNotBlank()) {
-                repo.updateTrackLyrics(track.identityKey, lrc)
+                withContext(Dispatchers.IO) { repo.db.storeTrackLyrics(track, lrc) }
                 withContext(Dispatchers.IO) { repo.setPickedLyrics(track.identityKey, "") }
                 playback.reloadCurrentLyrics()
                 refreshLibrary()
@@ -2656,7 +2766,10 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     /** Shows [text] for [track] from now on; blank goes back to what the song itself has. */
     fun pickLyrics(track: TrackItem, text: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { repo.setPickedLyrics(track.identityKey, text) }
+            withContext(Dispatchers.IO) {
+                if (!track.isLocal && repo.db.getTrack(track.identityKey) == null) repo.db.upsertTracks(listOf(track))
+                repo.setPickedLyrics(track.identityKey, text)
+            }
             if (playback.state.value.currentTrack?.identityKey != track.identityKey) return@launch
             if (text.isBlank()) playback.restoreCurrentLyrics() else playback.reloadCurrentLyrics()
             showMessage(if (text.isBlank()) "已恢复默认歌词" else "已换用这个歌词版本")

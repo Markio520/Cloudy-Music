@@ -66,6 +66,9 @@ object KaraokeTiming {
     const val MAX_TILT_DEG = 7f
     const val POP_START_SCALE = 1.6f
 
+    // Keep the three preference levels proportional. Even 大 stays within −5%/+8% and ±1.4°.
+    internal fun classicIntensity(intensity: Float): Float = intensity.coerceIn(0f, 1f) * 0.2f
+
     /** Splits text into animation units: runs of Latin letters/digits stay whole, spaces collapse. */
     fun splitUnits(text: String): List<String> {
         val out = ArrayList<String>()
@@ -324,8 +327,9 @@ fun KaraokeLine(
 ) {
     val units = remember(line, nextStartMs) { KaraokeTiming.units(line, nextStartMs) }
     val seed = line.startMs
-    val popStart = KaraokeTiming.popStartScale(intensity)
-    val variation = if (uniform) 0f else intensity
+    val classic = KaraokeTiming.classicIntensity(intensity)
+    val popStart = KaraokeTiming.popStartScale(classic)
+    val variation = if (uniform) 0f else classic
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(modifier) {
     // Long lines shrink instead of pushing the next line off the screen.

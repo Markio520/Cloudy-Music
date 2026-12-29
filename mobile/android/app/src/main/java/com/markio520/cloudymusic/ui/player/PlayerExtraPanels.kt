@@ -19,7 +19,13 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import com.markio520.cloudymusic.ui.components.CloudyTextField
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,6 +54,7 @@ import com.markio520.cloudymusic.system.RingtoneKind
 import com.markio520.cloudymusic.system.Ringtones
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudySwitch
+import com.markio520.cloudymusic.ui.components.withSwitchFeedback
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 
 /** One of 歌手 / 专辑 / 歌曲信息 under the song in ⋯. */
@@ -74,11 +81,11 @@ internal fun SwitchLine(title: String, checked: Boolean, onChange: (Boolean) -> 
     val c = CloudyTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+            .toggleable(value = checked, role = Role.Switch, onValueChange = withSwitchFeedback(onChange)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
-        CloudySwitch(checked = checked, onCheckedChange = onChange)
+        CloudySwitch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -122,7 +129,7 @@ internal fun LinkLine(title: String, subtitle: String = "", checked: Boolean = f
                 title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = if (checked) c.accentInk else c.inkPrimary,
             )
-            if (subtitle.isNotBlank()) Text(subtitle, fontSize = 12.sp, color = c.inkSecondary, maxLines = 2)
+            if (subtitle.isNotBlank()) Text(subtitle, style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), fontSize = 12.sp, color = c.inkSecondary, maxLines = 2)
         }
         if (checked) {
             Icon(CloudyIcons.Check, contentDescription = "正在使用", tint = c.accent, modifier = Modifier.size(18.dp))
@@ -172,6 +179,12 @@ internal fun LyricVersionsPanelContent(
     var asked by remember(defaultQuery) { mutableStateOf(defaultQuery to 0) }
     var found by remember(defaultQuery) { mutableStateOf<List<LyricVersion>?>(null) }
     var picked by remember(defaultQuery) { mutableStateOf("") }
+    var preview by remember(asked) { mutableStateOf<LyricVersion?>(null) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    fun search() {
+        focus.clearFocus()
+        asked = query.trim() to asked.second + 1
+    }
     LaunchedEffect(asked) {
         found = null
         picked = loadPicked()
@@ -179,14 +192,15 @@ internal fun LyricVersionsPanelContent(
     }
     SubPanelHeader("换一个歌词版本", onBack = onBack)
     Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
+        CloudyTextField(
             value = query,
             onValueChange = { query = it },
-            label = { Text("歌名 歌手") },
-            singleLine = true,
+            placeholder = "歌名或歌手",
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { search() }),
             modifier = Modifier.weight(1f),
         )
-        TextButton(onClick = { asked = query to asked.second + 1 }, modifier = Modifier.heightIn(min = 48.dp)) {
+        TextButton(onClick = ::search, modifier = Modifier.heightIn(min = 48.dp)) {
             Text("搜索", color = c.accentInk)
         }
     }
@@ -200,13 +214,34 @@ internal fun LyricVersionsPanelContent(
         else -> Column {
             versions.forEach { version ->
                 val tags = listOfNotNull("逐字".takeIf { version.byWord }, "翻译".takeIf { version.translated })
-                LinkLine(
-                    title = version.title,
-                    subtitle = (listOf(version.detail) + tags).filter { it.isNotBlank() }.joinToString(" · "),
-                    checked = picked == version.text,
-                ) {
-                    picked = version.text
-                    onPick(version.text)
+                val open = preview == version
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        LinkLine(
+                            title = version.title,
+                            subtitle = (listOf(version.detail) + tags).filter { it.isNotBlank() }.joinToString(" · "),
+                            checked = picked == version.text,
+                        ) {
+                            picked = version.text
+                            onPick(version.text)
+                        }
+                    }
+                    TextButton(
+                        onClick = { preview = if (open) null else version },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics {
+                            contentDescription = if (open) "收起${version.title}歌词" else "预览${version.title}歌词"
+                        },
+                    ) {
+                        Text(if (open) "收起" else "预览", color = c.accentInk)
+                    }
+                }
+                if (open) {
+                    Text(
+                        version.preview,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                        color = c.inkPrimary, fontSize = 14.sp, lineHeight = 23.sp,
+                    )
                 }
             }
         }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -59,7 +60,7 @@ fun IslandHelpSheet(onDismiss: () -> Unit, onUnavailable: () -> Unit) {
             islandSteps.forEachIndexed { index, step ->
                 Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.sizeIn(minWidth = 24.dp, minHeight = 24.dp).clip(CircleShape).background(c.segTrack), Alignment.Center) {
-                        Text("${index + 1}", fontSize = CloudyType.Secondary, color = c.inkPrimary)
+                        Text("${index + 1}", style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), fontSize = CloudyType.Secondary, color = c.inkPrimary)
                     }
                     Text(step, fontSize = CloudyType.Value, color = c.inkPrimary, modifier = Modifier.weight(1f))
                 }

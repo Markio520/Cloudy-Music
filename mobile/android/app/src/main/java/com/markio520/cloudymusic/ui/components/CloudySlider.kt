@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -62,11 +63,13 @@ fun CloudySlider(
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     steps: Int = 0,
     enabled: Boolean = true,
+    gradientColors: List<Color>? = null,
     onValueChangeFinished: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
     val change by rememberUpdatedState(onValueChange)
-    val finished by rememberUpdatedState(onValueChangeFinished)
+    val finished by rememberUpdatedState(withTapFeedback(onValueChangeFinished))
+    val cancelled by rememberUpdatedState(onValueChangeFinished)
     val range by rememberUpdatedState(valueRange)
     val stops by rememberUpdatedState(steps)
     val track = (if (c.isDark) Color.White else Color.Black).copy(alpha = if (c.isDark) 0.13f else 0.08f)
@@ -88,7 +91,7 @@ fun CloudySlider(
                 detectHorizontalDragGestures(
                     onDragStart = { move(it.x) },
                     onDragEnd = { finished() },
-                    onDragCancel = { finished() },
+                    onDragCancel = { cancelled() },
                     onHorizontalDrag = { event, _ ->
                         event.consume()
                         move(event.position.x)
@@ -113,13 +116,18 @@ fun CloudySlider(
             }
             .then(gestures),
     ) {
-        val h = 6.dp.toPx()
+        val h = (if (gradientColors == null) 6.dp else 10.dp).toPx()
         val r = KnobRadius.toPx()
         val x = r + (size.width - r * 2) * sliderFraction(value, valueRange)
         val top = Offset(0f, center.y - h / 2)
         val corner = CornerRadius(h / 2)
-        drawRoundRect(track, top, Size(size.width, h), corner)
-        drawRoundRect(c.accent, top, Size(x, h), corner)
+        if (gradientColors == null) {
+            drawRoundRect(track, top, Size(size.width, h), corner)
+            drawRoundRect(c.accent, top, Size(x, h), corner)
+        } else {
+            val brush = Brush.horizontalGradient(gradientColors, startX = r, endX = (size.width - r).coerceAtLeast(r + 1f))
+            drawRoundRect(brush, top, Size(size.width, h), corner)
+        }
         drawIntoCanvas {
             knobPaint.setShadowLayer(7.dp.toPx(), 0f, 2.dp.toPx(), Color.Black.copy(alpha = if (c.isDark) 0.55f else 0.24f).toArgb())
             it.nativeCanvas.drawCircle(x, center.y, r, knobPaint)

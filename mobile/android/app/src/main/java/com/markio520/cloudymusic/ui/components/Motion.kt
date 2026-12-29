@@ -117,6 +117,12 @@ object MotionPolicy {
         return index.coerceAtMost(Motion.STAGGER_MAX_INDEX) * Motion.STAGGER_STEP_MS
     }
 
+    /** Fraction of cruising speed. Reversing play/pause continues from the current speed. */
+    fun discSpeed(speed: Float, elapsedNanos: Long, playing: Boolean): Float {
+        val delta = elapsedNanos.coerceAtLeast(0L) / if (playing) 420_000_000f else -760_000_000f
+        return (speed + delta).coerceIn(0f, 1f)
+    }
+
     /** Disc angle after [elapsedNanos] at [Motion.DISC_DEGREES_PER_SECOND], kept in 0..360. */
     fun advanceDiscAngle(angle: Float, elapsedNanos: Long): Float {
         val next = angle + elapsedNanos.coerceAtLeast(0L) / 1_000_000_000f * Motion.DISC_DEGREES_PER_SECOND
@@ -289,21 +295,32 @@ fun Modifier.staggerIn(gate: StaggerGate, index: Int): Modifier = composed {
 }
 
 /**
- * Rotation of a now-playing disc in degrees: turns at 20 s per revolution while [playing], holds
- * its angle while paused, and stays still when motion is reduced. Read the returned state inside
+ * Rotation of a now-playing disc in degrees: ramps to 20 s per revolution while [playing], coasts
+ * to rest on pause, and stays still when motion is reduced. Read the returned state inside
  * a graphicsLayer block so the frames do not recompose the caller.
  */
 @Composable
 fun rememberDiscRotation(playing: Boolean, key: Any? = null): androidx.compose.runtime.State<Float> {
     val reduce = stillDecor()
     val angle = remember(key) { mutableFloatStateOf(0f) }
+    var speed by remember(key) { mutableFloatStateOf(0f) }
     val covered = LocalCoveredByPlayer.current
     LaunchedEffect(playing, reduce, covered, key) {
-        if (!playing || reduce || covered) return@LaunchedEffect
+        if (reduce || covered) {
+            speed = 0f
+            return@LaunchedEffect
+        }
+        if (!playing && speed == 0f) return@LaunchedEffect
         var last = withFrameNanos { it }
-        while (isActive) {
+        while (isActive && (playing || speed > 0f)) {
+            // A 20-second revolution needs at most 60 updates/s, even on 120 Hz displays.
+            delay(16)
             withFrameNanos { now ->
-                angle.floatValue = MotionPolicy.advanceDiscAngle(angle.floatValue, now - last)
+                val elapsed = (now - last).coerceIn(0L, 100_000_000L)
+                val nextSpeed = MotionPolicy.discSpeed(speed, elapsed, playing)
+                val cruisingNanos = (elapsed * ((speed + nextSpeed) / 2f)).toLong()
+                angle.floatValue = MotionPolicy.advanceDiscAngle(angle.floatValue, cruisingNanos)
+                speed = nextSpeed
                 last = now
             }
         }
