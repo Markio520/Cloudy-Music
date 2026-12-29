@@ -1,6 +1,35 @@
 # Cloudy 进度与验收台账
 
-快照日期 2026-12-28 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
+快照日期 2026-12-29 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
+
+## 2026-12-29 · 私人云配对修复与多端界面
+
+- 基于 `4ea4f06` 和既有未提交工作树，在 Windows x64、Go 1.27.5、JDK 17、Android API 35 下验证。记录位于 `build/tests/pairing-1229/`，交付包位于 `build/release/pairing-20261229/`。未提交、推送、发布或操作生产服务。
+- Android 旧 Release 在只读 x86_64 模拟器中使用合成成员、空曲库与回环 Cloudy Server，确认首次合并后及重启时重复触发 ClassCastException。旧包映射定位到 CloudSyncHost.kt 原 443 行。将备份导出状态和文件选择器独立于同步任务与预览的条件组合。旧包再现崩溃后保留数据覆盖安装，离线启动成功，随后用本次 Windows 服务端完成另一成员的六位码配对、首次合并和冷启动。见 `old-crash.txt`、`crash-comparison.txt`、`upgrade.log`、`final-upgrade-offline.png`、`final-sync.png`、`final-merged.png`、`final-cold-start.png`。未实测 ARM64 手机、真实局域网扫码和跨物理机。
+- 统一 Android 操作菜单、歌曲动作、筛选等贴底，确认与编辑对话框居中。调整账号卡片、地址和六位码顺序，移除单独粘贴按钮，保留系统粘贴和完整邀请链接。首次预览折叠可选范围并保留选择。首轮 1,105 项中窄屏大字 1 项失败，改为自适应换行。最终应用 1,106 项、共享库 12 项通过，无跳过，Lint 0 错误、18 警告。Go 移动端测试与 vet 通过。签名与旧版一致，APK 内容与安装摘要一致，完成 ELF、zipalign 16 KB 检查。详见 `full1.log`、`full3.log`、`final-app-results/`、`final-core-results/`、`release3.log`、`zipalign.log`、`mobile-go.log`。
+- Windows 播放器、独立管理器与网页后台按连接类型展示地址、配对码或指纹说明。管理器拆分手动创建和邀请，新增普通成员按昵称二次确认删除。仅针对当前数据库，不移除历史备份和本地文件。回环服务覆盖管理员保护、确认错误、事务回滚、授权和邀请清理、其他成员隔离及网页确认。Go vet、MyGo vet、服务端测试、桌面私人云专项通过。已按脚本更新管理器和网页快照，见 `build/evidence/latest-ui/`、`ui-sync.log`、`go-core.log`、`desktop-cloud.log`。
+- Windows 桌面八分片共 1,268 通过、70 跳过、1 失败。跳过项含未启用的图集及特定环境用例，逐项见 `shards.log`。唯一失败 TestMotionInkWithoutShader 在独立 HEAD 归档与当前工作树复测得到相同的三组像素差异，见 `lyrics-head.log` 与 `lyrics-single.log`。未调整歌词实现或对比阈值。Windows 未签名候选通过安装器载荷、便携包和 26 项摘要校验，未执行安装或真实用户数据迁移，详见 `windows.log`、`hashes.log`。
+
+## 2026-12-29 · 第四阶段 Android 客户端整改
+
+从 `main@4ea4f06` 开始，本地工作树未提交。沿用现有包名、版本、签名配置和 Go 核心。验证环境为 Windows、D 盘 Android 环境、JDK 17、API 35 Robolectric 与 CloudyPreview x86_64 模拟器。本轮测试输出位于 `build/tests/android-20261229/`，不随仓库分发。
+
+- 第一批恢复主页面五槽底栏，二级页保留独立迷你条。播放页拆分进度和播控，接入缓冲进度、FM 反馈、歌词定位和三种舞台动效。首轮 1,018 项中 5 项失败、6 项跳过，涉及两项播控断言、大字底栏、明亮场景译文和歌词负偏移。模拟器保留原数据覆盖安装，冷启动后点击底栏唱片、切换三种舞台并返回，截图见 `first-home.png` 和 `b1-stage-1.png` 至 `b1-stage-3.png`。
+
+  - 复测逐项修复全部 5 项失败，亮封面柔光跟唱和余韵当前行译文相对紧邻背景的对比度均为 3.40，未达到 4.5。6 项跳过源于未配置回环桥，自源码编译后已在 `b1d-results` 补测通过。最终两组专项 10 项全过，Lint 0 错误、16 警告。首轮包 `build/release/refine-20261229-b1/android/` 通过 v2 签名及 8 个库 16 KB 校验，仅作过程记录。随后按负责人要求恢复进度条与三键同排，扩展功能回到「更多」。
+
+- 第二批新增 Media3 分段缓存和容量控制、直链重解析、按点击顺序插队、随机顺序预览、末曲渐弱以及专辑标签和车载映射。数据库从 v3 到 v4 追加五列，保留原记录。按反馈恢复紧凑播控，撤下无歌词界面的搜索和导入按钮。首轮 352 项中 1 项因合成曲目时间戳不同失败，固定输入时间。删除舞台回调后修正一处位置参数，复测 59 项全过，Lint 0 错误、16 警告。见 `b2a-results/`、`b2c-results/`、`b2-clean.png`。第二批调试包 `build/release/refine-20261229-b2/android/` 在模拟器覆盖安装，v2 签名及 8 个库 16 KB 检查通过。
+  - [Google Maven 发布索引](https://dl.google.com/dl/android/maven2/androidx/media3/group-index.xml)和本机 Media3 1.5.1 缓存均无 decoder-ffmpeg 成品。没有引入未核验的第三方二进制。ALAC、APE、WMA 仍依赖现有系统和容器支持，未取得带扩展的 APK 体积或对齐数据。
+
+- 第三批接通授权 MP3、FLAC 标签与封面编辑、扫描丢失记录认回、扫描排除、旁挂歌词、下载封面转换、主动联网匹配、M3U8 跳过统计和本地备份治理。应用专项 432 项中 3 项失败，修正数据库查询列名和单轨 CUE 判定后复测 91 项全过。Lint 0 错误、16 警告。共享库 12 项通过。Go 1.27.5 在 `internal/download`、`internal/lyrics/...` 和移动端 `./core ./client ./tools/...` 通过 vet 和非缓存测试，cloudbridge 无独立用例。详见 `b3-go.log`、`b3a-results/`、`b3b-results/`。KRC、QRC 只验证了明文格式。移位认回限同类来源、唯一可信的扫描缺失记录，不自动合并主动移除或有歧义的歌曲。
+- 第四批统一图标、浅色层次、三档材质、顶栏和弹层，调整私人云、设置、歌词管理、音效、统计、导入、我的和小组件。修正一处曲库条件分支后，433 项中 5 项失败，涉及对比度、头像和云状态点击区、查重页大字布局。复测 64 项全过，Lint 0 错误、16 警告。见 `b4b-results/`、`b4c-results/`。过程包 `build/release/refine-20261229-b4/android/` 通过签名与对齐检查，当时模拟器离线，未安装此过程包。
+- 第五批完成系统文件过滤、悬浮歌词授权和通知锁定检查、外部音频副本治理、二级页状态保持与预测性返回，以及首页、曲库、歌单、最近播放、搜索、下载和音源操作。修正编译期间尚未接入的链接校验函数。1,105 项中 20 项失败，主要是刷新容器内曲库切换未更新。改为内联容器，修复搜索建议，区分顶栏和行菜单，补齐下载多选状态检查。复测 82 项全过，详见 `b5b-results/`、`b5c-results/`。
+
+### 12 月 29 日最终验证
+
+- 应用 1,105 项及共享库 12 项全部通过，无跳过。覆盖隔离 SQLite、合成文件、回环缓存、双客户端互通和 API 35 界面。Lint 0 错误、18 警告，含 API 版本属性、清单声明、Media3 服务导出、存储容量提示等。详见 `b5full.log`、`b5full-results/` 及 `b5full-lint.txt`。亮底全屏动态译文紧邻对比度 3.59，经典展开态 1.45，仍有可读性改进空间。
+- 在单独完成测试后执行两次 `scripts/mobile/build-android.ps1 -Offline -SkipTests`，正式包另加 `-Release`。归档于 `build/release/refine-20261229-final/android/`，含 APK、AAR、mapping 和 `SHA256SUMS.txt`，4 项摘要均已复核。Debug 为双 ABI、86,475,223 字节，Release 仅 arm64-v8a、18,625,724 字节（17.76 MiB）。两包通过 APK v2 签名和 zipalign 16 KB 检查，含 AAR 分别核验 10、6 个 64 位 ELF。构建记录为 `refine-20261229-final-debug.log` 和 `refine-20261229-final-release.log`。
+- 桌面启动脚本已指向最终 Debug。CloudyPreview API 35 保留原数据覆盖安装并冷启动，设备上 APK 的 SHA-256 与归档一致。实测音乐库切换、底栏打开播放页、无歌词仅提示、进度与三键同排。系统查询普通 text/plain TXT 无匹配，text/plain M3U8 命中 Cloudy。见 `final-install.log`、`final-home.png`、`final-songs.png`、`final-albums.png`、`final-player.png`。未验证 ARM64 真机、真实蓝牙与车载、厂商桌面、SAF 授权原件写入、真实网络切换及耗电。未发布或推送。
 
 ## 2026-12-28 · R8 审计返修与双端歌词动效
 

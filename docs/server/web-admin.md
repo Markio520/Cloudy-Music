@@ -134,6 +134,7 @@ Windows 的完整命令见 [Windows 部署指南](../deployment/windows.md#41-�
 | `/admin/users` | `POST` | 创建新成员账号（1～48 字）。 |
 | `/admin/invite-member` | `POST` | 生成家庭新成员邀请（支持预设昵称、设备上限、`password`/`pairOnly` 加入方式与审批模式，输出一次性 `#register-` 邀请链接、6 位短期邀请码与二维码，5 分钟有效）。 |
 | `/admin/register-invite` | `POST` | 生成新用户一次性注册邀请链接（`#register-`）与二维码（5 分钟有效，兼容入口）。 |
+| `/admin/delete-member` | `POST` | 仅普通成员，提交成员 ID 和当前昵称确认。删除该成员授权及云端数据，保留历史备份。 |
 | `/admin/invite` | `POST` | 为指定启用用户生成一次性设备配对链接、6 位配对码与二维码（5 分钟有效）。 |
 | `/admin/user-policy` | `POST` | 按成员保存设备上限（`0` 不限～`1000`，调低上限保留现有设备且阻止新增授权）、新设备审批方式（`device`/`admin`/`self`）、允许自行移除旧设备与允许设置/补设登录密码开关。 |
 | `/admin/defaults` | `POST` | 保存新成员全局默认策略（强制关闭公开注册，配置默认设备上限、默认审批方式、默认自助移除与默认允许设密码；仅影响后续新成员）。 |
