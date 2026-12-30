@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -479,7 +480,8 @@ fun UserAvatar(
             )
             .padding(((48.dp - size) / 2).coerceAtLeast(0.dp))
             .clip(CircleShape)
-            .background(if (onScene) c.accent else c.accentSoft),
+            .background(if (onScene) Color.White.copy(alpha = 0.24f) else c.accentSoft)
+            .then(if (onScene) Modifier.border(1.dp, Color.White.copy(alpha = 0.44f), CircleShape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         if (file != null) {
@@ -496,9 +498,9 @@ fun UserAvatar(
         } else {
             Text(
                 text = remember(name) { avatarInitial(name).ifBlank { "我" } },
-                fontSize = (size.value * 0.42f).sp,
+                fontSize = (size.value * 0.40f).sp,
                 fontWeight = FontWeight.Bold,
-                color = if (onScene) c.accentOnSolid else c.accentInk,
+                color = if (onScene) Color.White else c.accentInk,
             )
         }
     }

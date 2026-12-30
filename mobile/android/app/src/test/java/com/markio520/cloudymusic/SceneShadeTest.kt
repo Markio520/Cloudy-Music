@@ -21,7 +21,7 @@ class SceneShadeTest {
         if (mode == SceneMode.HOME) {
             s *= 1 - SceneGradients.alphaAt(SceneGradients.homeShadeBand, t)
             val tint = SceneGradients.alphaAt(SceneGradients.homeTint(dark), t)
-            s = if (t < 0.16f) s * (1 - tint) else s * (1 - tint) + tint * if (dark) 0.08f else 0.97f
+            s = if (t < 0.13f) s * (1 - tint) else s * (1 - tint) + tint * if (dark) 0.06f else 0.97f
         } else s *= 1 - SceneGradients.alphaAt(SceneGradients.playerShade, t)
         val extra = SceneShade.extra(picture(v), mode, dark)
         if (extra.isNotEmpty()) s *= 1 - SceneGradients.alphaAt(extra, t)
@@ -36,8 +36,8 @@ class SceneShadeTest {
                 assertTrue("player $v at $t", contrast(v, t, SceneMode.PLAYER, true) >= 4.4f)
             }
             for (dark in listOf(true, false)) {
-                for (t in listOf(0f, 0.05f, 0.09f)) assertTrue("home $v at $t", contrast(v, t, SceneMode.HOME, dark) >= 2.95f)
-                for (t in listOf(0.23f, 0.26f, 0.29f)) assertTrue("home $v at $t", contrast(v, t, SceneMode.HOME, dark) >= 4.4f)
+                for (t in listOf(0f, 0.05f, 0.10f)) assertTrue("home $v at $t", contrast(v, t, SceneMode.HOME, dark) >= 2.95f)
+                for (t in listOf(0.29f, 0.32f, 0.36f)) assertTrue("home $v at $t", contrast(v, t, SceneMode.HOME, dark) >= 4.4f)
             }
         }
         // Without the extra shade white on white stays far below that.

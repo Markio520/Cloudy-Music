@@ -2,6 +2,7 @@ package com.markio520.cloudymusic
 
 import com.markio520.cloudymusic.ui.components.BlurMath
 import com.markio520.cloudymusic.ui.components.SceneGradients
+import com.markio520.cloudymusic.ui.components.SceneTintPalette
 import com.markio520.cloudymusic.ui.components.StackBlur
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -58,20 +59,20 @@ class BlurMathTest {
     }
 
     @Test fun progressiveMaskStops() {
-        // Top ~20% stays sharp; the light blur is fully in by 40%, the strong one by 56%.
+        // Top ~30% stays sharp; the light blur is fully in by 47%, the strong one by 58%.
         val near = SceneGradients.homeBlurMaskNear
         val far = SceneGradients.homeBlurMaskFar
         for (mask in listOf(near, far)) {
             assertEquals(0f, SceneGradients.alphaAt(mask, 0f), 1e-4f)
-            assertEquals(0f, SceneGradients.alphaAt(mask, 0.20f), 1e-4f)
+            assertEquals(0f, SceneGradients.alphaAt(mask, 0.30f), 1e-4f)
             assertEquals(1f, SceneGradients.alphaAt(mask, 0.9f), 1e-4f)
             assertMonotonic(mask)
         }
-        assertEquals(0.5f, SceneGradients.alphaAt(near, 0.30f), 0.01f)
-        assertEquals(1f, SceneGradients.alphaAt(near, 0.40f), 1e-4f)
-        assertEquals(0f, SceneGradients.alphaAt(far, 0.30f), 1e-4f)
-        assertEquals(0.5f, SceneGradients.alphaAt(far, 0.43f), 0.01f)
-        assertEquals(1f, SceneGradients.alphaAt(far, 0.56f), 1e-4f)
+        assertEquals(0.5f, SceneGradients.alphaAt(near, 0.385f), 0.01f)
+        assertEquals(1f, SceneGradients.alphaAt(near, 0.47f), 1e-4f)
+        assertEquals(0f, SceneGradients.alphaAt(far, 0.38f), 1e-4f)
+        assertEquals(0.5f, SceneGradients.alphaAt(far, 0.48f), 0.01f)
+        assertEquals(1f, SceneGradients.alphaAt(far, 0.58f), 1e-4f)
         for (stops in listOf(near, far, SceneGradients.homeShadeBand, SceneGradients.homeTint(false), SceneGradients.homeTint(true), SceneGradients.playerShade)) {
             assertEquals(stops.map { it.position }.sorted(), stops.map { it.position })
             assertTrue(stops.all { it.position in 0f..1f })
@@ -91,27 +92,34 @@ class BlurMathTest {
 
     @Test fun shadeAndTintFollowTheDesign() {
         val band = SceneGradients.homeShadeBand
-        assertEquals(0f, SceneGradients.alphaAt(band, 0.05f), 1e-4f)
-        assertEquals(0.16f, SceneGradients.alphaAt(band, 0.19f), 0.005f)
-        assertEquals(0f, SceneGradients.alphaAt(band, 0.6f), 1e-4f)
+        assertEquals(0f, SceneGradients.alphaAt(band, 0.15f), 1e-4f)
+        assertEquals(0.20f, SceneGradients.alphaAt(band, 0.315f), 0.005f)
+        assertEquals(0f, SceneGradients.alphaAt(band, 0.45f), 1e-4f)
         val light = SceneGradients.homeTint(dark = false)
         val dark = SceneGradients.homeTint(dark = true)
-        assertEquals(0.22f, SceneGradients.alphaAt(light, 0f), 0.005f)
-        // The sharp part (16%–22%) is left untouched.
-        for (t in listOf(0.18f, 0.2f, 0.22f)) {
+        assertEquals(0.20f, SceneGradients.alphaAt(light, 0f), 0.005f)
+        // The sharp scenic window (13%–35%) is left completely clear, never colliding with the hero shade.
+        for (t in listOf(0.15f, 0.24f, 0.35f)) {
             assertEquals(0f, SceneGradients.alphaAt(light, t), 1e-4f)
             assertEquals(0f, SceneGradients.alphaAt(dark, t), 1e-4f)
         }
-        assertEquals(0.62f, SceneGradients.alphaAt(light, 0.35f), 0.005f)
-        assertEquals(0.78f, SceneGradients.alphaAt(light, 0.58f), 0.005f)
-        assertEquals(0.86f, SceneGradients.alphaAt(light, 1f), 0.005f)
-        assertEquals(0.54f, SceneGradients.alphaAt(dark, 1f), 0.005f)
-        // The wash stays translucent so the photo remains recognisable through the frosted part.
-        assertTrue(light.all { it.alpha <= 0.87f } && dark.all { it.alpha <= 0.6f })
+        assertEquals(0.56f, SceneGradients.alphaAt(light, 0.46f), 0.005f)
+        assertEquals(0.95f, SceneGradients.alphaAt(light, 0.57f), 0.005f)
+        assertEquals(1f, SceneGradients.alphaAt(light, 0.65f), 0.005f)
+        assertEquals(1f, SceneGradients.alphaAt(light, 1f), 0.005f)
+        assertEquals(0.62f, SceneGradients.alphaAt(dark, 0.48f), 0.005f)
+        assertEquals(1f, SceneGradients.alphaAt(dark, 1f), 0.005f)
         assertTrue(BlurMath.SATURATION_LIGHT < 1f)
-        assertEquals(0xF8F5F6L, light.last().argb and 0xFFFFFF)
-        assertEquals(0x161416L, dark.last().argb and 0xFFFFFF)
-        assertTrue(BlurMath.DARK_DIM in 0.5f..0.75f)
+        assertTrue(BlurMath.LIGHT_BLUR_LIFT > 1f)
+        assertEquals(0xF5F8FCL, light.last().argb and 0xFFFFFF)
+        assertEquals(0x0C121BL, dark.last().argb and 0xFFFFFF)
+        assertTrue(BlurMath.DARK_DIM in 0.7f..0.9f)
+        for (id in listOf("sunny", "sunset", "night", "seaside", "rain", "meadow", null)) {
+            val lp = SceneTintPalette.forScene(id, dark = false)
+            val dp = SceneTintPalette.forScene(id, dark = true)
+            assertTrue(lp.canvasRgb > 0xE0E0E0L)
+            assertTrue(dp.canvasRgb < 0x202020L)
+        }
         val player = SceneGradients.playerShade
         assertEquals(0.42f, SceneGradients.alphaAt(player, 0f), 0.005f)
         assertEquals(0f, SceneGradients.alphaAt(player, 0.55f), 1e-4f)

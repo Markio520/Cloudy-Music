@@ -14,6 +14,7 @@ import com.markio520.cloudymusic.ui.components.CloudyShadows
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.markio520.cloudymusic.ui.components.heartBounce
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -35,8 +36,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,8 +43,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +57,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -68,7 +72,6 @@ import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.data.recommend.RecommendedTrack
 import com.markio520.cloudymusic.data.scene.SceneSource
 import com.markio520.cloudymusic.model.TrackItem
-import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.AnimatedEqBars
 import com.markio520.cloudymusic.ui.components.CoverArt
@@ -80,9 +83,9 @@ import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 
-/** Where the 每日推荐 label sits, as a fraction of the screen height (HB1/HB2: 316dp of 915dp). */
-private const val HERO_TOP_FRACTION = 0.225f
-private val HEADER_HEIGHT = 52.dp
+/** Where the 每日推荐 hero sits, as a fraction of the screen height (Plan A+ airy scenic top). */
+private const val HERO_TOP_FRACTION = 0.31f
+private val HEADER_HEIGHT = 56.dp
 private val HeartRed = Color(0xFFFF5A64)
 
 /**
@@ -121,10 +124,6 @@ fun DiscoverScreen(
     /** Long-press on the scene / header opens 换场景. */
     onOpenScenePicker: () -> Unit = {},
     onScan: () -> Unit = onAddMusic,
-    currentTrack: TrackItem? = null,
-    onContinue: (TrackItem) -> Unit = {},
-    onOpenMostPlayed: () -> Unit = {},
-    onOpenPlaylist: (PlaylistItem) -> Unit = {},
 ) {
     val staggerGate = rememberStaggerGate()
     val c = CloudyTheme.colors
@@ -157,7 +156,7 @@ fun DiscoverScreen(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        SceneBackground(source = sceneSource, mode = SceneMode.HOME, dark = c.isDark, dynamic = sceneDynamic)
+        SceneBackground(source = sceneSource, mode = SceneMode.HOME, dark = c.isDark, dynamic = sceneDynamic, heroShade = !libraryEmpty)
 
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         // With nothing to recommend yet the picture steps back so 导入 is on the first screen.
@@ -165,14 +164,14 @@ fun DiscoverScreen(
         val scale = LocalDensity.current.fontScale
         val heroTop = if (libraryEmpty) maxHeight * 0.2f else minOf(
             maxHeight * HERO_TOP_FRACTION,
-            maxHeight * 0.33f - with(LocalDensity.current) { (if (dailyTracks.isEmpty()) 48.sp else 68.sp).toDp() },
+            maxHeight * 0.38f - with(LocalDensity.current) { (if (dailyTracks.isEmpty()) 58.sp else 78.sp).toDp() },
         )
-        val heroGap = (heroTop - statusTop - HEADER_HEIGHT).coerceAtLeast(12.dp)
+        val heroGap = (heroTop - statusTop - HEADER_HEIGHT).coerceAtLeast(10.dp)
         val tightTiles = maxWidth < 320.dp * scale
         val narrow = maxWidth < 244.dp * scale
         val tileInset = if (narrow) 6.dp else if (tightTiles) 12.dp else 20.dp
         val gap = if (narrow) 4.dp else if (tightTiles) 6.dp else 13.dp
-        val tileSize = ((maxWidth - tileInset * 2 - gap * 3) / 4).coerceAtMost(56.dp)
+        val tileSize = ((maxWidth - tileInset * 2 - gap * 3) / 4).coerceAtMost(58.dp)
 
         LazyColumn(
             modifier = Modifier.fillMaxSize().statusBarsPadding().sideInsets(),
@@ -184,25 +183,35 @@ fun DiscoverScreen(
                         .fillMaxWidth()
                         .heightIn(min = HEADER_HEIGHT)
                         .then(longPressScene)
-                        .padding(start = 20.dp, end = 12.dp, top = 4.dp),
+                        .padding(start = 20.dp, end = 12.dp, top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = homeGreeting(now.hour),
+                    Column(
                         modifier = Modifier.weight(1f).semantics {
                             onLongClick("更换场景") { onOpenScenePicker(); true }
                         },
-                        style = sceneTextStyle(blur = 8.dp, alpha = 0.3f),
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.2).sp,
-                        color = Color.White,
-                    )
+                    ) {
+                        Text(
+                            text = homeGreeting(now.hour),
+                            style = sceneTextStyle(blur = 10.dp, alpha = 0.26f),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = homeDateSubtitle(now.toLocalDate()),
+                            style = sceneTextStyle(blur = 8.dp, alpha = 0.24f),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.84f),
+                        )
+                    }
                     val profile = ui.accountProfile
                     UserAvatar(
                         file = avatarFile,
                         name = if (ui.cloudDevice == null) ui.localNickname else profile?.nickname?.ifBlank { profile.username }.orEmpty(),
-                        size = 32.dp,
+                        size = 34.dp,
                         onClick = onOpenMine,
                         onClickLabel = "打开我的",
                         onScene = true,
@@ -230,34 +239,46 @@ fun DiscoverScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = tileInset, end = tileInset, top = 20.dp),
+                            .padding(start = tileInset, end = tileInset, top = 24.dp),
                         horizontalArrangement = Arrangement.spacedBy(gap),
                     ) {
                         val tilePx = with(LocalDensity.current) { tileSize.toPx() }
+                        val tileShape = RoundedCornerShape(16.dp)
                         EntryTile(Modifier.weight(1f), tileSize, "我喜欢", tileCountLabel(counts.favorites), ink, sub, onOpenFavorites) {
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .background(Brush.linearGradient(listOf(Color(0xFFF2545B), Color(0xFFB3122E))))
+                                    .background(Brush.linearGradient(listOf(Color(0xFFF55762), Color(0xFFC41836))))
                                     .background(
                                         Brush.radialGradient(
-                                            0f to Color(0xFFFF9AA2),
-                                            0.6f to Color.Transparent,
-                                            center = Offset(tilePx * 0.3f, tilePx * 0.25f),
+                                            0f to Color(0xFFFFAEB6).copy(alpha = 0.92f),
+                                            0.58f to Color.Transparent,
+                                            center = Offset(tilePx * 0.28f, tilePx * 0.22f),
                                             radius = tilePx,
                                         ),
-                                    ),
+                                    )
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.28f), tileShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(CloudyIcons.HeartFilled, null, tint = Color.White, modifier = Modifier.size(24.dp))
                             }
                         }
                         EntryTile(Modifier.weight(1f), tileSize, "私人 FM", "漫游", ink, sub, onPlayPrivateFm) {
-                            CoverArt(covers.first, tileSize, cornerRadius = 14.dp, seed = "home-fm", fallbackIcon = CloudyIcons.Wave)
+                            val hasCover = CrystalCoverTile(
+                                coverUri = covers.first,
+                                icon = CloudyIcons.Wave,
+                                dark = c.isDark,
+                                tintLight = Color(0xFF2B6CE0),
+                                tintDark = Color(0xFF7EB8FF),
+                                glowLight = Color(0xFF569EF5),
+                                glowDark = Color(0xFF5CA8FF),
+                                tilePx = tilePx,
+                                shape = tileShape,
+                            )
                             if (ui.isPrivateFm && isPlaying) {
                                 AnimatedEqBars(
                                     isPlaying = true,
-                                    color = Color.White,
+                                    color = if (hasCover || c.isDark) Color.White else Color(0xFF2B6CE0),
                                     barCount = 4,
                                     maxHeight = 14.dp,
                                     modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
@@ -268,10 +289,30 @@ fun DiscoverScreen(
                             Modifier.weight(1f), tileSize, "最近添加", tileCountLabel(counts.recentAdded), ink, sub,
                             { onOpenRecentAdded(recentAdded) },
                         ) {
-                            CoverArt(covers.second, tileSize, cornerRadius = 14.dp, seed = "home-recent", fallbackIcon = CloudyIcons.Clock)
+                            CrystalCoverTile(
+                                coverUri = covers.second,
+                                icon = CloudyIcons.Clock,
+                                dark = c.isDark,
+                                tintLight = Color(0xFFC97A16),
+                                tintDark = Color(0xFFF6BC6E),
+                                glowLight = Color(0xFFF2A84C),
+                                glowDark = Color(0xFFFABA62),
+                                tilePx = tilePx,
+                                shape = tileShape,
+                            )
                         }
                         EntryTile(Modifier.weight(1f), tileSize, "无损音乐", tileCountLabel(counts.lossless), ink, sub, onOpenLossless) {
-                            CoverArt(covers.third, tileSize, cornerRadius = 14.dp, seed = "home-lossless", fallbackIcon = CloudyIcons.Disc)
+                            CrystalCoverTile(
+                                coverUri = covers.third,
+                                icon = CloudyIcons.Disc,
+                                dark = c.isDark,
+                                tintLight = Color(0xFF178C5E),
+                                tintDark = Color(0xFF62DCA8),
+                                glowLight = Color(0xFF34BA86),
+                                glowDark = Color(0xFF40D498),
+                                tilePx = tilePx,
+                                shape = tileShape,
+                            )
                         }
                     }
                 }
@@ -280,44 +321,6 @@ fun DiscoverScreen(
                 items(4) { TrackRowSkeleton(Modifier.padding(horizontal = 10.dp)) }
             } else {
                 item(key = "home_empty") { EmptyMusicLibrary(onAddMusic, onOpenPrivateCloud, onScan) }
-            }
-
-            val resume = currentTrack ?: ui.recentTracks.firstOrNull { it.playable }
-            if (resume != null) {
-                item(key = "home_continue") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)
-                            .clip(RoundedCornerShape(16.dp)).background(ink.copy(alpha = 0.07f))
-                            .clickable(role = Role.Button) { onContinue(resume) }.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CoverArt(resume.coverUri, 44.dp, cornerRadius = 10.dp, seed = resume.identityKey)
-                        Column(Modifier.weight(1f)) {
-                            Text(if (isPlaying) "正在播放" else "继续播放", color = sub, fontSize = 12.sp)
-                            Text(listOf(resume.title, resume.artist).filter { it.isNotBlank() }.joinToString(" · "), color = ink, fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Icon(if (isPlaying) CloudyIcons.Wave else CloudyIcons.Play, null, tint = ink, modifier = Modifier.size(22.dp))
-                    }
-                }
-            }
-            if (!libraryEmpty || ui.playlists.isNotEmpty()) {
-                item(key = "home_playlists") {
-                    Text("我的歌单", Modifier.padding(horizontal = 20.dp, vertical = 10.dp), color = ink,
-                        fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (!libraryEmpty) item {
-                            HomePlaylist("常听", home.anyCover, "most-played", ink, onOpenMostPlayed)
-                        }
-                        items(ui.playlists, key = { it.id }) { playlist ->
-                            HomePlaylist(playlist.name, playlist.coverUri, playlist.id, ink) { onOpenPlaylist(playlist) }
-                        }
-                    }
-                }
             }
 
             if (recentPlays.isNotEmpty()) {
@@ -365,15 +368,59 @@ fun DiscoverScreen(
     }
 }
 
+/**
+ * Quick-entry tile artwork: displays the real album cover when [coverUri] loads cleanly, and falls
+ * back to the Plan A+ frosted crystal icon surface whenever the cover is blank or missing.
+ * Returns true if a real cover image is displayed.
+ */
 @Composable
-private fun HomePlaylist(name: String, cover: String, seed: String, ink: Color, onClick: () -> Unit) {
-    Column(
-        Modifier.width(96.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+private fun CrystalCoverTile(
+    coverUri: String,
+    icon: ImageVector,
+    dark: Boolean,
+    tintLight: Color,
+    tintDark: Color,
+    glowLight: Color,
+    glowDark: Color,
+    tilePx: Float,
+    shape: RoundedCornerShape,
+): Boolean {
+    var failed by remember(coverUri) { mutableStateOf(coverUri.isBlank()) }
+    var loaded by remember(coverUri) { mutableStateOf(false) }
+    val baseBg = if (dark) Color.White.copy(alpha = 0.085f) else Color.White.copy(alpha = 0.84f)
+    val glowColor = if (dark) glowDark.copy(alpha = 0.24f) else glowLight.copy(alpha = 0.22f)
+    val edge = if (dark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.96f)
+    val tint = if (dark) tintDark else tintLight
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(baseBg)
+            .background(
+                Brush.radialGradient(
+                    0f to glowColor,
+                    0.68f to Color.Transparent,
+                    center = Offset(tilePx * 0.28f, tilePx * 0.22f),
+                    radius = tilePx * 0.95f,
+                ),
+            )
+            .border(1.dp, edge, shape),
+        contentAlignment = Alignment.Center,
     ) {
-        CoverArt(cover, 96.dp, cornerRadius = 12.dp, seed = seed, fallbackIcon = CloudyIcons.Playlist)
-        Text(name, fontSize = 14.sp, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!loaded || failed) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(23.dp))
+        }
+        if (!failed) {
+            AsyncImage(
+                model = coverUri,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onSuccess = { loaded = true },
+                onError = { failed = true; loaded = false },
+                modifier = Modifier.fillMaxSize().clip(shape),
+            )
+        }
     }
+    return loaded && !failed
 }
 
 /** White scene text with the soft drop shadow used across the home mocks. */
@@ -394,14 +441,25 @@ private fun DailyHero(
 ) {
     val shadowed = sceneTextStyle(blur = 10.dp, alpha = 0.35f)
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-        Text(
-            text = headline,
-            style = shadowed,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White,
-        )
-        Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.20f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+                .padding(start = 8.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(Modifier.size(5.5.dp).clip(CircleShape).background(Color.White))
+            Text(
+                text = headline,
+                style = sceneTextStyle(blur = 6.dp, alpha = 0.24f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+            )
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(
                 Modifier
                     .weight(1f)
@@ -415,7 +473,7 @@ private fun DailyHero(
                     style = shadowed,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.2).sp,
+                    letterSpacing = (-0.3).sp,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -425,7 +483,7 @@ private fun DailyHero(
                         text = artists,
                         style = shadowed,
                         fontSize = 12.5.sp,
-                        color = Color.White,
+                        color = Color.White.copy(alpha = 0.92f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
@@ -436,14 +494,24 @@ private fun DailyHero(
                 Spacer(Modifier.width(12.dp))
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .cssShadow(CircleShape, CloudyShadows.PlayButton)
+                        .size(52.dp)
                         .clip(CircleShape)
-                        .background(Color.White)
-                        .clickable(onClickLabel = "播放每日推荐", onClick = onPlay),
+                        .background(Color.White.copy(alpha = 0.20f))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+                        .clickable(onClickLabel = "播放每日推荐", onClick = onPlay)
+                        .padding(4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(CloudyIcons.Play, "播放每日推荐", tint = Color(0xFF1D1D1F), modifier = Modifier.size(24.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .cssShadow(CircleShape, CloudyShadows.PlayButton)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(CloudyIcons.Play, "播放每日推荐", tint = Color(0xFF181A20), modifier = Modifier.size(22.dp))
+                    }
                 }
             }
         }
@@ -461,7 +529,7 @@ private fun EntryTile(
     onClick: () -> Unit,
     art: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier
             .pressScale()

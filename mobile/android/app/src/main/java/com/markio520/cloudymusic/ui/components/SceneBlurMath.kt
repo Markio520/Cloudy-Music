@@ -66,18 +66,55 @@ data class SceneStop(val position: Float, val argb: Long) {
 }
 
 /**
- * Gradient recipes of the final design (gap-report §5.2, design HB1/HB2, 01/02/08), as plain data so
- * the stops can be unit-tested and shared by the Compose renderer.
+ * Per-scene harmonic palette for the Plan A+ home cloud-mist dissolve:
+ * - [canvasRgb]: clean page tint the lower half dissolves into (100% opaque below ~68%)
+ * - [glowRgb]: soft atmospheric halo hovering behind the four entry tiles
+ * - [scrimRgb]: hue-matched shadow behind white hero text (replaces flat grey/black clashes)
+ */
+data class SceneTintPalette(
+    val canvasRgb: Long,
+    val glowRgb: Long,
+    val scrimRgb: Long,
+) {
+    companion object {
+        fun forScene(sceneId: String?, dark: Boolean): SceneTintPalette = if (!dark) {
+            when (sceneId) {
+                "sunny" -> SceneTintPalette(0xF5F8FCL, 0xBCDDF8L, 0x123866L)
+                "sunset" -> SceneTintPalette(0xFAF7F6L, 0xF2C6BAL, 0x2E243AL)
+                "night" -> SceneTintPalette(0xF4F6FBL, 0xB0C4F0L, 0x0A142CL)
+                "seaside" -> SceneTintPalette(0xF3F8F9L, 0xB2DCE4L, 0x103640L)
+                "rain" -> SceneTintPalette(0xF4F7FAL, 0xB8CCE0L, 0x142638L)
+                "meadow" -> SceneTintPalette(0xF4F8F5L, 0xC2DEC8L, 0x1C3428L)
+                else -> SceneTintPalette(0xF6F8FBL, 0xD4DFEEL, 0x18202CL)
+            }
+        } else {
+            when (sceneId) {
+                "sunny" -> SceneTintPalette(0x0C121BL, 0x386EAEL, 0x080D14L)
+                "sunset" -> SceneTintPalette(0x131017L, 0xA46A70L, 0x100B12L)
+                "night" -> SceneTintPalette(0x0A0E18L, 0x4264A8L, 0x060A12L)
+                "seaside" -> SceneTintPalette(0x0B1317L, 0x327684L, 0x081014L)
+                "rain" -> SceneTintPalette(0x0D131AL, 0x46688AL, 0x090E14L)
+                "meadow" -> SceneTintPalette(0x0D1511L, 0x3E765AL, 0x09100CL)
+                else -> SceneTintPalette(0x0F1116L, 0x485670L, 0x0A0C10L)
+            }
+        }
+    }
+}
+
+/**
+ * Gradient recipes for the home & player scenes, kept as plain data so stops can be unit-tested
+ * and shared by the Compose renderer.
  *
- * HOME keeps the top ~40% sharp, then frosts the rest with two blur strengths whose masks are
- * smoothstep-eased over long spans (no visible seam where the blur starts). The wash stays light
- * enough that the photo is still recognisable through the frosted part; dark mode dims the whole
- * photo evenly (see [BlurMath.DARK_DIM]) and uses a lighter dark wash instead of a grey one.
+ * HOME (Plan A+ optical cloud-mist dissolve): the upper ~30% stays completely sharp and clear;
+ * a hue-matched shade band sits strictly behind the 每日推荐 hero (never overlapping the light wash,
+ * preventing any muddy grey stripe); below the subtitle (~36%), two progressive blur copies with
+ * subtle light lift dissolve smoothly via S-curve ramps into a clean, scene-tinted page canvas.
  */
 object SceneGradients {
     private const val BLACK = 0x000000L
-    private const val TINT_LIGHT = 0xF8F5F6L
-    private const val TINT_DARK = 0x161416L
+    private const val TINT_LIGHT = 0xF5F8FCL
+    private const val TINT_DARK = 0x0C121BL
+    private const val SCRIM_LIGHT = 0x123866L
     private const val EASE_STEPS = 8
 
     private fun c(alpha: Float, rgb: Long) = ((alpha.coerceIn(0f, 1f) * 255f).roundToInt().toLong() shl 24) or rgb
@@ -95,32 +132,43 @@ object SceneGradients {
             SceneStop(from + (to - from) * t, c(a0 + (a1 - a0) * smoothstep(t), rgb))
         }
 
-    /** Light blur layer ([BlurMath.HOME_BLUR_NEAR_DP]) mask (DstIn): starts at 20%, full from 40%. */
+    /** Light blur layer ([BlurMath.HOME_BLUR_NEAR_DP]) mask (DstIn): starts at 30%, full from 47%. */
     val homeBlurMaskNear: List<SceneStop> =
-        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.20f, 0.40f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
+        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.30f, 0.47f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
 
-    /** Strong blur layer ([BlurMath.HOME_BLUR_DP]) mask, drawn above the light one: 30% → 56%. */
+    /** Strong blur layer ([BlurMath.HOME_BLUR_DP]) mask, drawn above the light one: 38% → 58%. */
     val homeBlurMaskFar: List<SceneStop> =
-        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.30f, 0.56f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
+        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.38f, 0.58f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
 
-    /** Soft shade behind the 每日推荐 line (≈20% of the height) so white text stays legible. */
-    val homeShadeBand: List<SceneStop> =
-        eased(0.06f, 0.19f, 0f, 0.16f) + eased(0.19f, 0.38f, 0.16f, 0f).drop(1)
+    /** Soft hue-matched shade strictly behind the 每日推荐 line (ends before the light wash starts). */
+    fun homeShadeBand(scrimRgb: Long = SCRIM_LIGHT, peak: Float = 0.22f): List<SceneStop> =
+        eased(0.19f, 0.315f, 0f, peak, scrimRgb) + eased(0.315f, 0.39f, peak, 0f, scrimRgb).drop(1)
 
-    /** Status-bar darkening at the top, clear middle, then the light (#F8F5F6) / dark (#161416) frosted wash. */
-    fun homeTint(dark: Boolean): List<SceneStop> {
-        val tint = if (dark) TINT_DARK else TINT_LIGHT
-        val top = if (dark) 0.26f else 0.22f
-        val wash = if (dark) floatArrayOf(0.30f, 0.44f, 0.54f) else floatArrayOf(0.62f, 0.78f, 0.86f)
-        // Light mode follows mock 01: the wash is already in from 35% and near-opaque below, so a blue photo
-        // doesn't leave the frosted area tinted.
-        val start = if (dark) 0.24f else 0.22f
-        val mid = if (dark) 0.44f else 0.35f
-        val low = if (dark) 0.64f else 0.58f
-        return eased(0f, 0.16f, top, 0f) +
-            eased(start, mid, 0f, wash[0], tint) +
-            eased(mid, low, wash[0], wash[1], tint).drop(1) +
-            SceneStop(1f, c(wash[2], tint))
+    val homeShadeBand: List<SceneStop> = homeShadeBand(BLACK, 0.20f)
+
+    /**
+     * Status-bar darkening at the top (0%–13%), crystal-clear scenic window (13%–36%), then an
+     * optical S-curve cloud-mist dissolve into a clean, scene-harmonized canvas below.
+     */
+    fun homeTint(
+        dark: Boolean,
+        canvasRgb: Long = if (dark) TINT_DARK else TINT_LIGHT,
+        scrimRgb: Long = if (dark) BLACK else SCRIM_LIGHT,
+    ): List<SceneStop> {
+        val top = if (dark) 0.26f else 0.20f
+        return if (!dark) {
+            eased(0f, 0.13f, top, 0f, scrimRgb) +
+                eased(0.365f, 0.46f, 0f, 0.56f, canvasRgb) +
+                eased(0.46f, 0.57f, 0.56f, 0.95f, canvasRgb).drop(1) +
+                eased(0.57f, 0.65f, 0.95f, 1f, canvasRgb).drop(1) +
+                SceneStop(1f, c(1f, canvasRgb))
+        } else {
+            eased(0f, 0.13f, top, 0f, BLACK) +
+                eased(0.355f, 0.48f, 0f, 0.62f, canvasRgb) +
+                eased(0.48f, 0.62f, 0.62f, 0.95f, canvasRgb).drop(1) +
+                eased(0.62f, 0.74f, 0.95f, 1f, canvasRgb).drop(1) +
+                SceneStop(1f, c(1f, canvasRgb))
+        }
     }
 
     /** 沉浸场景 player: darken the header, keep the middle clear, darken the controls area. */
@@ -148,15 +196,17 @@ object SceneGradients {
 
 /** Sizing helpers for downscale + stack blur. */
 object BlurMath {
-    /** Strong frosted blur (design: 26px blur, saturate 1.3). */
-    const val HOME_BLUR_DP = 26f
+    /** Strong frosted blur (design: 28dp blur for silky cloud mist). */
+    const val HOME_BLUR_DP = 28f
     /** Lighter first blur step that feathers the sharp → frosted transition. */
-    const val HOME_BLUR_NEAR_DP = 9f
-    const val SATURATION = 1.3f
-    /** Light mode mutes the frosted copy instead: boosted blue skies turned the white wash bluish. */
-    const val SATURATION_LIGHT = 0.6f
-    /** Dark mode: every layer's RGB is scaled by this, so the photo dims evenly and keeps its hue. */
-    const val DARK_DIM = 0.62f
+    const val HOME_BLUR_NEAR_DP = 10f
+    const val SATURATION = 1.24f
+    /** Light mode keeps gentle airy color without muddying into grey. */
+    const val SATURATION_LIGHT = 0.92f
+    /** Light mode lifts the blurred mist slightly so clouds dissolve into bright sunlit silk. */
+    const val LIGHT_BLUR_LIFT = 1.08f
+    /** Dark mode: keeps the top hero luminous and jewel-like instead of dull grey-dark. */
+    const val DARK_DIM = 0.80f
     const val FALLBACK_DOWNSCALE = 8
     /** A stack blur needs this much more radius to look as soft as the system blur the design was tuned with. */
     const val STACK_BLUR_GAIN = 1.4f
@@ -241,12 +291,12 @@ object SceneShade {
     const val TEXT_CONTRAST = 4.5f
     const val LARGE_TEXT_CONTRAST = 3f
 
-    private const val FADE = 0.09f
+    private const val FADE = 0.08f
 
     private class Band(val from: Float, val to: Float, val contrast: Float)
 
     /** Status bar and greeting; 每日推荐. */
-    private val home = listOf(Band(0f, 0.09f, LARGE_TEXT_CONTRAST), Band(0.22f, 0.30f, TEXT_CONTRAST))
+    private val home = listOf(Band(0f, 0.11f, LARGE_TEXT_CONTRAST), Band(0.28f, 0.37f, TEXT_CONTRAST))
 
     /** Title and artist; the lyric; the controls. */
     private val player = listOf(
@@ -255,37 +305,57 @@ object SceneShade {
         Band(0.80f, 0.97f, TEXT_CONTRAST),
     )
 
-    fun extra(lightness: SceneLightness, mode: SceneMode, dark: Boolean): List<SceneStop> {
-        val bands = if (mode == SceneMode.HOME) home else player
+    fun extra(
+        lightness: SceneLightness,
+        mode: SceneMode,
+        dark: Boolean,
+        scrimRgb: Long = 0x000000L,
+        includeHeroBand: Boolean = true,
+    ): List<SceneStop> {
+        val bands = if (mode == SceneMode.HOME) {
+            if (includeHeroBand) home else home.take(1)
+        } else player
         val tint = if (mode == SceneMode.HOME) SceneGradients.homeTint(dark) else emptyList()
         val shades = bands.map { band ->
             val picture = lightness.between(band.from, band.to) * if (mode == SceneMode.HOME && dark) BlurMath.DARK_DIM else 1f
             (0..4).maxOf { step ->
                 val at = band.from + (band.to - band.from) * step / 4
                 val shade = if (mode == SceneMode.HOME) SceneGradients.alphaAt(SceneGradients.homeShadeBand, at) else SceneGradients.alphaAt(SceneGradients.playerShade, at)
-                val top = if (mode == SceneMode.HOME && at < 0.16f) SceneGradients.alphaAt(tint, at) else 0f
+                val top = if (mode == SceneMode.HOME && at < 0.13f) SceneGradients.alphaAt(tint, at) else 0f
                 // The light wash over the lower part comes on top and lightens what is behind the text further.
-                val wash = if (mode == SceneMode.HOME && at > 0.18f && !dark) SceneGradients.alphaAt(tint, at) else 0f
+                val wash = if (mode == SceneMode.HOME && at > 0.35f && !dark) SceneGradients.alphaAt(tint, at) else 0f
                 val through = (1 - shade) * (1 - top)
                 if (needed(picture, through, band.contrast) == 0f) 0f
                 else needed(picture * through * (1 - wash) + wash, 1f, band.contrast)
             }
         }
         if (shades.all { it == 0f }) return emptyList()
-        fun black(alpha: Float) = (alpha * 255).roundToInt().toLong() shl 24
+        val rgb = scrimRgb and 0xFFFFFFL
+        fun veil(alpha: Float) = ((alpha.coerceIn(0f, 1f) * 255).roundToInt().toLong() shl 24) or rgb
         val stops = ArrayList<SceneStop>()
-        bands.forEachIndexed { i, band ->
-            if (i == 0 && band.from > 0f) stops += SceneStop(0f, black(shades[i]))
-            // Far apart, the picture between two texts stays clear.
-            val gap = if (i == 0) 0f else band.from - bands[i - 1].to
-            if (gap > 2 * FADE) {
-                stops += SceneStop(bands[i - 1].to + FADE, 0L)
-                stops += SceneStop(band.from - FADE, 0L)
+        fun append(list: List<SceneStop>) {
+            for (s in list) {
+                if (stops.isEmpty() || s.position > stops.last().position + 1e-4f) stops += s
             }
-            stops += SceneStop(band.from, black(shades[i]))
-            stops += SceneStop(band.to, black(shades[i]))
         }
-        if (mode == SceneMode.HOME) stops += SceneStop(bands.last().to + FADE, 0L)
+        bands.forEachIndexed { i, band ->
+            if (i == 0 && band.from > 0f) append(listOf(SceneStop(0f, veil(shades[i]))))
+            if (i > 0) {
+                val prev = bands[i - 1]
+                val gap = band.from - prev.to
+                if (gap > 2 * FADE) {
+                    append(SceneGradients.eased(prev.to, prev.to + FADE, shades[i - 1], 0f, rgb, steps = 5))
+                    append(SceneGradients.eased(band.from - FADE, band.from, 0f, shades[i], rgb, steps = 5))
+                } else {
+                    append(SceneGradients.eased(prev.to, band.from, shades[i - 1], shades[i], rgb, steps = 5))
+                }
+            }
+            append(listOf(SceneStop(band.from, veil(shades[i])), SceneStop(band.to, veil(shades[i]))))
+        }
+        if (mode == SceneMode.HOME) {
+            val end = (bands.last().to + FADE).coerceAtMost(1f)
+            append(SceneGradients.eased(bands.last().to, end, shades.last(), 0f, rgb, steps = 5))
+        }
         if (stops.last().position < 1f) stops += SceneStop(1f, stops.last().argb)
         return stops
     }

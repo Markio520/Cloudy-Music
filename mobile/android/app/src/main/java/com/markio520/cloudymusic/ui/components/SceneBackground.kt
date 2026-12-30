@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.ScaleFactor
@@ -86,12 +87,17 @@ fun SceneBackground(
     dark: Boolean,
     modifier: Modifier = Modifier,
     dynamic: Boolean = false,
+    /** Whether the home 每日推荐 white hero text is shown (false on empty library). */
+    heroShade: Boolean = true,
     /** Told with each picture whether it is light under the lyrics, see [SceneShade.lightUnderLyrics]. */
     onLightScene: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    BoxWithConstraints(modifier.fillMaxSize().background(if (mode == SceneMode.PLAYER || dark) Color(0xFF101114) else Color(0xFFE9EEF3))) {
+    val sceneId = (source as? SceneSource.Builtin)?.id
+    val palette = remember(sceneId, dark) { SceneTintPalette.forScene(sceneId, dark) }
+    val bgBase = if (mode == SceneMode.PLAYER) Color(0xFF101114) else Color((0xFF000000L or palette.canvasRgb).toInt())
+    BoxWithConstraints(modifier.fillMaxSize().background(bgBase)) {
         val widthPx = max(1, constraints.maxWidth.takeIf { constraints.hasBoundedWidth } ?: 1080)
         val heightPx = max(1, constraints.maxHeight.takeIf { constraints.hasBoundedHeight } ?: 2400)
 
@@ -123,6 +129,7 @@ fun SceneBackground(
                 ColorMatrix().apply {
                     setToSaturation(if (lightHome) BlurMath.SATURATION_LIGHT else BlurMath.SATURATION)
                     if (dim) timesAssign(dimMatrix())
+                    else if (lightHome) timesAssign(ColorMatrix().apply { setToScale(BlurMath.LIGHT_BLUR_LIFT, BlurMath.LIGHT_BLUR_LIFT, BlurMath.LIGHT_BLUR_LIFT, 1f) })
                 },
             )
         }
@@ -151,13 +158,34 @@ fun SceneBackground(
             // briefly reveal the unshaded outgoing image on a dark or failed load.
             when (mode) {
                 SceneMode.HOME -> {
-                    Box(Modifier.fillMaxSize().background(remember { SceneGradients.homeShadeBand.toBrush() }))
-                    Box(Modifier.fillMaxSize().background(remember(dark) { SceneGradients.homeTint(dark).toBrush() }))
+                    val homeShade = remember(palette.scrimRgb) { SceneGradients.homeShadeBand(palette.scrimRgb, 0.22f).toBrush() }
+                    val homeWash = remember(dark, palette) { SceneGradients.homeTint(dark, palette.canvasRgb, palette.scrimRgb).toBrush() }
+                    val glowColor = remember(palette.glowRgb) { Color((0xFF000000L or palette.glowRgb).toInt()) }
+                    val glowBrush = remember(glowColor, dark, widthPx, heightPx) {
+                        val peak = if (dark) 0.24f else 0.26f
+                        Brush.radialGradient(
+                            0f to glowColor.copy(alpha = peak),
+                            0.55f to glowColor.copy(alpha = peak * 0.35f),
+                            1f to Color.Transparent,
+                            center = Offset(widthPx * 0.5f, heightPx * 0.46f),
+                            radius = max(widthPx, heightPx) * 0.42f,
+                        )
+                    }
+                    if (heroShade) Box(Modifier.fillMaxSize().background(homeShade))
+                    val extraShade = remember(current, dark, palette.scrimRgb, heroShade) {
+                        current?.lightness?.let { SceneShade.extra(it, mode, dark, palette.scrimRgb, includeHeroBand = heroShade) }.orEmpty()
+                    }
+                    // Draw extra hero shade BEFORE the light cloud-mist wash so it never smudges the misty dissolve.
+                    if (extraShade.isNotEmpty()) Box(Modifier.fillMaxSize().background(remember(extraShade) { extraShade.toBrush() }))
+                    Box(Modifier.fillMaxSize().background(homeWash))
+                    Box(Modifier.fillMaxSize().background(glowBrush))
                 }
-                SceneMode.PLAYER -> Box(Modifier.fillMaxSize().background(remember { SceneGradients.playerShade.toBrush() }))
+                SceneMode.PLAYER -> {
+                    Box(Modifier.fillMaxSize().background(remember { SceneGradients.playerShade.toBrush() }))
+                    val extraShade = remember(current, dark) { current?.lightness?.let { SceneShade.extra(it, mode, dark) }.orEmpty() }
+                    if (extraShade.isNotEmpty()) Box(Modifier.fillMaxSize().background(remember(extraShade) { extraShade.toBrush() }))
+                }
             }
-            val extraShade = remember(current, mode, dark) { current?.lightness?.let { SceneShade.extra(it, mode, dark) }.orEmpty() }
-            if (extraShade.isNotEmpty()) Box(Modifier.fillMaxSize().background(remember(extraShade) { extraShade.toBrush() }))
         }
     }
 }

@@ -17,6 +17,20 @@ fun homeGreeting(hour: Int): String = when (hour) {
     else -> "晚上好"
 }
 
+/** 「12月30日 · 周三」 shown subtly beneath the greeting in the home header. */
+fun homeDateSubtitle(date: LocalDate): String {
+    val week = when (date.dayOfWeek) {
+        java.time.DayOfWeek.MONDAY -> "周一"
+        java.time.DayOfWeek.TUESDAY -> "周二"
+        java.time.DayOfWeek.WEDNESDAY -> "周三"
+        java.time.DayOfWeek.THURSDAY -> "周四"
+        java.time.DayOfWeek.FRIDAY -> "周五"
+        java.time.DayOfWeek.SATURDAY -> "周六"
+        java.time.DayOfWeek.SUNDAY -> "周日"
+    }
+    return "${date.monthValue}月${date.dayOfMonth}日 · $week"
+}
+
 /** 「每日推荐 · 12月23日」 */
 fun dailyHeadline(date: LocalDate): String = "每日推荐 · ${date.monthValue}月${date.dayOfMonth}日"
 

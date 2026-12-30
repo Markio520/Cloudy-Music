@@ -6,6 +6,7 @@ import com.markio520.cloudymusic.ui.screens.artistAlbumLine
 import com.markio520.cloudymusic.ui.screens.dailyArtists
 import com.markio520.cloudymusic.ui.screens.dailyHeadline
 import com.markio520.cloudymusic.ui.screens.dailyTitle
+import com.markio520.cloudymusic.ui.screens.homeDateSubtitle
 import com.markio520.cloudymusic.ui.screens.homeGreeting
 import com.markio520.cloudymusic.ui.screens.homeTileCounts
 import com.markio520.cloudymusic.ui.screens.recentlyAddedTracks
@@ -30,6 +31,8 @@ class HomeSummaryTest {
     }
 
     @Test fun dailyLineUsesRealDateFirstTitleAndArtists() {
+        assertEquals("12月30日 · 周三", homeDateSubtitle(LocalDate.of(2026, 12, 30)))
+        assertEquals("1月5日 · 周二", homeDateSubtitle(LocalDate.of(2027, 1, 5)))
         assertEquals("每日推荐 · 12月23日", dailyHeadline(LocalDate.of(2026, 12, 23)))
         assertEquals("每日推荐 · 1月5日", dailyHeadline(LocalDate.of(2027, 1, 5)))
         val tracks = listOf(

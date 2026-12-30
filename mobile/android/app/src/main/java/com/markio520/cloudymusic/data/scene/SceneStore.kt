@@ -46,9 +46,8 @@ data class SceneSelection(
 data class BuiltinScene(val id: String, val name: String)
 
 /**
- * Built-in photo scenes. Each id ships as `assets/scenes/<id>.webp` (1080×2400 portrait crop) plus a
- * 360×480 `<id>_thumb.webp` for the picker. All photos are CC0 from Wikimedia Commons; sources and
- * authors are listed in `docs/credits.md`.
+ * Built-in scenes. Each id ships as `assets/scenes/<id>.webp` (1080×2400 portrait crop) plus a
+ * 360×480 `<id>_thumb.webp` for the picker.
  */
 object BuiltinScenes {
     const val DEFAULT_ID = "sunny"

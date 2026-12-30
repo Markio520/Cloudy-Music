@@ -108,11 +108,8 @@ class PolishDailyPagesTest {
                     ),
                     HomeLibrary(), null, false, 144.dp, SceneSource.Builtin("sunny"), false,
                     if (empty) emptyList() else listOf(RecommendedTrack(song, 1.0, "最近常听")), null,
-                    {}, onPlay, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, onAdd, { actions += "cloud" },
+                    {}, onPlay, {}, {}, {}, {}, {}, { actions += "recent_all" }, { _, i -> actions += "recent_$i" }, {}, {}, onAdd, { actions += "cloud" },
                     onScan = { actions += "scan" },
-                    onContinue = { actions += it.identityKey },
-                    onOpenPlaylist = { actions += it.id },
-                    onOpenMostPlayed = { actions += "frequent" },
                 )
             }
         }
@@ -153,13 +150,14 @@ class PolishDailyPagesTest {
     }
 
     @Test
-    fun homeOpensFrequentAndPersonalPlaylistsAndContinuesTheMostRecentSong() {
+    fun homeOmitsRedundantContinueAndPlaylistsAndPlaysRecentTracks() {
         val actions = mutableListOf<String>()
         home(false, actions = actions)
-        for (label in listOf("继续播放", "常听", "我的合成歌单")) {
-            compose.onNodeWithText(label).performScrollTo().performClick()
-        }
-        assertEquals(listOf(song.identityKey, "frequent", "one"), actions)
+        compose.onNodeWithText("继续播放").assertDoesNotExist()
+        compose.onNodeWithText("我的歌单").assertDoesNotExist()
+        compose.onNodeWithText("全部").performScrollTo().performClick()
+        compose.onAllNodesWithText(song.title)[1].performScrollTo().performClick()
+        assertEquals(listOf("recent_all", "recent_0"), actions)
     }
 
     @Test

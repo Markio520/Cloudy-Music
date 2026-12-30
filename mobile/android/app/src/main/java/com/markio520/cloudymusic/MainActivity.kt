@@ -806,18 +806,6 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                             onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
                             onOpenScenePicker = viewModel::openScenePicker,
                             onScan = { requestScan(true) },
-                            currentTrack = currentTrack,
-                            onContinue = { track ->
-                                val now = viewModel.playbackState.value
-                                if (now.currentTrack == null) {
-                                    viewModel.playNow(track)
-                                } else {
-                                    viewModel.playback.resumePlayback()
-                                    viewModel.openPlayer()
-                                }
-                            },
-                            onOpenMostPlayed = { viewModel.openMusicPage(MusicPage.Auto(AutoSmartPlaylistType.MOST_PLAYED)) },
-                            onOpenPlaylist = viewModel::openPlaylist,
                         )
                     }
 
