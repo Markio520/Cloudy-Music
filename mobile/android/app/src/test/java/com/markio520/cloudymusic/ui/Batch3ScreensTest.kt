@@ -114,7 +114,9 @@ class Batch3ScreensTest {
         sheet(done = done)
         screen.settle()
         shot("b3-menu")
-        listOf("歌手", "专辑", "歌曲信息", "输出设备").forEach { compose.onNodeWithText(it).performScrollTo().performClick() }
+        listOf("歌手", "专辑").forEach { compose.onNodeWithText(it).performScrollTo().performClick() }
+        compose.onNodeWithContentDescription("歌曲信息").performScrollTo().performClick()
+        compose.onNodeWithText("输出设备").performScrollTo().performClick()
         compose.onNodeWithText("分享音频文件").performScrollTo()
         shot("b3-menu-bottom")
         compose.onNodeWithText("分享音频文件").performClick()
@@ -171,12 +173,14 @@ class Batch3ScreensTest {
         assertEquals(1, count("逐字动效"))
         compose.onNodeWithText("整行亮起").performClick()
         compose.onNodeWithText("模糊其余歌词").performClick()
-        compose.onNodeWithText("隐藏作词作曲等制作信息").performClick()
+        compose.onNodeWithText("隐藏制作信息").performClick()
         compose.onNodeWithContentDescription("歌词颜色：浅蓝").performClick()
         screen.settle()
         assertEquals(LyricsUserPrefs(wholeLine = true, blurOthers = true, hideCredits = true, color = LyricColor.BLUE), prefs)
         assertEquals(0, count("逐字动效"))
         shot("b3-lyrics-panel-on")
+        compose.onNodeWithText("本曲").performClick()
+        screen.settle()
         compose.onNodeWithText("导出为 .lrc").performScrollTo().performClick()
         shot("b3-lyrics-panel-bottom")
         assertEquals(listOf("export"), done)
@@ -191,10 +195,10 @@ class Batch3ScreensTest {
             }
         }
         val balance = SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(0f, -1f..1f))
-        compose.onNodeWithText("流行").assertIsNotEnabled()
+        compose.onNodeWithText("预设").assertIsNotEnabled()
         compose.onNode(balance).assertIsNotEnabled()
         compose.runOnIdle { enabled = true }
-        compose.onNodeWithText("流行").assertIsEnabled()
+        compose.onNodeWithText("预设").assertIsEnabled()
         compose.onNode(balance).assertIsEnabled()
     }
 
@@ -206,8 +210,11 @@ class Batch3ScreensTest {
         compose.onNodeWithText("搜索歌词").assertExists()
         assertEquals(0, count("导出为 .lrc"))
         assertEquals(0, count("歌词动效"))
-        compose.onNodeWithText("显示与动效").performClick()
+        compose.onNodeWithText("显示").performClick()
+        screen.settle()
         compose.onNodeWithText("歌词动效").assertExists()
+        compose.onNodeWithText("本曲").performClick()
+        screen.settle()
         compose.onNodeWithText("导入本地歌词").performScrollTo().performClick()
         assertEquals(listOf("import"), done)
     }
@@ -216,6 +223,8 @@ class Batch3ScreensTest {
     fun anotherVersionCanBePickedAndUndone() {
         val done = mutableListOf<String>()
         sheet(panel = PlayerMoreSubPanel.LYRICS, done = done)
+        screen.settle()
+        compose.onNodeWithText("本曲").performClick()
         screen.settle()
         compose.onNodeWithText("换一个版本…").performScrollTo().performClick()
         screen.settle()

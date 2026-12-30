@@ -39,7 +39,20 @@ import com.markio520.cloudymusic.data.local.TrackAudioDetails
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
 import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
-import com.markio520.cloudymusic.ui.components.CloudyTextField
+import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.GroupCard
+import com.markio520.cloudymusic.ui.components.PlainIconButton
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import kotlinx.coroutines.CancellationException
@@ -114,43 +127,77 @@ internal fun TrackTagEditor(
         retry?.let { retry = null; save(true, it) }
     }
     val writableFormat = track.tagExtension() != null
-    Column(
-        Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text("编辑标签与封面", color = c.inkPrimary, fontWeight = FontWeight.Bold, fontSize = 19.sp)
-        Text(
-            when {
-                writableFormat -> "写入原文件会修改这首歌的标签。未更换的封面与歌词会保留。"
-                !track.isLocal -> "在线歌曲只能在 Cloudy 内修改显示信息。"
-                track.startMs != 0L || track.endMs != 0L -> "分轨歌曲共用音频文件，仅在 Cloudy 内保存修改。"
-                else -> "目前只支持写入本地 MP3 和 FLAC。这首歌只能在 Cloudy 内保存修改。"
-            },
-            color = c.inkSecondary, fontSize = 13.sp,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            CoverArt(coverUri = draft.cover.ifBlank { track.coverUri }, size = 68.dp, cornerRadius = 12.dp, seed = draft.title)
-            CloudySecondaryButton("更换封面", {
-                runCatching { coverPicker.launch(arrayOf("image/*")) }.onFailure { message = "无法打开图片选择器" }
-            }, Modifier.weight(1f), enabled = !saving)
+    // Save buttons stay in view; on a very short screen they scroll with the form instead.
+    val pinned = LocalConfiguration.current.screenHeightDp >= 480
+    val actions: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (message.isNotEmpty()) Text(message, color = c.dangerInk, fontSize = 13.sp)
+            if (saving) Text("正在保存，请稍候…", color = c.inkSecondary)
+            if (requestDocument) CloudySecondaryButton("重新选择原文件授权", {
+                runCatching { documentPicker.launch(arrayOf("audio/*")) }.onFailure { message = "无法打开文件选择器" }
+            }, Modifier.fillMaxWidth(), enabled = !saving)
+            if (writableFormat) CloudyPrimaryButton("写入原文件", { save(true) }, Modifier.fillMaxWidth(), enabled = !saving)
+            CloudySecondaryButton("仅在 Cloudy 保存", { save(false) }, Modifier.fillMaxWidth(), enabled = !saving)
         }
-        @Composable
-        fun field(label: String, value: String, change: (String) -> Unit) {
-            Text(label, color = c.inkSecondary, fontSize = 13.sp)
-            CloudyTextField(value, { if (!saving) { change(it); message = "" } }, label, Modifier.fillMaxWidth())
+    }
+    Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            PlainIconButton(CloudyIcons.Back, "返回", { if (!saving) onCancel() })
+            Text("编辑标签与封面", color = c.inkPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         }
-        field("歌曲名称", draft.title) { draft = draft.copy(title = it) }
-        field("歌手", draft.artist) { draft = draft.copy(artist = it) }
-        field("专辑", draft.album) { draft = draft.copy(album = it) }
-        field("年份", draft.year) { draft = draft.copy(year = it.trim()) }
-        field("曲目编号", draft.number) { draft = draft.copy(number = it.trim()) }
-        if (message.isNotEmpty()) Text(message, color = c.dangerInk, fontSize = 13.sp)
-        if (saving) Text("正在保存，请稍候…", color = c.inkSecondary)
-        if (requestDocument) CloudySecondaryButton("重新选择原文件授权", {
-            runCatching { documentPicker.launch(arrayOf("audio/*")) }.onFailure { message = "无法打开文件选择器" }
-        }, Modifier.fillMaxWidth(), enabled = !saving)
-        if (writableFormat) CloudyPrimaryButton("写入原文件", { save(true) }, Modifier.fillMaxWidth(), enabled = !saving)
-        CloudySecondaryButton("仅在 Cloudy 保存", { save(false) }, Modifier.fillMaxWidth(), enabled = !saving)
-        CloudySecondaryButton("取消", onCancel, Modifier.fillMaxWidth(), enabled = !saving)
+        Column(
+            Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                CoverArt(coverUri = draft.cover.ifBlank { track.coverUri }, size = 104.dp, cornerRadius = 16.dp, seed = draft.title)
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        runCatching { coverPicker.launch(arrayOf("image/*")) }.onFailure { message = "无法打开图片选择器" }
+                    },
+                    enabled = !saving,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("更换封面", color = c.accentInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                }
+            }
+            val labelWidth = with(LocalDensity.current) { 72.dp * fontScale.coerceAtLeast(1f) }
+            @Composable
+            fun field(label: String, value: String, divider: Boolean, change: (String) -> Unit) {
+                if (divider) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = c.hairline)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, Modifier.width(labelWidth), color = c.inkSecondary, fontSize = 14.sp)
+                    BasicTextField(
+                        value = value,
+                        onValueChange = { if (!saving) { change(it); message = "" } },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.inkPrimary),
+                        cursorBrush = SolidColor(c.accent),
+                        modifier = Modifier.weight(1f).padding(start = 12.dp).semantics { contentDescription = label },
+                        decorationBox = { editor ->
+                            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), Alignment.CenterStart) { editor() }
+                        },
+                    )
+                }
+            }
+            GroupCard(horizontalMargin = 0.dp) {
+                field("歌曲名称", draft.title, false) { draft = draft.copy(title = it) }
+                field("歌手", draft.artist, true) { draft = draft.copy(artist = it) }
+                field("专辑", draft.album, true) { draft = draft.copy(album = it) }
+                field("年份", draft.year, true) { draft = draft.copy(year = it.trim()) }
+                field("曲目编号", draft.number, true) { draft = draft.copy(number = it.trim()) }
+            }
+            Text(
+                when {
+                    writableFormat -> "写入原文件会修改这首歌的标签。未更换的封面与歌词会保留。"
+                    !track.isLocal -> "在线歌曲只能在 Cloudy 内修改显示信息。"
+                    track.startMs != 0L || track.endMs != 0L -> "分轨歌曲共用音频文件，仅在 Cloudy 内保存修改。"
+                    else -> "目前只支持写入本地 MP3 和 FLAC。这首歌只能在 Cloudy 内保存修改。"
+                },
+                Modifier.padding(horizontal = 16.dp), color = c.inkSecondary, fontSize = 13.sp,
+            )
+            if (!pinned) actions()
+        }
+        if (pinned) actions()
     }
 }

@@ -3,7 +3,10 @@ package com.markio520.cloudymusic.ui.screens
 import kotlin.math.roundToInt
 import com.markio520.cloudymusic.ui.rememberLoaded
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
-import com.markio520.cloudymusic.ui.components.CloudySwitch
+import com.markio520.cloudymusic.ui.components.ChoiceSheet
+import com.markio520.cloudymusic.ui.components.GroupCard
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.GroupSwitchRow
 import com.markio520.cloudymusic.ui.components.CloudySlider
 import com.markio520.cloudymusic.playback.withEffectValue
 import com.markio520.cloudymusic.playback.effectValue
@@ -12,24 +15,16 @@ import com.markio520.cloudymusic.playback.AudioEffectPreset
 import com.markio520.cloudymusic.playback.AudioEffectManager
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.Text
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.background
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import com.markio520.cloudymusic.CloudyApp
@@ -120,109 +115,87 @@ internal fun EqualizerContent(
     onSetBalance: (Float) -> Unit,
 ) {
     val c = CloudyTheme.colors
+    var picking by remember { mutableStateOf(false) }
     // CloudySlider already dims its own track and thumb.
     val controlsAlpha = if (state.enabled) 1f else 0.45f
     val labelColor = c.inkPrimary.copy(alpha = c.inkPrimary.alpha * controlsAlpha)
     val secondary = c.inkSecondary.copy(alpha = c.inkSecondary.alpha * controlsAlpha)
     val valueColor = c.inkMuted.copy(alpha = c.inkMuted.alpha * controlsAlpha)
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("均衡器", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary)
-            if (!state.enabled) Text("已关闭", fontSize = 12.sp, color = c.inkSecondary)
-            CloudySwitch(checked = state.enabled, onCheckedChange = onToggleEnabled)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        GroupCard(horizontalMargin = 0.dp) {
+            GroupSwitchRow("均衡器", state.enabled, onToggleEnabled, subtitle = if (state.enabled) null else "已关闭")
+            if (state.supported) {
+                GroupRow("预设", value = state.preset.label, divider = true, enabled = state.enabled, onClick = { picking = true })
+            }
         }
 
         if (state.supported) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .alpha(controlsAlpha)
-                    .horizontalScroll(rememberScrollState(), enabled = state.enabled),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AudioEffectPreset.entries.filter { it != AudioEffectPreset.CUSTOM }.forEach { preset ->
-                    val active = state.preset == preset
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (active) c.accent else c.hoverVeil)
-                            .clickable(enabled = state.enabled) { onSelectPreset(preset) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(preset.label, fontSize = 12.sp, color = if (active) c.accentOnSolid else c.inkPrimary)
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                state.bands.forEach { band ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(band.freqLabel, fontSize = 11.5.sp, color = secondary, modifier = Modifier.width(56.dp))
-                        CloudySlider(
-                            value = band.levelMb.toFloat(),
-                            onValueChange = { onSetBand(band.index, it.roundToInt()) },
-                            valueRange = band.minLevelMb.toFloat()..band.maxLevelMb.toFloat(),
-                            enabled = state.enabled,
-                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                        )
-                        Text(
-                            text = "${band.levelMb / 100}dB",
-                            fontSize = 11.sp,
-                            color = valueColor,
-                            modifier = Modifier.width(42.dp),
-                        )
+            GroupCard(horizontalMargin = 0.dp) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    state.bands.forEach { band ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(band.freqLabel, fontSize = 11.5.sp, color = secondary, modifier = Modifier.width(56.dp))
+                            CloudySlider(
+                                value = band.levelMb.toFloat(),
+                                onValueChange = { onSetBand(band.index, it.roundToInt()) },
+                                valueRange = band.minLevelMb.toFloat()..band.maxLevelMb.toFloat(),
+                                enabled = state.enabled,
+                                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                            )
+                            Text("${band.levelMb / 100}dB", fontSize = 11.sp, color = valueColor, modifier = Modifier.width(42.dp))
+                        }
                     }
                 }
             }
         } else {
             // Without a session nothing is known yet about what this phone offers.
-            Text(state.unsupportedReason ?: "开始播放后可调节频段", fontSize = 12.sp, color = c.inkMuted)
+            Text(state.unsupportedReason ?: "开始播放后可调节频段", Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = c.inkMuted)
         }
 
-        if (state.bassBoostSupported) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("低音增强", fontSize = 13.sp, color = labelColor, modifier = Modifier.width(68.dp))
-                CloudySlider(
-                    value = state.bassBoostStrength.toFloat(),
-                    onValueChange = { onSetBassBoost(it.roundToInt()) },
-                    valueRange = 0f..1000f,
-                    enabled = state.enabled,
-                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                )
-                Text("${state.bassBoostStrength / 10}%", fontSize = 11.5.sp, color = valueColor, modifier = Modifier.width(40.dp))
-            }
-        }
-
-        if (state.balanceSupported) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("声道平衡", fontSize = 13.sp, color = labelColor, modifier = Modifier.width(68.dp))
-                CloudySlider(
-                    value = state.channelBalance,
-                    onValueChange = onSetBalance,
-                    valueRange = -1f..1f,
-                    enabled = state.enabled,
-                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                )
-                val label = when {
-                    state.channelBalance < -0.05f -> "左"
-                    state.channelBalance > 0.05f -> "右"
-                    else -> "中"
+        if (state.bassBoostSupported || state.balanceSupported) GroupCard(horizontalMargin = 0.dp) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                if (state.bassBoostSupported) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("低音增强", fontSize = 13.sp, color = labelColor, modifier = Modifier.width(68.dp))
+                        CloudySlider(
+                            value = state.bassBoostStrength.toFloat(),
+                            onValueChange = { onSetBassBoost(it.roundToInt()) },
+                            valueRange = 0f..1000f,
+                            enabled = state.enabled,
+                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                        )
+                        Text("${state.bassBoostStrength / 10}%", fontSize = 11.5.sp, color = valueColor, modifier = Modifier.width(40.dp))
+                    }
                 }
-                Text(label, fontSize = 11.5.sp, color = valueColor, modifier = Modifier.width(30.dp))
+                if (state.balanceSupported) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("声道平衡", fontSize = 13.sp, color = labelColor, modifier = Modifier.width(68.dp))
+                        CloudySlider(
+                            value = state.channelBalance,
+                            onValueChange = onSetBalance,
+                            valueRange = -1f..1f,
+                            enabled = state.enabled,
+                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                        )
+                        val label = when {
+                            state.channelBalance < -0.05f -> "左"
+                            state.channelBalance > 0.05f -> "右"
+                            else -> "中"
+                        }
+                        Text(label, fontSize = 11.5.sp, color = valueColor, modifier = Modifier.width(30.dp))
+                    }
+                }
             }
         }
+    }
+
+    if (picking) {
+        ChoiceSheet(
+            title = "预设",
+            options = AudioEffectPreset.entries.filter { it != AudioEffectPreset.CUSTOM }.map { it to it.label },
+            selected = state.preset,
+            onPick = onSelectPreset,
+            onDismiss = { picking = false },
+        )
     }
 }

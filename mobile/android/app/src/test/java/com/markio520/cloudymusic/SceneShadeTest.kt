@@ -37,7 +37,7 @@ class SceneShadeTest {
             }
             for (dark in listOf(true, false)) {
                 for (t in listOf(0f, 0.05f, 0.09f)) assertTrue("home $v at $t", contrast(v, t, SceneMode.HOME, dark) >= 2.95f)
-                for (t in listOf(0.35f, 0.38f, 0.41f)) assertTrue("home $v at $t", contrast(v, t, SceneMode.HOME, dark) >= 4.4f)
+                for (t in listOf(0.23f, 0.26f, 0.29f)) assertTrue("home $v at $t", contrast(v, t, SceneMode.HOME, dark) >= 4.4f)
             }
         }
         // Without the extra shade white on white stays far below that.

@@ -348,15 +348,19 @@ class LibraryAndAddSheetTest {
             compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
             screen.settle()
         }
+        fun back() {
+            compose.onNodeWithContentDescription("返回").performClick()
+            screen.settle()
+        }
         choose("音质")
         choose("高品质")
         choose("播放器样式")
         choose("黑胶")
         choose("歌词")
         choose("翻译")
-        choose("返回")
+        back()
         choose("定时关闭")
-        choose("返回")
+        back()
         choose("音效")
         assertEquals(listOf("HIGH_QUALITY", "VINYL", "TRANSLATION", "eq"), feedback)
     }

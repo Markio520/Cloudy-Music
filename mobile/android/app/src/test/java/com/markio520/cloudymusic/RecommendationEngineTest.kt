@@ -194,7 +194,7 @@ class RecommendationEngineTest {
 
         assertTrue("Favorite + completed + repeated track should outscore heavily skipped track", s1.score > s2.score + 40.0)
         assertTrue("Reason should be non-blank Chinese", s1.reason.isNotBlank())
-        assertTrue("Favorite track reason should reflect real positive signal", s1.reason.contains("收藏") || s1.reason.contains("循环") || s1.reason.contains("完整"))
+        assertTrue("Favorite track reason should reflect real positive signal", s1.reason.contains("喜欢") || s1.reason.contains("循环") || s1.reason.contains("完整"))
     }
 
     @Test

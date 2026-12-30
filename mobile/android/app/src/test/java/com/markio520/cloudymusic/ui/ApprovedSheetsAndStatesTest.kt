@@ -53,8 +53,8 @@ class ApprovedSheetsAndStatesTest {
         }
         ui.onNodeWithText("返回").assertDoesNotExist()
         ui.onNodeWithContentDescription("自定义分钟").performTextInput("25")
-        ui.onAllNodesWithText("开始").onFirst().performClick()
         ui.onAllNodesWithText("开始").onLast().performClick()
+        ui.onAllNodesWithText("开始").onFirst().performClick()
         assertEquals(listOf("minutes 25", "tracks 3"), started)
     }
 
@@ -121,30 +121,31 @@ class ApprovedSheetsAndStatesTest {
     @Test @Config(qualifiers = "zh-rCN-w320dp-h700dp-port-xhdpi", fontScale = 2f)
     fun theMoreMenuKeepsItsLabelsWholeOnANarrowScreenWithLargeText() {
         moreMenu()
-        listOf("歌手", "专辑", "歌曲信息", "下载", "音效", "定时关闭", "分享…").forEach(::whole)
+        listOf("歌手", "专辑", "下载", "音效", "定时关闭", "分享…").forEach(::whole)
+        ui.onNodeWithContentDescription("歌曲信息").assertIsDisplayed()
         ui.onNodeWithText("加到歌单").assertDoesNotExist()
-        assertTrue(top("歌曲信息") > top("歌手"))
+        assertTrue(top("分享…") > top("歌手"))
         assertTrue(top("定时关闭") > top("下载"))
     }
 
     @Test fun theMoreMenuKeepsOneRowOfChipsAndTilesAtNormalSize() {
         moreMenu()
-        assertEquals(top("歌手"), top("歌曲信息"))
+        assertEquals(top("歌手"), top("分享…"))
         assertEquals(top("下载"), top("定时关闭"))
     }
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h700dp-port-xhdpi", fontScale = 2f)
     fun theSmartEditorWrapsRatherThanCutsOnANarrowScreenWithLargeText() {
         show { CustomSmartPlaylistEditorDialog(null, DiscoveryContext(listOf(song)), {}, {}, { _, _ -> }) }
-        listOf("条件匹配模式", "满足全部", "满足任一", "添加条件").forEach(::whole)
+        listOf("满足全部", "满足任一", "添加条件").forEach(::whole)
     }
 
     @Test fun duplicateFiltersAppearOnlyWithResults() {
         var groups by androidx.compose.runtime.mutableStateOf(emptyList<SmartDuplicateGroup>())
         show { SmartDuplicateManagerScreen(groups, {}, { _, _, _ -> }, {}, {}) }
-        ui.onNodeWithText("全部 (0)").assertDoesNotExist()
+        ui.onNodeWithText("分类").assertDoesNotExist()
         groups = listOf(SmartDuplicateGroup("g", DuplicateCategory.entries.first(), "相同", listOf(song, song.copy(identityKey = "2"))))
         screen.settle()
-        ui.onNodeWithText("全部 (1)").assertIsDisplayed()
+        ui.onNodeWithText("全部（1）").assertIsDisplayed()
     }
 }

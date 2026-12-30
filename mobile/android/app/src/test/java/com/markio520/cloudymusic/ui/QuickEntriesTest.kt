@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui
 
+import androidx.compose.ui.test.onNodeWithContentDescription
 import android.app.Application
 import com.markio520.cloudymusic.ui.screens.SleepTimerSheet
 import com.markio520.cloudymusic.ui.screens.DesktopLyricsScreen
@@ -78,9 +79,13 @@ class QuickEntriesTest {
             }
         }
         fun scrollTo(text: String) = compose.onNode(hasScrollAction()).performScrollToNode(hasText(text))
+        compose.onNodeWithText("播放").performClick()
+        screen.settle()
         scrollTo("单击歌曲时")
         compose.onNodeWithText("按场景").assertExists()
         compose.onNodeWithText("插播").performClick()
+        compose.onNodeWithContentDescription("返回").performClick()
+        screen.settle()
         scrollTo("桌面小组件")
         screen.shot("设置-快捷")
         compose.onNodeWithText("定时关闭").performClick()

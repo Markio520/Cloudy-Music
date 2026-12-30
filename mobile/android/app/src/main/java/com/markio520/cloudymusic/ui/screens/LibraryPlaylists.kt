@@ -268,7 +268,7 @@ private fun PlaylistRow(
                     edit.renameTarget = pl
                     edit.renameText = pl.name
                 })
-                CloudyMenuItem(label = "删除歌单…", icon = CloudyIcons.Trash, onClick = {
+                CloudyMenuItem(label = "删除歌单…", icon = CloudyIcons.Trash, isDanger = true, onClick = {
                     menu = false
                     edit.deleteTarget = pl
                 })

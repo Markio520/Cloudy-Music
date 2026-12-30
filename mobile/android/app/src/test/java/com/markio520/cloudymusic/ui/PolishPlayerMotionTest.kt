@@ -265,8 +265,10 @@ class PolishPlayerMotionTest {
         val settled = compose.onNodeWithText("播放队列").fetchSemanticsNode().boundsInRoot.top
         assertTrue("Queue stopped at $settled after entering at $entering", entering > settled)
         val locate = compose.onNodeWithContentDescription("定位当前播放").fetchSemanticsNode().boundsInRoot
-        val clear = compose.onNodeWithText("停止并清空").fetchSemanticsNode().boundsInRoot
-        assertTrue("Queue actions should share the header at 360dp", clear.center.y in locate.top..locate.bottom)
+        val search = compose.onNodeWithContentDescription("搜索队列").fetchSemanticsNode().boundsInRoot
+        val more = compose.onNodeWithContentDescription("队列操作").fetchSemanticsNode().boundsInRoot
+        assertTrue("Queue actions should share the header at 360dp", search.center.y in more.top..more.bottom)
+        assertTrue("定位当前 sits on the second row", locate.top >= more.bottom)
         click("队列操作")
         screen.settle()
         compose.mainClock.advanceTimeBy(640)

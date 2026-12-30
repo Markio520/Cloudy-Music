@@ -3,6 +3,7 @@ package com.markio520.cloudymusic.ui
 import android.app.Application
 import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -69,9 +70,10 @@ class TrackTagEditorTest {
     @Test fun localFlacOffersBothChoicesAndAllowsCancel() {
         open("FLAC")
         compose.onNodeWithText("更换封面").assertIsDisplayed()
-        compose.onNodeWithText("写入原文件").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("仅在 Cloudy 保存").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("取消").performScrollTo().performClick()
+        // Both stay pinned under the form, no scrolling needed.
+        compose.onNodeWithText("写入原文件").assertIsDisplayed()
+        compose.onNodeWithText("仅在 Cloudy 保存").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").performClick()
         screen.settle()
         compose.onNodeWithText("基础信息").assertIsDisplayed()
     }
@@ -79,7 +81,7 @@ class TrackTagEditorTest {
     @Test fun wavOffersOnlyLocalEdits() {
         open("WAV")
         compose.onNodeWithText("写入原文件").assertDoesNotExist()
-        compose.onNodeWithText("仅在 Cloudy 保存").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("仅在 Cloudy 保存").assertIsDisplayed()
     }
 
     @Test fun safPermissionIsRestrictedToTheOriginalDocument() {

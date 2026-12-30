@@ -119,7 +119,7 @@ class PolishPlayerSheetReadabilityTest {
         cancel.performTouchInput { click() }
         action("90 分钟").performTouchInput { click() }
         action("播完当前歌曲后停止").performClick()
-        ui.onAllNodesWithText("开始").onLast().performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        ui.onAllNodesWithText("开始").onFirst().performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(listOf("extend", "cancel", "90/true", "end/true", "tracks/3/true"), actions)
     }
 
@@ -145,11 +145,13 @@ class PolishPlayerSheetReadabilityTest {
     @Test fun lyricControlsAndBottomActions() {
         panel(PlayerMoreSubPanel.LYRICS)
         shot("lyrics-320-light-140")
+        action("本曲").performClick()
         ui.onNodeWithText("导出为 .lrc").performScrollTo()
         shot("lyrics-bottom-320-light-140")
         readable("导出为 .lrc")
         action("导出为 .lrc").performClick()
         action("重新匹配").performClick()
+        action("显示").performClick()
         action("原文").performClick()
         ui.onNodeWithContentDescription("歌词颜色：浅蓝").performScrollTo().assertHeightIsAtLeast(48.dp)
             .assertWidthIsAtLeast(48.dp).performClick().assertIsSelected()
@@ -159,8 +161,8 @@ class PolishPlayerSheetReadabilityTest {
     @Test fun speedCanBeResetAndPresetsStayReachable() {
         panel(PlayerMoreSubPanel.SPEED)
         shot("speed-320-light-140")
-        readable("恢复正常速度 (1.0×)")
-        action("恢复正常速度 (1.0×)").performClick()
+        readable("恢复 1.0×")
+        action("恢复 1.0×").performClick()
         action("2.0×").performClick()
         assertEquals(listOf("reset", "speed/2.0"), actions)
     }

@@ -46,6 +46,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.markio520.cloudymusic.ui.components.GroupSwitchRow
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.GroupCard
 import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.data.recommend.RecommendationPreferences
 import com.markio520.cloudymusic.data.recommend.RecommendedTrack
@@ -307,202 +310,50 @@ fun RecommendationPrefsScreen(
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 40.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 40.dp),
             ) {
-                // Switches card
                 item(key = "prefs_switches") {
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CloudyCorners.Pane,
-                        padding = 16.dp,
-                    ) {
-                        PrefSwitchRow(
-                            title = "个性化推荐",
-                            checked = prefs.personalizedEnabled,
-                            onCheckedChange = onTogglePersonalized,
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            color = c.hairline,
-                        )
-                        PrefSwitchRow(
-                            title = "记录听歌行为",
-                            checked = prefs.recordBehaviorEnabled,
-                            onCheckedChange = onToggleRecordBehavior,
-                        )
+                    GroupCard {
+                        GroupSwitchRow("个性化推荐", prefs.personalizedEnabled, onTogglePersonalized)
+                        GroupSwitchRow("记录听歌行为", prefs.recordBehaviorEnabled, onToggleRecordBehavior, divider = true)
                     }
                 }
 
-                // Disliked tracks card
                 item(key = "prefs_disliked_tracks") {
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CloudyCorners.Pane,
-                        padding = 16.dp,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = CloudyIcons.MusicOff,
-                                contentDescription = null,
-                                tint = c.inkSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "不喜欢的歌曲 (${prefs.dislikedTrackKeys.size})",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = c.inkPrimary,
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        if (sortedDisliked == null) {
-                            androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
-                        } else if (sortedDisliked.isEmpty()) {
-                            Text(
-                                text = "暂无标记不喜欢的歌曲",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkMuted,
-                            )
-                        } else {
-                            sortedDisliked.forEachIndexed { idx, key ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(vertical = 8.dp),
-                                        color = c.hairline,
-                                    )
-                                }
+                    PrefListHeader("不喜欢的歌曲", prefs.dislikedTrackKeys.size)
+                    GroupCard {
+                        when {
+                            sortedDisliked == null -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                            sortedDisliked.isEmpty() -> GroupRow("暂无", titleColor = c.inkMuted)
+                            else -> sortedDisliked.forEachIndexed { index, key ->
                                 val track = trackLookup[key]
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = track?.title ?: key,
-                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                            color = c.inkPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (track != null && track.artist.isNotBlank()) {
-                                            Text(
-                                                text = track.artist,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = c.inkSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.width(10.dp))
-                                    RestoreChipButton(onClick = { onRestoreDislikedTrack(key) })
-                                }
+                                GroupRow(
+                                    title = listOfNotNull(track?.title ?: key, track?.artist?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                                    divider = index > 0,
+                                    trailing = { RestoreButton { onRestoreDislikedTrack(key) } },
+                                )
                             }
                         }
                     }
                 }
 
-                // Reduced artists card
                 item(key = "prefs_reduced_artists") {
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CloudyCorners.Pane,
-                        padding = 16.dp,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = CloudyIcons.PersonOff,
-                                contentDescription = null,
-                                tint = c.inkSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "减少推荐的歌手 (${prefs.reducedArtists.size})",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = c.inkPrimary,
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        if (sortedReducedArtists == null) {
-                            androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
-                        } else if (sortedReducedArtists.isEmpty()) {
-                            Text(
-                                text = "暂无减少推荐的歌手",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.inkMuted,
-                            )
-                        } else {
-                            sortedReducedArtists.forEachIndexed { idx, artist ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(vertical = 8.dp),
-                                        color = c.hairline,
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = artist,
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                        color = c.inkPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    RestoreChipButton(onClick = { onRestoreReducedArtist(artist) })
-                                }
+                    PrefListHeader("减少推荐的歌手", prefs.reducedArtists.size)
+                    GroupCard {
+                        when {
+                            sortedReducedArtists == null -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                            sortedReducedArtists.isEmpty() -> GroupRow("暂无", titleColor = c.inkMuted)
+                            else -> sortedReducedArtists.forEachIndexed { index, artist ->
+                                GroupRow(title = artist, divider = index > 0, trailing = { RestoreButton { onRestoreReducedArtist(artist) } })
                             }
                         }
                     }
                 }
 
-                // Reset preferences card
                 item(key = "prefs_reset") {
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CloudyCorners.Pane,
-                        padding = 16.dp,
-                    ) {
-                        Text(
-                            text = "重置推荐偏好",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = c.inkPrimary,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Surface(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .border(1.dp, c.danger.copy(alpha = 0.35f), CircleShape)
-                                .clickable { showResetDialog = true },
-                            color = c.dangerSoft,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = CloudyIcons.Refresh,
-                                    contentDescription = null,
-                                    tint = c.danger,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                                Text(
-                                    text = "重置推荐偏好",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = c.danger,
-                                )
-                            }
-                        }
+                    Spacer(Modifier.height(24.dp))
+                    GroupCard {
+                        GroupRow("重置推荐偏好…", titleColor = c.dangerInk, chevron = false, onClick = { showResetDialog = true })
                     }
                 }
             }
@@ -512,7 +363,7 @@ fun RecommendationPrefsScreen(
     if (showResetDialog) {
         CloudyDialog(
             title = "确认重置推荐偏好？",
-            subtitle = "收藏与歌单不受影响。",
+            subtitle = "喜欢与歌单不受影响。",
             onDismissRequest = { showResetDialog = false },
             confirmLabel = "确认重置",
             isDanger = true,
@@ -583,45 +434,19 @@ private fun RecommendedTrackRow(
     }
 }
 
+/** Group caption with its count at the far end. */
 @Composable
-private fun PrefSwitchRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
+private fun PrefListHeader(title: String, count: Int) {
     val c = CloudyTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = c.inkPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(12.dp))
-        CloudySwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-        )
+    Row(Modifier.fillMaxWidth().padding(start = 36.dp, end = 36.dp, top = 20.dp, bottom = 8.dp)) {
+        Text(title, Modifier.weight(1f), fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, color = c.inkSecondary)
+        Text("$count", fontSize = CloudyType.Secondary, color = c.inkSecondary)
     }
 }
 
 @Composable
-private fun RestoreChipButton(onClick: () -> Unit) {
-    val c = CloudyTheme.colors
-    Box(
-        Modifier.clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
-            .sizeIn(minHeight = 48.dp, minWidth = 48.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "恢复",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = c.accentInk,
-            modifier = Modifier.clip(CircleShape).background(c.surfaceElevated)
-                .border(1.dp, c.hairline, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp),
-        )
+private fun RestoreButton(onClick: () -> Unit) {
+    androidx.compose.material3.TextButton(onClick = onClick, modifier = Modifier.sizeIn(minHeight = 48.dp, minWidth = 48.dp)) {
+        Text("恢复", color = CloudyTheme.colors.accentInk, fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold)
     }
 }

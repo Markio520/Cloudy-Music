@@ -15,6 +15,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,14 +64,6 @@ internal fun PlaylistImportSheet(
         confirmLabel = if (paste) "匹配" else "选择文件",
         confirmEnabled = !paste || text.isNotBlank(),
         onConfirm = { if (paste) onMatch(text) else onPickFile() },
-        dismissLabel = if (paste) "从剪贴板粘贴" else "取消",
-        onSecondary = {
-            if (!paste) onDismiss() else {
-                val copied = clipboard.getText()?.text.orEmpty()
-                emptyClipboard = copied.isBlank()
-                if (copied.isNotBlank()) onTextChange(copied)
-            }
-        },
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             DesktopSegmentedControl(
@@ -84,7 +80,7 @@ internal fun PlaylistImportSheet(
                         .height(180.dp)
                         .clip(RoundedCornerShape(CloudyCorners.Card))
                         .background(c.segTrack)
-                        .padding(14.dp),
+                        .padding(start = 14.dp, top = 14.dp, end = 14.dp),
                 ) {
                     if (text.isEmpty()) {
                         Text("每行一首，例如：\n歌名 - 歌手\n也可以直接贴别的应用分享出来的歌单文字", fontSize = CloudyType.Body, color = c.inkMuted)
@@ -94,8 +90,18 @@ internal fun PlaylistImportSheet(
                         onValueChange = { emptyClipboard = false; onTextChange(it) },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.inkPrimary, fontSize = CloudyType.Body),
                         cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier.fillMaxSize().semantics { contentDescription = "歌单文字" },
+                        modifier = Modifier.fillMaxSize().padding(bottom = 40.dp).semantics { contentDescription = "歌单文字" },
                     )
+                    TextButton(
+                        onClick = {
+                            val copied = clipboard.getText()?.text.orEmpty()
+                            emptyClipboard = copied.isBlank()
+                            if (copied.isNotBlank()) onTextChange(copied)
+                        },
+                        modifier = Modifier.align(Alignment.BottomEnd).heightIn(min = 48.dp),
+                    ) {
+                        Text("从剪贴板粘贴", color = c.accentInk, fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold)
+                    }
                 }
                 if (emptyClipboard) {
                     Text("剪贴板里没有文字", fontSize = CloudyType.Secondary, color = c.warn, modifier = Modifier.padding(top = 8.dp))

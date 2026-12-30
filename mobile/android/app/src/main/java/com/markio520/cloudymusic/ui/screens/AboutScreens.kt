@@ -110,7 +110,7 @@ fun AboutScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(bottom = 96.dp),
+                .padding(bottom = 26.dp),
         ) {
             PageTopBar(onBack = onBack)
             Column(
@@ -153,18 +153,16 @@ fun AboutScreen(
                 GroupRow(title = "意见反馈", onClick = onOpenFeedback)
                 GroupRow(title = "官网", value = "GitHub", onClick = onOpenWebsite, divider = true, dividerStart = 0.dp)
             }
+            // Follows the last group, so it can never lie on top of it.
+            Text(
+                "© 2026 Cloudy Music",
+                modifier = Modifier.fillMaxWidth().padding(top = 36.dp),
+                fontSize = CloudyType.Small,
+                lineHeight = 18.sp,
+                textAlign = TextAlign.Center,
+                color = c.inkMuted,
+            )
         }
-        Text(
-            "© 2026 Cloudy Music",
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 26.dp),
-            fontSize = CloudyType.Small,
-            lineHeight = 18.sp,
-            textAlign = TextAlign.Center,
-            color = c.inkMuted,
-        )
     }
 }
 
@@ -217,7 +215,7 @@ fun UpdateAvailableDialog(
         dismissLabel = "以后再说",
     ) {
         if (m.notes.isNotEmpty()) {
-            Column(Modifier.padding(top = 2.dp)) {
+            Column(Modifier.padding(top = 2.dp).verticalScroll(rememberScrollState())) {
                 m.notes.forEach { note ->
                     Text("· $note", fontSize = CloudyType.Value, lineHeight = 22.sp, color = c.inkPrimary)
                 }
@@ -243,6 +241,7 @@ fun UpdateProgressDialog(progress: UpdateInstallProgress, onClose: () -> Unit) {
         onDismissRequest = onClose,
         canDismiss = { failed != null },
         confirmLabel = if (failed == null) "取消" else "关闭",
+        quietConfirm = true,
         dismissLabel = null,
         onConfirm = onClose,
     ) {

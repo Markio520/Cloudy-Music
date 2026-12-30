@@ -2,6 +2,20 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
+import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.SheetCard
+import com.markio520.cloudymusic.ui.components.SheetTitleRow
+import com.markio520.cloudymusic.ui.components.CloudySheet
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.LocalTextStyle
 import com.markio520.cloudymusic.ui.components.ArtistLine
@@ -107,7 +121,6 @@ import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.MusicPage
 import com.markio520.cloudymusic.ui.components.AlbumGalleryCard
 import com.markio520.cloudymusic.ui.components.AnimatedEqBars
-import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.GlassCard
@@ -433,13 +446,13 @@ fun SearchScreen(
                         }
                     }
                 }
-                // 最近搜索: one row per entry with a clock icon and ✕ (design 13).
+                // 最近搜索: capsules placed right under the search field, each removable on its own.
                 if (ui.searchHistory.isNotEmpty()) {
                     item(key = "history_header") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 20.dp, end = 12.dp, top = 18.dp),
+                                .padding(start = 20.dp, end = 12.dp, top = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -453,30 +466,20 @@ fun SearchScreen(
                             }
                         }
                     }
-                    items(ui.searchHistory, key = { "hist_$it" }) { term ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 44.dp)
-                                .clickable {
-                                    onQueryChange(term)
-                                    if (ui.searchScope != SearchScope.LOCAL) submit()
-                                }
-                                .padding(start = 20.dp, end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    item(key = "history_chips") {
+                        FlowRow(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(CloudyIcons.Clock, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = term,
-                                fontSize = CloudyType.Body,
-                                color = c.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(onClick = { onRemoveHistory(term) }, modifier = Modifier.size(48.dp)) {
-                                Icon(CloudyIcons.Close, contentDescription = "删除搜索记录「$term」", tint = c.inkMuted, modifier = Modifier.size(16.dp))
+                            ui.searchHistory.forEach { term ->
+                                HistoryChip(
+                                    term = term,
+                                    onClick = {
+                                        onQueryChange(term)
+                                        if (ui.searchScope != SearchScope.LOCAL) submit()
+                                    },
+                                    onRemove = { onRemoveHistory(term) },
+                                )
                             }
                         }
                     }
@@ -939,13 +942,42 @@ private fun searchBrowseStats(tracks: List<TrackItem>, context: DiscoveryContext
     return SearchBrowseStats(artists, albums, folders, covers)
 }
 
-/** 104dp photo card (design 13): cover photo, tinted gradient, white label + count. */
+@Composable
+private fun HistoryChip(term: String, onClick: () -> Unit, onRemove: () -> Unit) {
+    val c = CloudyTheme.colors
+    Row(
+        Modifier.heightIn(min = 48.dp).drawBehind {
+            // The capsule is drawn smaller than the 48dp touch area around it.
+            val inset = 4.dp.toPx()
+            val top = Offset(0f, inset)
+            val area = Size(size.width, size.height - inset * 2)
+            val round = CornerRadius(area.height / 2)
+            drawRoundRect(c.surface, top, area, round)
+            drawRoundRect(c.hairline, top, area, round, style = Stroke(1.dp.toPx()))
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.weight(1f, fill = false).heightIn(min = 48.dp).clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onClick).padding(start = 14.dp, end = 2.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(term, fontSize = CloudyType.Value, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(onClick = onRemove, modifier = Modifier.size(48.dp)) {
+            Icon(CloudyIcons.Close, contentDescription = "删除搜索记录「$term」", tint = c.inkMuted, modifier = Modifier.size(15.dp))
+        }
+    }
+}
+
+/** Short photo card: cover photo, tinted gradient, white label + count. */
 @Composable
 private fun BrowseCard(title: String, count: String, coverUri: String?, tint: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .pressScale()
-            .height(104.dp)
+            // 76dp, growing only when large type needs the room.
+            .height(maxOf(76.dp, with(LocalDensity.current) { 44.sp.toDp() } + 18.dp))
             .shadow(10.dp, RoundedCornerShape(CloudyCorners.Pane), ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f))
             .clip(RoundedCornerShape(CloudyCorners.Pane))
             .background(tint)
@@ -966,7 +998,7 @@ private fun BrowseCard(title: String, count: String, coverUri: String?, tint: Co
                     ),
                 ),
         )
-        Column(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = 12.dp)) {
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = 8.dp)) {
             Text(title, fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
             Text(count, fontSize = CloudyType.Small, color = Color.White.copy(alpha = 0.8f), maxLines = 1)
         }
@@ -1143,6 +1175,7 @@ private fun SearchFilterMenu(
 ) {
     val c = CloudyTheme.colors
     var expanded by remember { mutableStateOf(false) }
+    var choosingSort by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
             Icon(
@@ -1152,27 +1185,47 @@ private fun SearchFilterMenu(
                 modifier = Modifier.size(18.dp),
             )
         }
-        if (expanded) CloudyDialog(docked = true,
-            title = "搜索范围与筛选", confirmLabel = "完成", dismissLabel = "重置",
-            onDismissRequest = { expanded = false }, onConfirm = { expanded = false },
-            onSecondary = {
-                onQualityFilter(emptyList())
-                onSourceFilter(emptyList())
-                onSortBy(SearchSortBy.RELEVANCE)
-                onSelectScope(SearchScope.ALL)
-            },
-        ) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                FilterOptions("搜索范围", SearchScope.entries, { it.label }, { it == scope }, onSelectScope)
-                if (scope != SearchScope.REMOTE) {
-                    FilterOptions("排序", SearchSortBy.entries, { it.label }, { it == sortBy }, onSortBy)
-                    FilterOptions("音质 · 可多选", SearchQualityFilter.entries, { it.label }, {
-                        it in qualityFilter || (it == SearchQualityFilter.ALL && qualityFilter.isEmpty())
-                    }) { onQualityFilter(qualityFilter.toggleFilter(it, SearchQualityFilter.ALL)) }
-                    FilterOptions("来源 · 可多选", SearchSourceFilter.entries, { it.label }, {
-                        it in sourceFilter || (it == SearchSourceFilter.ALL && sourceFilter.isEmpty())
-                    }) { onSourceFilter(sourceFilter.toggleFilter(it, SearchSourceFilter.ALL)) }
+        if (expanded) CloudySheet(onDismiss = { expanded = false }) {
+            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 14.dp)) {
+                SheetTitleRow(
+                    "搜索范围与筛选",
+                    onDone = { expanded = false },
+                    onReset = {
+                        onQualityFilter(emptyList())
+                        onSourceFilter(emptyList())
+                        onSortBy(SearchSortBy.RELEVANCE)
+                        onSelectScope(SearchScope.ALL)
+                    },
+                )
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    DesktopSegmentedControl(
+                        items = SearchScope.entries.map { it to it.label },
+                        selected = scope,
+                        onSelect = onSelectScope,
+                        fill = true,
+                        minHeight = 54.dp,
+                    )
+                    if (scope != SearchScope.REMOTE) {
+                        SheetCard(listOf({ GroupRow("排序", value = sortBy.label, onClick = { choosingSort = true }) }))
+                        FilterOptions("音质 · 可多选", SearchQualityFilter.entries, { it.label }, {
+                            it in qualityFilter || (it == SearchQualityFilter.ALL && qualityFilter.isEmpty())
+                        }) { onQualityFilter(qualityFilter.toggleFilter(it, SearchQualityFilter.ALL)) }
+                        FilterOptions("来源 · 可多选", SearchSourceFilter.entries, { it.label }, {
+                            it in sourceFilter || (it == SearchSourceFilter.ALL && sourceFilter.isEmpty())
+                        }) { onSourceFilter(sourceFilter.toggleFilter(it, SearchSourceFilter.ALL)) }
+                    }
                 }
+            }
+        }
+        CloudyMenuSheet(expanded = expanded && choosingSort, onDismissRequest = { choosingSort = false }, title = "排序") {
+            SearchSortBy.entries.forEach { option ->
+                CloudyMenuItem(option.label, CloudyIcons.Sort, selected = option == sortBy, onClick = {
+                    onSortBy(option)
+                    choosingSort = false
+                })
             }
         }
     }
@@ -1184,25 +1237,29 @@ private fun <T> List<T>.toggleFilter(option: T, all: T): List<T> = when {
     else -> this + option
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** One row of equal-width multi-select cells. */
 @Composable
 private fun <T> FilterOptions(
     title: String, options: List<T>, label: (T) -> String, isSelected: (T) -> Boolean, select: (T) -> Unit,
 ) {
     val c = CloudyTheme.colors
-    MenuGroupLabel(title)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        options.forEach { item ->
-            val chosen = isSelected(item)
-            Row(
-                Modifier.heightIn(min = 48.dp).clip(CircleShape)
-                    .background(if (chosen) c.accentSoft else c.hoverVeil)
-                    .semantics { this.selected = chosen }
-                    .clickable(role = Role.Button) { select(item) }.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (chosen) Icon(CloudyIcons.Check, null, tint = c.accentInk, modifier = Modifier.size(16.dp))
-                Text(label(item), fontSize = CloudyType.Value, color = if (chosen) c.accentInk else c.inkPrimary)
+    Column {
+        MenuGroupLabel(title)
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { item ->
+                val chosen = isSelected(item)
+                val shape = RoundedCornerShape(CloudyCorners.Card)
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().heightIn(min = 52.dp).clip(shape)
+                        .background(if (chosen) c.accentSoft else Color.Transparent)
+                        .border(1.dp, if (chosen) c.accent else c.hairline, shape)
+                        .semantics { this.selected = chosen }
+                        .clickable(role = Role.Button) { select(item) }.padding(horizontal = 4.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label(item), fontSize = CloudyType.Secondary, textAlign = TextAlign.Center,
+                        color = if (chosen) c.accentInk else c.inkPrimary)
+                }
             }
         }
     }
@@ -1215,6 +1272,6 @@ private fun MenuGroupLabel(text: String) {
         fontSize = CloudyType.Small,
         fontWeight = FontWeight.SemiBold,
         color = CloudyTheme.colors.inkMuted,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
+        modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
     )
 }

@@ -58,6 +58,7 @@ import com.markio520.cloudymusic.ui.components.GroupCard
 import com.markio520.cloudymusic.ui.components.GroupHeader
 import com.markio520.cloudymusic.ui.components.GroupNote
 import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.LabeledField
 import com.markio520.cloudymusic.ui.components.IconTile
 import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.PageTopBar
@@ -221,8 +222,10 @@ fun ScanManageScreen(
                     val customLabel = if (current !in DURATION_SEGMENTS) "$current 秒" else "自定义"
                     GroupRow(
                         title = "忽略短于",
-                        trailing = {
+                    )
+                    Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
                             DesktopSegmentedControl(
+                                fill = true,
                                 items = listOf(0 to "不限", 5 to "5 秒", 30 to "30 秒", CUSTOM_DURATION to customLabel),
                                 selected = if (current in DURATION_SEGMENTS) current else CUSTOM_DURATION,
                                 onSelect = { sec ->
@@ -234,8 +237,7 @@ fun ScanManageScreen(
                                     }
                                 },
                             )
-                        },
-                    )
+                    }
                     GroupRow(
                         title = "忽略小于",
                         value = if (config.minFileSizeKb > 0) "${config.minFileSizeKb} KB" else "不限",
@@ -366,10 +368,8 @@ fun ScanManageScreen(
                 sizeInput = null
             },
         ) {
-            CloudyTextField(
-                value = input,
-                onValueChange = { sizeInput = it.filter(Char::isDigit) },
-                placeholder = "KB",
+            LabeledField(
+                "最小文件大小（KB）", input, { sizeInput = it.filter(Char::isDigit) }, "KB",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
             Text("以 KB 为单位，填 0 表示不限。无法获取大小的文件会保留。", color = c.inkSecondary)
@@ -389,10 +389,8 @@ fun ScanManageScreen(
                 showCustomDurationDialog = false
             },
         ) {
-            CloudyTextField(
-                value = customDurationInput,
-                onValueChange = { input -> customDurationInput = input.filter { it.isDigit() } },
-                placeholder = "秒",
+            LabeledField(
+                "最短时长（秒）", customDurationInput, { input -> customDurationInput = input.filter { it.isDigit() } }, "秒",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
         }

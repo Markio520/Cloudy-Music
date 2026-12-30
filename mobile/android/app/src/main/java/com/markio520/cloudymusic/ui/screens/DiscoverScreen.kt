@@ -81,7 +81,7 @@ import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 
 /** Where the 每日推荐 label sits, as a fraction of the screen height (HB1/HB2: 316dp of 915dp). */
-private const val HERO_TOP_FRACTION = 0.345f
+private const val HERO_TOP_FRACTION = 0.225f
 private val HEADER_HEIGHT = 52.dp
 private val HeartRed = Color(0xFFFF5A64)
 
@@ -165,14 +165,14 @@ fun DiscoverScreen(
         val scale = LocalDensity.current.fontScale
         val heroTop = if (libraryEmpty) maxHeight * 0.2f else minOf(
             maxHeight * HERO_TOP_FRACTION,
-            maxHeight * 0.45f - with(LocalDensity.current) { (if (dailyTracks.isEmpty()) 48.sp else 68.sp).toDp() },
+            maxHeight * 0.33f - with(LocalDensity.current) { (if (dailyTracks.isEmpty()) 48.sp else 68.sp).toDp() },
         )
         val heroGap = (heroTop - statusTop - HEADER_HEIGHT).coerceAtLeast(12.dp)
         val tightTiles = maxWidth < 320.dp * scale
         val narrow = maxWidth < 244.dp * scale
         val tileInset = if (narrow) 6.dp else if (tightTiles) 12.dp else 20.dp
         val gap = if (narrow) 4.dp else if (tightTiles) 6.dp else 13.dp
-        val tileSize = ((maxWidth - tileInset * 2 - gap * 3) / 4).coerceIn(56.dp, 110.dp)
+        val tileSize = ((maxWidth - tileInset * 2 - gap * 3) / 4).coerceAtMost(56.dp)
 
         LazyColumn(
             modifier = Modifier.fillMaxSize().statusBarsPadding().sideInsets(),
@@ -230,7 +230,7 @@ fun DiscoverScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = tileInset, end = tileInset, top = 34.dp),
+                            .padding(start = tileInset, end = tileInset, top = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(gap),
                     ) {
                         val tilePx = with(LocalDensity.current) { tileSize.toPx() }
@@ -249,7 +249,7 @@ fun DiscoverScreen(
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(CloudyIcons.HeartFilled, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                                Icon(CloudyIcons.HeartFilled, null, tint = Color.White, modifier = Modifier.size(24.dp))
                             }
                         }
                         EntryTile(Modifier.weight(1f), tileSize, "私人 FM", "漫游", ink, sub, onPlayPrivateFm) {
@@ -471,6 +471,7 @@ private fun EntryTile(
                 role = Role.Button,
                 onClick = onClick,
             ),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             Modifier
@@ -487,8 +488,9 @@ private fun EntryTile(
             lineHeight = 20.sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 7.dp).heightIn(
-                min = with(LocalDensity.current) { if (size < 52.dp * fontScale) 40.sp.toDp() else 0.dp },
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(top = 7.dp).heightIn(
+                min = with(LocalDensity.current) { if (size < 40.dp * fontScale) 40.sp.toDp() else 0.dp },
             ),
         )
         Text(text = meta, fontSize = 11.5.sp, color = sub, maxLines = 1)

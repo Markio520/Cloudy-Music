@@ -143,8 +143,8 @@ fun DesktopLyricsScreen(
             if (want && !hasOverlayPermission) onRequestPermission() else onUpdate(config.copy(enabled = want))
         }
         toggle("锁定位置（防误触）", config.locked) { onUpdate(config.copy(locked = it)) }
-        toggle("两行", config.twoLines) { onUpdate(config.copy(twoLines = it)) }
-        toggle("显示翻译", config.showTranslation) { onUpdate(config.copy(showTranslation = it)) }
+        toggle("双行", config.twoLines) { onUpdate(config.copy(twoLines = it)) }
+        toggle("优先翻译", config.showTranslation) { onUpdate(config.copy(showTranslation = it)) }
         toggle("暂停时隐藏", config.hideWhenPaused) { onUpdate(config.copy(hideWhenPaused = it)) }
     }
     if (!hasOverlayPermission) GroupNote("打开时需要授予「显示在其他应用上层」权限。")

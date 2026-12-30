@@ -34,6 +34,7 @@ import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import com.markio520.cloudymusic.ui.screens.CloudBackupRestoreScreen
 import com.markio520.cloudymusic.ui.screens.CloudSyncScopeAndAutoSection
 import com.markio520.cloudymusic.ui.screens.CloudSyncContentScreen
+import com.markio520.cloudymusic.ui.screens.SyncErrorRow
 import com.markio520.cloudymusic.ui.theme.CloudyMusicTheme
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.buildCloudyColors
@@ -114,7 +115,10 @@ class PolishMainRestoreScreenTest {
     @Test fun bothCloudActionsAndLocalBackupRemainLegible() {
         page()
         screen.shot("M-backup-320-light-140")
-        for (label in listOf("同步配置到云端", "预览云端恢复", "立即备份", "预览恢复")) buttonFits(label)
+        for (label in listOf("手动备份 · v1", "立即备份", "同步配置到云端", "预览云端恢复")) {
+            ui.onNodeWithText(label).performScrollTo()
+            buttonFits(label)
+        }
     }
 
     @Test fun unavailableRemoteFieldsCannotBeSubmitted() {
@@ -139,7 +143,7 @@ class PolishMainRestoreScreenTest {
         label.assertIsOn().assertHeightIsAtLeast(48.dp).performClick()
         apply.assertIsNotEnabled()
         label.performClick()
-        apply.performClick()
+        apply.performScrollTo().performClick()
         assertEquals(listOf(BackupRestoreScope(restoreSyncScope = false, restoreSources = false, restoreLibrary = false)), callbacks)
         ui.runOnIdle { connected = false }
         apply.assertIsNotEnabled()
@@ -149,7 +153,7 @@ class PolishMainRestoreScreenTest {
         }
         label.assertIsNotEnabled()
         ui.onNodeWithText("恢复可移植音源清单").assertIsOn()
-        apply.performClick()
+        apply.performScrollTo().performClick()
         assertEquals(BackupRestoreScope(restorePreferences = false, restoreSyncScope = false, restoreLibrary = false), callbacks.last())
     }
 
@@ -200,10 +204,12 @@ class PolishMainRestoreScreenTest {
                 if (editing) {
                     CloudSyncContentScreen(settings, { settings = it }, 20.dp) { editing = false }
                 } else Column(Modifier.fillMaxSize().background(CloudyTheme.colors.background).padding(20.dp).verticalScroll(rememberScrollState())) {
+                    SyncErrorRow(
+                        AutoSyncStatus(lastError = "云端已恢复到更早的备份", errorCode = "cursor_rollback"), false,
+                        onSyncNow = { syncs++ }, onRestartSync = { confirmed++ },
+                    )
                     CloudSyncScopeAndAutoSection(
-                        settings, AutoSyncStatus(lastError = "云端已恢复到更早的备份", errorCode = "cursor_rollback"),
-                        onUpdateScope = { settings = it }, onSyncNow = { syncs++ }, onRestartSync = { confirmed++ },
-                        onOpenScope = { editing = true },
+                        settings, AutoSyncStatus(), onUpdateScope = { settings = it }, onOpenScope = { editing = true },
                     )
                 }
             }
@@ -220,8 +226,8 @@ class PolishMainRestoreScreenTest {
         ui.onNodeWithText("重新开始").performClick()
         assertEquals(1, confirmed)
         assertEquals(0, syncs)
-        ui.onNodeWithText("开启自动同步").performScrollTo().assertIsOn().performClick()
-        ui.onNodeWithText("开启自动同步").assertIsOff()
+        ui.onNodeWithText("自动同步").performScrollTo().assertIsOn().performClick()
+        ui.onNodeWithText("自动同步").assertIsOff()
         assertFalse(settings.autoSyncEnabled)
         ui.onNodeWithText("同步内容").performScrollTo().performClick()
         screen.settle()
@@ -258,31 +264,39 @@ class PolishMainRestoreScreenTest {
         assertEquals(listOf(list), restoredLists)
     }
 
+    private fun openBackupMenu() {
+        ui.onNodeWithContentDescription("手动备份的更多操作").performScrollTo().performClick()
+        screen.settle()
+    }
+
     @Test fun fileActionsAreIndependentAndDeletingRequiresConfirmation() {
         page()
         ui.onNodeWithText("导入 JSON").performScrollTo().performClick()
         assertEquals(1, imports)
-        ui.onNodeWithText("导出备份").performScrollTo().performClick()
+        openBackupMenu()
+        ui.onNodeWithText("导出备份").performClick()
+        screen.settle()
         assertEquals(listOf(file), exported)
-        ui.onNodeWithText("删除").performScrollTo().performClick()
+        openBackupMenu()
+        ui.onNodeWithText("删除…").performClick()
         screen.settle()
         assertTrue(deleted.isEmpty())
-        ui.onNodeWithText("确认删除").performClick()
+        ui.onNodeWithText("删除").performClick()
         assertEquals(listOf(file), deleted)
         assertTrue(chosenFiles.isEmpty())
         assertTrue(callbacks.isEmpty())
     }
 
-    @Test fun aBackupCardProvidesOneNamedPreviewAndBlocksInputWhenBusy() {
+    @Test fun aBackupRowPreviewsFromTheRowOrItsMenuAndBlocksInputWhenBusy() {
         page()
-        val card = ui.onNode(hasText("手动备份 · v1") and hasText("预览恢复") and hasClickAction())
-        card.assertIsEnabled().performClick()
+        val row = ui.onNode(hasText("手动备份 · v1") and hasClickAction())
+        row.performScrollTo().assertIsEnabled().performClick()
         assertEquals(listOf(file), chosenFiles)
         ui.runOnIdle { working = true }
-        card.assertIsNotEnabled()
+        row.assertIsNotEnabled()
         ui.runOnIdle { working = false }
-        val action = ui.onNodeWithText("预览恢复", useUnmergedTree = true)
-        action.performTouchInput { click() }
+        openBackupMenu()
+        ui.onNodeWithText("预览恢复").performClick()
         screen.settle()
         assertEquals(listOf(file, file), chosenFiles)
     }

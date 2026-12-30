@@ -68,6 +68,15 @@ import com.markio520.cloudymusic.data.stats.StatsPeriod
 import com.markio520.cloudymusic.data.stats.TrackRankEntry
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.CloudySheet
+import com.markio520.cloudymusic.ui.components.GroupCard
+import com.markio520.cloudymusic.ui.components.GroupHeader
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.GroupSwitchRow
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.foundation.layout.navigationBarsPadding
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.markio520.cloudymusic.ui.components.PlainIconButton
@@ -223,75 +232,36 @@ internal fun ListeningStatsScreen(
     }
 
     if (showPrivacyDialog) {
-        CloudyDialog(docked = true,
-            title = "隐私与记录管理",
-            onDismissRequest = { showPrivacyDialog = false },
-            confirmLabel = "完成",
-            dismissLabel = null,
-            onConfirm = { showPrivacyDialog = false },
-        ) {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("记录听歌", style = MaterialTheme.typography.titleMedium, color = c.inkPrimary, modifier = Modifier.weight(1f))
-                        CloudySwitch(
-                            checked = isRecordingEnabled,
-                            onCheckedChange = onToggleRecording,
-                        )
-                    }
-                    HorizontalDivider(color = c.hairline)
-                    Text(
-                        text = "共 ${events.size} 条记录",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkSecondary,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CompactActionChip(
-                            label = "导出 JSON",
-                            onClick = {
-                                showPrivacyDialog = false
-                                val dateTag = LocalDate.now().format(ISO_DATE_FMT)
-                                onExportData(
-                                    StatsExportFormat.JSON,
-                                    "cloudy-listening-stats-$dateTag.json",
-                                )
-                            },
-                        )
-                        CompactActionChip(
-                            label = "导出 CSV",
-                            onClick = {
-                                showPrivacyDialog = false
-                                val dateTag = LocalDate.now().format(ISO_DATE_FMT)
-                                onExportData(
-                                    StatsExportFormat.CSV,
-                                    "cloudy-listening-stats-$dateTag.csv",
-                                )
-                            },
-                        )
-                    }
-                    if (events.isNotEmpty()) {
-                        CompactActionChip("按歌曲删除", onClick = { showPrivacyDialog = false; chooseTrack = true })
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CompactActionChip(
-                            label = "按日期删除",
-                            onClick = {
-                                showPrivacyDialog = false
-                                showDeleteRangeDialog = true
-                            },
-                        )
-                        CompactActionChip(
-                            label = "清空全部",
-                            danger = true,
-                            onClick = {
-                                showPrivacyDialog = false
-                                showClearConfirmDialog = true
-                            },
-                        )
+        val close = { showPrivacyDialog = false }
+        CloudySheet(onDismiss = close) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp),
+            ) {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("隐私与记录管理", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
+                    TextButton(onClick = close, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("完成", color = c.accentInk, fontWeight = FontWeight.SemiBold)
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                GroupCard { GroupSwitchRow("记录听歌", isRecordingEnabled, onToggleRecording) }
+                GroupHeader("共 ${events.size} 条记录", topSpacing = 16.dp)
+                GroupCard {
+                    listOf(StatsExportFormat.JSON to "json", StatsExportFormat.CSV to "csv").forEachIndexed { index, (format, ext) ->
+                        GroupRow("导出 ${ext.uppercase()}", divider = index > 0, onClick = {
+                            close()
+                            onExportData(format, "cloudy-listening-stats-${LocalDate.now().format(ISO_DATE_FMT)}.$ext")
+                        })
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                GroupCard {
+                    if (events.isNotEmpty()) GroupRow("按歌曲删除", onClick = { close(); chooseTrack = true })
+                    GroupRow("按日期删除", divider = events.isNotEmpty(), onClick = { close(); showDeleteRangeDialog = true })
+                    GroupRow("清空全部", titleColor = c.dangerInk, chevron = false, divider = true,
+                        onClick = { close(); showClearConfirmDialog = true })
+                }
+            }
         }
     }
 
@@ -319,6 +289,7 @@ internal fun ListeningStatsScreen(
             onDismissRequest = { chooseTrack = false },
             confirmLabel = "取消",
             dismissLabel = null,
+            quietConfirm = true,
             onConfirm = { chooseTrack = false },
         ) {
                 Column {
@@ -350,7 +321,7 @@ internal fun ListeningStatsScreen(
             title = "确认删除听歌记录？",
             subtitle = "将删除 $count 条记录，无法撤销。",
             onDismissRequest = dismiss,
-            confirmLabel = "确认删除",
+            confirmLabel = "删除",
             isDanger = true,
             onConfirm = {
                 if (target != null) onDeleteByTrack(target.identityKey)
@@ -364,7 +335,7 @@ internal fun ListeningStatsScreen(
             title = "确认清空全部听歌记录？",
             subtitle = "将删除 ${events.size} 条记录，无法撤销。",
             onDismissRequest = { showClearConfirmDialog = false },
-            confirmLabel = "确认清空",
+            confirmLabel = "清空",
             isDanger = true,
             onConfirm = {
                 showClearConfirmDialog = false
@@ -640,44 +611,6 @@ private fun RankIndexLabel(rank: Int) {
 
 
 @Composable
-private fun CompactActionChip(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    icon: ImageVector? = null,
-    danger: Boolean = false,
-) {
-    val c = CloudyTheme.colors
-    val bg = if (danger) c.dangerSoft else c.surfaceElevated
-    val fg = if (danger) c.danger else c.inkPrimary
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(CloudyCorners.Small))
-            .border(1.dp, if (danger) c.danger.copy(alpha = 0.25f) else c.hairline, RoundedCornerShape(CloudyCorners.Small))
-            .clickable(onClick = onClick),
-        color = bg,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (icon != null) {
-                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(5.dp))
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
 private fun ChartEmptyPlaceholder(title: String) {
     val c = CloudyTheme.colors
     Column(
@@ -720,18 +653,40 @@ private fun DateRangeInputDialog(
     if (startField != null) {
         // Material dates are UTC midnights. Keep civil dates until the deletion range is confirmed.
         val picker = rememberDatePickerState(initialSelectedDateMillis = (if (startField) start else end).toEpochDay() * 86_400_000L)
+        // Same ground, corners and button colour as the app's own dialogs.
+        val fill = c.surface.compositeOver(c.background)
+        val colors = DatePickerDefaults.colors(
+            containerColor = fill,
+            titleContentColor = c.inkSecondary,
+            headlineContentColor = c.inkPrimary,
+            weekdayContentColor = c.inkSecondary,
+            subheadContentColor = c.inkSecondary,
+            navigationContentColor = c.inkPrimary,
+            yearContentColor = c.inkPrimary,
+            currentYearContentColor = c.accentInk,
+            selectedYearContainerColor = c.accent,
+            selectedYearContentColor = c.accentOnSolid,
+            dayContentColor = c.inkPrimary,
+            selectedDayContainerColor = c.accent,
+            selectedDayContentColor = c.accentOnSolid,
+            todayContentColor = c.accentInk,
+            todayDateBorderColor = c.accent,
+        )
+        val buttons = ButtonDefaults.textButtonColors(contentColor = c.accentInk)
         DatePickerDialog(
+            colors = colors,
+            shape = RoundedCornerShape(CloudyCorners.Dialog),
             onDismissRequest = { pickingStart = null },
             confirmButton = {
                 TextButton(onClick = {
                     val date = LocalDate.ofEpochDay(checkNotNull(picker.selectedDateMillis) / 86_400_000L)
                     if (startField) start = date else end = date
                     pickingStart = null
-                }, enabled = picker.selectedDateMillis != null) { Text("确定") }
+                }, enabled = picker.selectedDateMillis != null, colors = buttons) { Text("确定") }
             },
-            dismissButton = { TextButton(onClick = { pickingStart = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { pickingStart = null }, colors = buttons) { Text("取消") } },
         ) {
-            DatePicker(picker, showModeToggle = false, title = null)
+            DatePicker(picker, Modifier.verticalScroll(rememberScrollState()), showModeToggle = false, title = null, colors = colors)
         }
         return
     }
@@ -748,18 +703,18 @@ private fun DateRangeInputDialog(
             }
         },
     ) {
-        Column {
-            listOf(true, false).forEach { first ->
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { pickingStart = first },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(if (first) "开始日期" else "结束日期", color = c.inkPrimary, modifier = Modifier.weight(1f))
-                    Text((if (first) start else end).format(ISO_DATE_FMT), color = c.accentInk)
-                    Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(18.dp))
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            GroupCard(horizontalMargin = 0.dp) {
+                listOf(true, false).forEach { first ->
+                    GroupRow(
+                        title = if (first) "开始日期" else "结束日期",
+                        value = (if (first) start else end).format(ISO_DATE_FMT),
+                        divider = !first,
+                        onClick = { pickingStart = first },
+                    )
                 }
             }
-            if (end.isBefore(start)) Text("开始日期不能晚于结束日期", color = c.danger)
+            if (end.isBefore(start)) Text("开始日期不能晚于结束日期", color = c.dangerInk)
         }
     }
 }

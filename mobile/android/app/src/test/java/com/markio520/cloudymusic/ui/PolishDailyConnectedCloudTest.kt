@@ -38,6 +38,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -95,41 +96,51 @@ class PolishDailyConnectedCloudTest {
     }
 
     private fun identity(size: String) {
+        var account by mutableStateOf(false)
         show(ThemePreference.LIGHT) {
-            ConnectedCloudIdentity(state, true, false, 0L, { events.add("sync") }, { events.add("refresh") }) {
+            ConnectedCloudIdentity(state, true, false, 0L) { events.add("sync") }
+            if (account) ConnectedCloudAccount(state, false, {}, {}, {
                 events.add("switch")
                 null
-            }
+            }, {})
         }
         screen.shot("A-connected-identity-$size")
         readable(member.nickname, single = false)
         readable("管理员")
         readable("https://example.invalid", single = false)
         button("立即双向同步").performClick()
-        button("刷新状态").performClick()
+        // The account group repeats the nickname, so it joins after the identity is checked.
+        account = true
+        screen.settle()
         button("切换服务器").performClick()
         ui.onNodeWithText("切换服务器？").assertIsDisplayed()
         ui.onNodeWithText("取消").performClick()
-        assertEquals(listOf("sync", "refresh"), events)
+        assertEquals(listOf("sync"), events)
         button("切换服务器").performClick()
         ui.onNodeWithText("退出并切换").performClick()
         screen.settle()
         state = state.copy(isSyncing = true)
         button("处理中…").assertIsNotEnabled()
         button("切换服务器").assertIsNotEnabled()
-        assertEquals(listOf("sync", "refresh", "switch"), events)
+        assertEquals(listOf("sync", "switch"), events)
     }
 
     private fun actions(size: String) {
         show(ThemePreference.DARK) {
-            ConnectedCloudAccount(state, { events.add("name") }, { events.add("password") },
-                { events.add("invite") }, { events.add("quota") })
+            ConnectedCloudAccount(state, false, { events.add("name") }, { events.add("password") }, { null }, { events.add("logout") })
+            ConnectedCloudDevices(state, { _, _ -> }, {}, { events.add("invite") }, { events.add("quota") })
             ConnectedCloudCopies(listOf(copy), { events.add("restore:" + it.id) }, { events.add("discard:" + it.id) }) {
                 events.add("preview:" + it.id)
             }
         }
         screen.shot("A-connected-account-$size")
-        listOf("修改昵称", "修改密码", "添加新设备", "申请提额", "预览", "恢复为新歌单", "不再保留").forEach { button(it).performClick() }
+        listOf("修改昵称", "修改密码", "＋ 添加新设备", "申请提额").forEach { button(it).performClick() }
+        listOf("预览", "恢复为新歌单", "不再保留…").forEach {
+            button("冲突副本 1 份").performClick()
+            screen.settle()
+            button(it).performClick()
+            screen.settle()
+        }
         assertEquals(listOf("name", "password", "invite", "quota", "preview:copy", "restore:copy", "discard:copy"), events)
         state = state.copy(accountProfile = member.copy(hasPassword = false))
         button("补设密码").performClick()
@@ -154,24 +165,42 @@ class PolishDailyConnectedCloudTest {
 
     private fun deviceCard() {
         show(ThemePreference.LIGHT) {
-            ConnectedCloudDevices(state, { hash, _ -> events.add("rename:$hash") },
-                { events.add("remove:$it") }, { events.add("logout") })
+            ConnectedCloudDevices(state, { hash, _ -> events.add("rename:$hash") }, { events.add("remove:$it") }, {}, {})
+            ConnectedCloudAccount(state, false, {}, {}, { null }, { events.add("logout") })
         }
     }
 
+    private fun openMenu() {
+        ui.onNodeWithContentDescription("${remote.name}的操作").performScrollTo()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        screen.settle()
+    }
+
+    private fun askToRemove() {
+        openMenu()
+        ui.onNodeWithText("移除授权…").performClick()
+        screen.settle()
+    }
+
+    private val question get() = "移除「${remote.name}」的授权？"
+
     private fun devices(size: String) {
         deviceCard()
-        ui.onNodeWithText("移除授权").performClick()
+        readable(remote.name, single = false)
+        askToRemove()
+        screen.shot("A-connected-devices-$size", ShadowDialog.getLatestDialog().window!!.decorView)
+        ui.onNodeWithText(question).assertIsDisplayed()
+        ui.onNodeWithText("取消").assertHeightIsAtLeast(48.dp).performClick()
         screen.settle()
-        screen.shot("A-connected-devices-$size")
-        readable(remote.name)
-        listOf("改名", "取消", "确认移除", "退出私人云").forEach { button(it) }
-        button("取消").performClick()
+        ui.onNodeWithText(question).assertDoesNotExist()
         assertTrue(events.isEmpty())
-        button("改名").performClick()
-        button("移除授权").performClick()
-        button("确认移除").performClick()
-        ui.onNodeWithText("确认移除").assertDoesNotExist()
+        openMenu()
+        ui.onNodeWithText("改名").assertHeightIsAtLeast(48.dp).performClick()
+        screen.settle()
+        askToRemove()
+        ui.onNodeWithText("移除授权").assertHeightIsAtLeast(48.dp).performClick()
+        screen.settle()
+        ui.onNodeWithText(question).assertDoesNotExist()
         button("退出私人云").performClick()
         assertEquals(listOf("rename:away", "remove:away", "logout"), events)
     }
@@ -216,50 +245,54 @@ class PolishDailyConnectedCloudTest {
     fun approvalsAtRegularWidth() = approvals("412-dark-100")
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h720dp-port-mdpi", fontScale = 1.4f)
-    fun duplicateTapAtTheRemovalLocationNeverConfirms() {
+    fun openingTheRemovalMenuNeverConfirmsByItself() {
         deviceCard()
-        val point = ui.onNodeWithText("移除授权").fetchSemanticsNode().boundsInRoot.center
-        val root = ui.onNode(hasScrollAction())
-        repeat(2) {
-            root.performTouchInput { advanceEventTime(50); click(point) }
-            screen.settle()
-        }
+        askToRemove()
+        ui.onNodeWithText(question).assertIsDisplayed()
         assertTrue(events.toString(), events.isEmpty())
-        ui.onNodeWithText("确认移除").assertDoesNotExist()
     }
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h720dp-port-mdpi", fontScale = 1.4f)
     fun removingLocksOnlyTheTargetAndForgetsOldConfirmation() {
         deviceCard()
-        ui.onNodeWithText("移除授权").performClick()
+        askToRemove()
         state = state.copy(removingDevices = setOf(remote.hash))
+        screen.settle()
         screen.shot("A-connected-device-busy-320-light-140")
-        ui.onNodeWithText("确认移除").assertDoesNotExist()
-        button("改名").assertIsNotEnabled()
-        button("移除授权").assertIsNotEnabled()
-        readable("处理中…")
+        ui.onNodeWithText(question).assertDoesNotExist()
+        openMenu()
+        ui.onNodeWithText("改名").assertDoesNotExist()
+        ui.onNodeWithText("移除授权…").assertDoesNotExist()
+        ui.onNodeWithText("处理中…", substring = true).assertIsDisplayed()
         state = state.copy(removingDevices = emptySet())
-        button("移除授权").assertIsEnabled()
-        ui.onNodeWithText("确认移除").assertDoesNotExist()
+        screen.settle()
+        ui.onNodeWithText(question).assertDoesNotExist()
+        openMenu()
+        ui.onNodeWithText("移除授权…").assertIsEnabled()
         assertTrue(events.isEmpty())
     }
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h720dp-port-mdpi", fontScale = 1.4f)
     fun newMemberOrReissuedDeviceMustStartFreshEvenWithTheSameHash() {
         deviceCard()
-        ui.onNodeWithText("移除授权").performClick()
-        ui.onNodeWithText("确认移除").assertExists()
+        askToRemove()
+        ui.onNodeWithText(question).assertExists()
         state = state.copy(accountProfile = member.copy(userId = "another"))
-        ui.onNodeWithText("确认移除").assertDoesNotExist()
-        button("移除授权").performClick()
+        screen.settle()
+        ui.onNodeWithText(question).assertDoesNotExist()
+        askToRemove()
         state = state.copy(myDevices = listOf(remote.copy(createdAt = 3L)))
-        ui.onNodeWithText("确认移除").assertDoesNotExist()
-        button("移除授权").performClick()
+        screen.settle()
+        ui.onNodeWithText(question).assertDoesNotExist()
+        askToRemove()
         state = state.copy(cloudVersion = state.cloudVersion + 1)
-        ui.onNodeWithText("确认移除").assertDoesNotExist()
+        screen.settle()
+        ui.onNodeWithText(question).assertDoesNotExist()
         state = state.copy(myDevices = listOf(remote.copy(current = true)))
-        ui.onNodeWithText("移除授权").assertDoesNotExist()
-        readable("本机")
+        screen.settle()
+        openMenu()
+        ui.onNodeWithText("移除授权…").assertDoesNotExist()
+        ui.onNodeWithText("本机", substring = true).assertExists()
         assertTrue(events.isEmpty())
     }
 }

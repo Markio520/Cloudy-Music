@@ -21,7 +21,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.Observer
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.DecodeHintType
@@ -42,7 +41,14 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,7 +60,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -223,26 +228,28 @@ fun QrScannerScreen(
                 IconButton(onClick = onClose) {
                     Icon(CloudyIcons.Close, contentDescription = "关闭扫码", tint = Color.White, modifier = Modifier.size(28.dp))
                 }
-                Text("扫描私人云二维码", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                Text("扫描配对码", style = MaterialTheme.typography.titleLarge, color = Color.White)
             }
             Spacer(Modifier.weight(1f))
             val reason = cameraError
             if (reason != null) {
-                Text(reason, style = MaterialTheme.typography.titleMedium, color = Color.White)
-                Spacer(Modifier.height(12.dp))
+                Icon(CloudyIcons.Warning, contentDescription = null, tint = Color(0xFFFFC233), modifier = Modifier.size(36.dp))
+                Spacer(Modifier.height(14.dp))
+                Text(reason, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                Spacer(Modifier.height(16.dp))
                 // The pairing code field is on the page below.
-                TextButton(onClick = onClose) { Text("输入配对码") }
+                TextButton(
+                    onClick = onClose,
+                    colors = ButtonDefaults.textButtonColors(containerColor = Color.White, contentColor = Color.Black),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("输入配对码", Modifier.padding(horizontal = 16.dp), fontWeight = FontWeight.SemiBold) }
             } else {
-                Box(
-                    modifier = Modifier
-                        .size(240.dp)
-                        .border(2.dp, Color(0xFF4DA3FF), RoundedCornerShape(24.dp)),
-                )
+                ViewfinderCorners(Modifier.size(240.dp))
             }
             Spacer(Modifier.height(18.dp))
             val message = hint?.second
             Text(
-                text = message ?: if (reason == null) "扫描配对二维码" else "",
+                text = message ?: if (reason == null) "对准 Cloudy Server 上的二维码" else "",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (message != null) FontWeight.SemiBold else null,
                 color = Color.White.copy(alpha = if (message != null) 1f else 0.85f),
@@ -251,14 +258,14 @@ fun QrScannerScreen(
             Spacer(Modifier.weight(1f))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (reason == null && camera?.cameraInfo?.hasFlashUnit() == true) {
-                    ScannerButton(CloudyIcons.Torch, if (torch) "关闭手电筒" else "打开手电筒", active = torch) {
+                    ScannerButton(CloudyIcons.Torch, if (torch) "关闭手电筒" else "打开手电筒", "手电筒", active = torch) {
                         torch = !torch
                         camera?.cameraControl?.enableTorch(torch)
                     }
                 } else {
                     Spacer(Modifier.size(48.dp))
                 }
-                ScannerButton(CloudyIcons.Picture, "从相册选择") {
+                ScannerButton(CloudyIcons.Picture, "从相册选择", "相册") {
                     picturePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
             }
@@ -267,12 +274,37 @@ fun QrScannerScreen(
 }
 
 @Composable
-private fun ScannerButton(icon: ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) {
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier.size(48.dp).background(if (active) Color.White else Color.White.copy(alpha = 0.16f), CircleShape),
-    ) {
-        Icon(icon, contentDescription = label, tint = if (active) Color.Black else Color.White, modifier = Modifier.size(24.dp))
+private fun ScannerButton(icon: ImageVector, description: String, caption: String, active: Boolean = false, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.size(48.dp).background(if (active) Color.White else Color.White.copy(alpha = 0.16f), CircleShape),
+        ) {
+            Icon(icon, contentDescription = description, tint = if (active) Color.Black else Color.White, modifier = Modifier.size(24.dp))
+        }
+        // The button already says what it does; this is for the eyes.
+        Text(caption, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelMedium, color = Color.White)
+    }
+}
+
+/** Four white brackets around the area to aim at. */
+@Composable
+private fun ViewfinderCorners(modifier: Modifier) {
+    Canvas(modifier) {
+        val stroke = 4.dp.toPx()
+        val r = 24.dp.toPx()
+        val len = 40.dp.toPx()
+        for ((sx, sy) in listOf(1f to 1f, -1f to 1f, 1f to -1f, -1f to -1f)) {
+            val x = if (sx > 0) 0f else size.width
+            val y = if (sy > 0) 0f else size.height
+            val path = Path().apply {
+                moveTo(x, y + sy * len)
+                lineTo(x, y + sy * r)
+                quadraticTo(x, y, x + sx * r, y)
+                lineTo(x + sx * len, y)
+            }
+            drawPath(path, Color.White, style = Stroke(stroke, cap = StrokeCap.Round))
+        }
     }
 }
 

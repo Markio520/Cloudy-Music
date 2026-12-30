@@ -100,17 +100,30 @@ class SettingsAndIslandTest {
 
     private fun scrollTo(text: String) = compose.onNode(hasScrollAction()).performScrollToNode(hasText(text))
 
+    private fun open(page: String) {
+        compose.onNodeWithText(page).performClick()
+        screen.settle()
+    }
+
+    private fun back() {
+        compose.onNodeWithContentDescription("返回").performClick()
+        screen.settle()
+    }
+
     private fun dialog() = ShadowDialog.getLatestDialog().window!!.decorView
 
     @Test
     fun theNewRowsDoWhatTheySay() {
         compose.setContent { Settings() }
+        open("外观")
         screen.shot("设置-1-外观")
         scrollTo("应用图标")
+        back()
+        open("播放")
         scrollTo("后台耗电限制")
         screen.shot("设置-2-播放")
         compose.onNodeWithText("无法播放时换源").performClick()
-        scrollTo("设置")
+        back()
         compose.onNode(hasSetTextAction()).performTextReplacement("音质")
         compose.onNodeWithText("在线音质").performClick()
         screen.settle()
@@ -177,6 +190,7 @@ class SettingsAndIslandTest {
     @Test
     fun theCustomColourIsPickedInASheet() {
         compose.setContent { Settings() }
+        open("外观")
         compose.onNodeWithContentDescription("自定义").performClick()
         screen.settle()
         screen.shot("自定义主题色", dialog())
@@ -283,6 +297,7 @@ class SettingsAndIslandTest {
         assertEquals(font.name, prefs.fontName)
         assertNotNull(prefs.fontFamily())
         compose.setContent { Settings() }
+        open("外观")
         scrollTo("字体")
         screen.shot("设置-导入字体后")
         assertFalse(prefs.importFont("b.ttf", ByteArrayInputStream(ByteArray(10))))
@@ -371,7 +386,9 @@ class SettingsAndIslandTest {
         }
         screen.settle()
         screen.shot("队列", dialog())
-        compose.onNodeWithText("停止并清空").performClick()
+        compose.onNodeWithContentDescription("队列操作").performClick()
+        screen.settle()
+        compose.onNodeWithText("停止并清空队列…").performClick()
         screen.settle()
         compose.onNodeWithText("确认").performClick()
         assertTrue(cleared)
@@ -445,6 +462,7 @@ class SettingsAndIslandTest {
                 }
             }
         }
+        open("播放")
         scrollTo("单击歌曲时")
         screen.shot("大字130-设置")
         page = 1
@@ -453,7 +471,9 @@ class SettingsAndIslandTest {
         page = 2
         screen.settle()
         screen.shot("大字130-队列", dialog())
-        compose.onNodeWithText("停止并清空").assertIsDisplayed()
+        compose.onNodeWithContentDescription("队列操作").performClick()
+        screen.settle()
+        compose.onNodeWithText("停止并清空队列…").assertIsDisplayed()
     }
 
     @Test

@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import androidx.compose.ui.text.AnnotatedString
 import com.markio520.cloudymusic.ui.components.ArtistLine
 import com.markio520.cloudymusic.ui.components.SongTitleLine
@@ -188,12 +190,15 @@ fun RecentPlaysScreen(
                         contentDescription = "批量管理",
                         onClick = { batchState = batchState.enter() },
                     )
-                    BarIconButton(
-                        icon = CloudyIcons.Trash,
-                        contentDescription = "清空全部",
-                        tint = c.dangerInk,
-                        onClick = { clearRequest = Any() },
-                    )
+                    // Clearing everything sits behind …, away from a stray tap; it still asks first.
+                    var overflow by remember { mutableStateOf(false) }
+                    BarIconButton(icon = CloudyIcons.MoreV, contentDescription = "更多", onClick = { overflow = true })
+                    CloudyMenuSheet(expanded = overflow, onDismissRequest = { overflow = false }) {
+                        CloudyMenuItem("清空全部…", CloudyIcons.Trash, isDanger = true, onClick = {
+                            overflow = false
+                            clearRequest = Any()
+                        })
+                    }
                 }
             }
 
@@ -420,7 +425,7 @@ fun RecentPlaysScreen(
             title = "清空最近播放",
             subtitle = "全部 $totalRecordCount 条，包含筛选外和暂未显示的记录。可以撤销。",
             onDismissRequest = { if (clearRequest === request) clearRequest = null },
-            confirmLabel = "确认清空全部",
+            confirmLabel = "清空",
             isDanger = true,
             onConfirm = {
                 if (clearRequest === request) {

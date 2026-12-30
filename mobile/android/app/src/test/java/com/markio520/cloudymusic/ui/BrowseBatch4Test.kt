@@ -167,7 +167,7 @@ class BrowseBatch4Test {
             )
         }
         compose.onNodeWithContentDescription("更多").performClick()
-        compose.onNodeWithText("排序：默认顺序").performClick()
+        compose.onNodeWithText("排序").performClick()
         compose.onNodeWithText("播放次数").performClick()
         sheetShot("歌单-排序")
         compose.onNodeWithText("完成").performClick()
@@ -177,7 +177,7 @@ class BrowseBatch4Test {
         assertEquals(listOf("2", "3", "1"), played)
 
         compose.onNodeWithContentDescription("更多").performClick()
-        compose.onNodeWithText("排序：播放次数 · 倒序").performClick()
+        compose.onNodeWithText("排序").performClick()
         compose.onNodeWithText("正序").performClick()
         compose.onNodeWithText("完成").performClick()
         screen.settle()

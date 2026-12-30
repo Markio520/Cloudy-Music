@@ -44,18 +44,19 @@ class PolishMainRecentLayoutTest {
             }
         }
         ui.onNodeWithText("曲目暂时不在曲库中").assertIsDisplayed()
-        ui.onNodeWithContentDescription("清空全部").performClick()
+        ui.onNodeWithContentDescription("更多").performClick()
+        ui.onNodeWithText("清空全部…").performClick()
         ui.onNodeWithText("全部 1000 条", substring = true).assertIsDisplayed()
         screen.shot("M-recent-confirm-320-light-140", ShadowDialog.getLatestDialog().window!!.decorView)
         ui.onNodeWithText("取消").assertHeightIsAtLeast(48.dp)
-        ui.onNodeWithText("确认清空全部").assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithText("清空").assertHeightIsAtLeast(48.dp).performClick()
         screen.shot("M-recent-undo-320-light-140")
         val banner = mutableListOf<TextLayoutResult>()
         ui.onNodeWithText("已清空 1000 条", useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(banner) }
         assertEquals(1, banner.single().lineCount)
         ui.onNodeWithText("撤销").assertHeightIsAtLeast(48.dp).performClick()
-        ui.onNodeWithContentDescription("清空全部").assertIsDisplayed()
+        ui.onNodeWithContentDescription("更多").assertIsDisplayed()
         assertEquals(1, clears)
         assertEquals(1, undos)
     }

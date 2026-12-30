@@ -93,9 +93,9 @@ class PolishReviewDownloadTest {
     fun failedFileDeletionCanBeCancelledAndRetriedWithoutPlayingTheRow() {
         openFailedDeletion()
         screen.shot("H-delete-error-320-light-130")
-        for (choice in listOf("取消", "确认删除文件")) {
+        for (choice in listOf("取消", "删除文件")) {
             compose.onNodeWithContentDescription("删除").performClick()
-            compose.onNodeWithText("删除记录并删除本地文件").performClick()
+            compose.onNodeWithText("连本地文件一起删…").performClick()
             compose.onNodeWithText("删除后无法撤销。").assertIsDisplayed()
             assertEquals(emptyList<String>(), calls)
             compose.onNodeWithText(choice).performClick()
@@ -108,7 +108,7 @@ class PolishReviewDownloadTest {
     fun recordOnlyDoesNotRequestFileRemoval() {
         openFailedDeletion()
         compose.onNodeWithContentDescription("删除").performClick()
-        compose.onNodeWithText("仅删记录").performClick()
+        compose.onNodeWithText("只删下载记录").performClick()
         assertEquals(listOf("record:kept"), calls)
     }
 }

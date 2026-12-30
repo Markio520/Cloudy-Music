@@ -54,11 +54,11 @@ import com.markio520.cloudymusic.model.SearchScope
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
-import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.components.GroupCard
 import com.markio520.cloudymusic.ui.components.GroupHeader
 import com.markio520.cloudymusic.ui.components.GroupNote
 import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.ChoiceSheet
 import com.markio520.cloudymusic.ui.components.IconTile
 import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.PageTopBar
@@ -108,6 +108,7 @@ fun SourcesScreen(
     val busyHint = "正在处理音源包，请稍候"
     var deletePackTarget by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
     var scopeMenu by remember { mutableStateOf(false) }
+    var qualityMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(ui.sourcePacks) { onRefreshStatus() }
 
@@ -211,44 +212,27 @@ fun SourcesScreen(
                     GroupCard {
                         var first = true
                         if (onSelectSearchScope != null) {
-                            Box {
-                                GroupRow(
-                                    title = "搜索范围",
-                                    value = ui.searchScope.label,
-                                    chevron = false,
-                                    onClick = { scopeMenu = true },
-                                    trailing = {
-                                        Icon(CloudyIcons.ChevronDown, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
-                                    },
-                                )
-                                CloudyMenuSheet(expanded = scopeMenu, onDismissRequest = { scopeMenu = false }, title = "适用范围") {
-                                    SearchScope.entries.forEach { scope ->
-                                        CloudyMenuItem(
-                                            label = scope.label,
-                                            icon = CloudyIcons.Search,
-                                            selected = ui.searchScope == scope,
-                                            onClick = { scopeMenu = false; onSelectSearchScope(scope) },
-                                        )
-                                    }
-                                }
-                            }
+                            GroupRow(title = "搜索范围", value = ui.searchScope.label, onClick = { scopeMenu = true })
+                            if (scopeMenu) ChoiceSheet(
+                                title = "搜索范围",
+                                options = SearchScope.entries.map { it to it.label },
+                                selected = ui.searchScope,
+                                onPick = onSelectSearchScope,
+                                onDismiss = { scopeMenu = false },
+                            )
                             first = false
                         }
                         if (onSelectAudioQuality != null) {
                             GroupRow(
+                                title = "在线音质", value = ui.audioQuality.label, divider = !first,
+                                onClick = { qualityMenu = true },
+                            )
+                            if (qualityMenu) ChoiceSheet(
                                 title = "在线音质",
-                                divider = !first,
-                                trailing = {
-                                    DesktopSegmentedControl(
-                                        items = listOf(
-                                            AudioQualityPreference.HIRES_FIRST to "Hi-Res",
-                                            AudioQualityPreference.LOSSLESS_FIRST to "无损优先",
-                                            AudioQualityPreference.HIGH_QUALITY to "高品质",
-                                        ),
-                                        selected = ui.audioQuality,
-                                        onSelect = onSelectAudioQuality,
-                                    )
-                                },
+                                options = (AudioQualityPreference.entries - AudioQualityPreference.STANDARD).map { it to it.label },
+                                selected = ui.audioQuality,
+                                onPick = onSelectAudioQuality,
+                                onDismiss = { qualityMenu = false },
                             )
                             first = false
                         }

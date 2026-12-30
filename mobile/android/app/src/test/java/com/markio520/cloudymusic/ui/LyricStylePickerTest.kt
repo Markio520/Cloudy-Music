@@ -103,7 +103,7 @@ class LyricStylePickerTest {
         assertNull(tried.last())
         assertEquals(before, prefs)
         assertEquals(0, dismissed)
-        compose.onNodeWithText("歌词管理").assertExists()
+        compose.onNodeWithText("本曲").assertExists()
     }
 
     @Test

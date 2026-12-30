@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -63,10 +65,9 @@ class CloudPagesTest {
         screen.settle()
         compose.onNodeWithText("86 首").assertIsDisplayed()
         compose.onNodeWithText("24 首").assertIsDisplayed()
-        compose.onNodeWithText("更多同步选项").performScrollTo().performClick()
-        compose.onNodeWithText("播放队列").performScrollTo().performClick()
-        compose.onNodeWithText("收起同步选项").performScrollTo().performClick()
-        compose.onNodeWithText("播放队列").assertDoesNotExist()
+        // Every scope is a chip that is always there; nothing to expand.
+        compose.onNodeWithText("播放队列").performScrollTo().assertIsOff().performClick()
+        compose.onNodeWithText("播放队列").assertIsOn()
         compose.onNodeWithText("创建恢复点并合并").assertIsDisplayed().performClick()
         assertEquals(true, confirmed)
     }
@@ -124,9 +125,9 @@ class CloudPagesTest {
                 )
             }
         }
-        compose.onNodeWithText("收藏 1 首 · 歌单 1 个 · 可移植音源 0 个").assertIsDisplayed()
+        compose.onNodeWithText("喜欢 1 首 · 歌单 1 个 · 可移植音源 0 个").assertIsDisplayed()
         ShadowDialog.getLatestDialog()?.window?.decorView?.let { screen.shot("私有云-恢复备份", it) }
-        compose.onNodeWithText("收藏与歌单").performClick()
+        compose.onNodeWithText("喜欢与歌单").performClick()
         compose.onNodeWithText("保存当前状态并恢复").performClick()
         assertEquals(BackupRestoreScope(restoreLibrary = false), scope)
     }
@@ -147,7 +148,7 @@ class CloudPagesTest {
                 }
             }
         }
-        compose.onNodeWithText("跨设备续播 · 0:35").assertIsDisplayed()
+        compose.onNodeWithText("跨设备续播 · 停在 0:35").assertIsDisplayed()
         compose.onNodeWithText("在本机续播").performClick()
         screen.settle()
         screen.shot("D-continue-320-dark-130", ShadowDialog.getLatestDialog().window!!.decorView)
@@ -194,6 +195,20 @@ class CloudPagesTest {
         busy = false
         compose.onNodeWithText("登录并授权此设备").performClick()
         assertEquals(1, calls)
+    }
+
+    @Test
+    fun aFailedLoginStaysUnderTheButtonUntilTheInputChanges() {
+        var error by mutableStateOf<String?>("配对失败。请检查地址和配对码，配对码 5 分钟内有效。")
+        compose.setContent {
+            CloudyMusicTheme(ThemePreference.LIGHT) {
+                CloudPairingSection(false, {}, {}, { _, _, _ -> }, { _, _ -> }, error = error, onInputChange = { error = null })
+            }
+        }
+        compose.onNodeWithText(error!!).assertIsDisplayed()
+        screen.shot("私有云-配对失败")
+        compose.onNodeWithContentDescription("6 位配对码").performTextInput("3")
+        compose.onNodeWithText("配对失败。请检查地址和配对码，配对码 5 分钟内有效。").assertDoesNotExist()
     }
 
     @Test

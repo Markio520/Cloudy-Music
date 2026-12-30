@@ -8,9 +8,7 @@ import com.markio520.cloudymusic.ui.components.SongTitleLine
 import com.markio520.cloudymusic.ui.components.BadgePlacement
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,8 +25,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.PageTopBar
@@ -68,6 +64,16 @@ import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import com.markio520.cloudymusic.ui.theme.CloudyType
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -151,7 +157,6 @@ fun PlaylistImportManageScreen(
                         top = 12.dp,
                         bottom = bottomContentPadding + 24.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item(key = "import_summary") {
                         ImportActions(
@@ -162,42 +167,23 @@ fun PlaylistImportManageScreen(
                             isMatching = isMatching,
                             onStopMatching = onStopMatching,
                         )
+                        Spacer(Modifier.height(12.dp))
                     }
 
                     // 状态筛选栏
                     item(key = "import_filters") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterPill(
-                                label = "全部 (${record.items.size})",
-                                selected = selectedFilter == null,
-                                onClick = { selectedFilter = null },
-                            )
-                            FilterPill(
-                                label = "匹配成功 (${record.matchedCount})",
-                                selected = selectedFilter == ImportTrackStatus.MATCHED,
-                                onClick = { selectedFilter = ImportTrackStatus.MATCHED },
-                            )
-                            FilterPill(
-                                label = "待匹配 (${record.pendingCount})",
-                                selected = selectedFilter == ImportTrackStatus.PENDING,
-                                onClick = { selectedFilter = ImportTrackStatus.PENDING },
-                            )
-                            FilterPill(
-                                label = "重复 (${record.duplicateCount})",
-                                selected = selectedFilter == ImportTrackStatus.DUPLICATE,
-                                onClick = { selectedFilter = ImportTrackStatus.DUPLICATE },
-                            )
-                            FilterPill(
-                                label = "失败 (${record.failedCount})",
-                                selected = selectedFilter == ImportTrackStatus.FAILED,
-                                onClick = { selectedFilter = ImportTrackStatus.FAILED },
-                            )
-                        }
+                        CountBar(
+                            listOf(
+                                Triple(null, "全部", record.items.size),
+                                Triple(ImportTrackStatus.MATCHED, "成功", record.matchedCount),
+                                Triple(ImportTrackStatus.PENDING, "待匹配", record.pendingCount),
+                                Triple(ImportTrackStatus.DUPLICATE, "重复", record.duplicateCount),
+                                Triple(ImportTrackStatus.FAILED, "失败", record.failedCount),
+                            ),
+                            selected = selectedFilter,
+                            onSelect = { selectedFilter = it },
+                        )
+                        Spacer(Modifier.height(12.dp))
                     }
 
                     if (filteredItems.isEmpty()) {
@@ -210,17 +196,28 @@ fun PlaylistImportManageScreen(
                             )
                         }
                     } else {
-                        items(
+                        itemsIndexed(
                             items = filteredItems,
-                            key = { it.id },
-                        ) { item ->
+                            key = { _, it -> it.id },
+                        ) { index, item ->
                             val matchedTrack = item.matchedIdentityKey?.let { trackByKey[it] }
-                            ImportRecordItemRow(
-                                item = item,
-                                matchedTrack = matchedTrack,
-                                onToggleLock = { onToggleLock(item.id) },
-                                onManualMatch = { editingItem = item },
-                            )
+                            // One card for the whole list, drawn row by row so it stays lazy.
+                            val radius = CloudyCorners.Card
+                            val top = if (index == 0) radius else 0.dp
+                            val bottom = if (index == filteredItems.lastIndex) radius else 0.dp
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom))
+                                    .background(c.surface),
+                            ) {
+                                if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = c.hairline)
+                                ImportRecordItemRow(
+                                    item = item,
+                                    matchedTrack = matchedTrack,
+                                    onToggleLock = { onToggleLock(item.id) },
+                                    onManualMatch = { editingItem = item },
+                                )
+                            }
                         }
                     }
                 }
@@ -283,28 +280,36 @@ private fun ImportActions(
     }
 }
 
+/** The five states in equal shares, each with its count, so none is off screen. */
 @Composable
-private fun FilterPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
+private fun CountBar(
+    items: List<Triple<ImportTrackStatus?, String, Int>>,
+    selected: ImportTrackStatus?,
+    onSelect: (ImportTrackStatus?) -> Unit,
 ) {
     val c = CloudyTheme.colors
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (selected) c.accent else c.surface)
-            .border(1.dp, if (selected) c.accent else c.hairline, CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(CloudyCorners.Card)).background(c.segTrack).padding(3.dp),
     ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) c.accentOnSolid else c.inkSecondary,
-            maxLines = 1,
-        )
+        items.forEach { (status, label, count) ->
+            val active = selected == status
+            Column(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(CloudyCorners.Small))
+                    .background(if (active) c.surfaceElevated else Color.Transparent)
+                    .selectable(selected = active, role = Role.Tab, onClick = { onSelect(status) })
+                    .semantics { contentDescription = "$label $count" }
+                    .padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                val color = if (active) c.inkPrimary else c.inkSecondary
+                Text("$count", fontSize = CloudyType.Body, fontWeight = FontWeight.Bold, color = color, maxLines = 1)
+                Text(label, fontSize = CloudyType.Small, color = color, textAlign = TextAlign.Center)
+            }
+        }
     }
 }
 
@@ -322,70 +327,41 @@ private fun ImportRecordItemRow(
         ImportTrackStatus.DUPLICATE -> c.inkSecondary
         ImportTrackStatus.FAILED -> c.danger
     }
-    val shape = RoundedCornerShape(CloudyCorners.Card)
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(c.surface)
-            .border(1.dp, c.hairline, shape)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = item.rawTitle.ifBlank { "未命名曲目" },
+                style = MaterialTheme.typography.titleMedium,
+                color = c.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = item.rawTitle.ifBlank { "未命名曲目" },
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.inkPrimary,
+                    text = buildString {
+                        append(item.rawArtist.takeUnless { it.isUnknownArtist() } ?: UNKNOWN_ARTIST)
+                        if (item.rawAlbum.isNotBlank()) {
+                            append(" · ")
+                            append(item.rawAlbum)
+                        }
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.inkSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(statusColor.copy(alpha = 0.14f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = item.status.label,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusColor,
-                    )
+                if (item.status != ImportTrackStatus.MATCHED) {
+                    Text("· ${item.status.label}", style = MaterialTheme.typography.bodyMedium, color = statusColor, maxLines = 1)
                 }
-                if (item.locked) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(c.accentSoft)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "已锁定",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.accentInk,
-                        )
-                    }
-                }
+                if (item.locked) Text("· 已锁定", style = MaterialTheme.typography.bodyMedium, color = c.accentInk, maxLines = 1)
             }
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = buildString {
-                    append(item.rawArtist.takeUnless { it.isUnknownArtist() } ?: UNKNOWN_ARTIST)
-                    if (item.rawAlbum.isNotBlank()) {
-                        append(" · ")
-                        append(item.rawAlbum)
-                    }
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
             if (matchedTrack != null) {
                 Spacer(Modifier.height(3.dp))
                 Text(
@@ -466,28 +442,17 @@ private fun ManualMatchCandidateDialog(
         confirmLabel = "关闭",
         onConfirm = onDismiss,
         dismissLabel = null,
+        quietConfirm = true,
     ) {
+        Text("搜索曲库", Modifier.padding(start = 4.dp, bottom = 4.dp), style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
         CloudyTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = if (searchOnline == null) "搜索曲库" else "输入歌名或歌手",
+            placeholder = "输入歌名或歌手",
             leadingIcon = CloudyIcons.Search,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(10.dp))
-        if (searchOnline != null) {
-            CloudySecondaryButton(
-                label = when {
-                    searching -> "正在联网搜索…"
-                    failed -> "搜索失败，点击重试"
-                    online?.isEmpty() == true -> "无在线结果，重新搜索"
-                    else -> "联网搜索"
-                },
-                enabled = !searching && query.isNotBlank(),
-                onClick = { searching = true },
-            )
-            Spacer(Modifier.height(8.dp))
-        }
         if (candidates.isEmpty() && !searching && online == null && !failed) {
             Text(
                 text = "未找到",
@@ -498,6 +463,7 @@ private fun ManualMatchCandidateDialog(
         } else {
             LazyColumn(
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .fillMaxWidth()
                     .heightIn(max = 280.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -537,6 +503,21 @@ private fun ManualMatchCandidateDialog(
                         }
                     }
                 }
+            }
+        }
+        if (searchOnline != null) {
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), thickness = 0.5.dp, color = c.hairline)
+            TextButton(onClick = { searching = true }, enabled = !searching && query.isNotBlank(), modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(
+                    when {
+                        searching -> "正在联网搜索…"
+                        failed -> "搜索失败，点击重试"
+                        online?.isEmpty() == true -> "无在线结果，重新搜索"
+                        else -> "联网搜索"
+                    },
+                    color = if (!searching && query.isNotBlank()) c.accentInk else c.inkMuted,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }

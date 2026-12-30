@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui
 
+import androidx.compose.ui.test.onNodeWithContentDescription
 import org.robolectric.shadows.ShadowDialog
 import com.markio520.cloudymusic.ui.screens.ProAudioControlSheet
 import com.markio520.cloudymusic.ui.screens.EqualizerContent
@@ -94,8 +95,9 @@ class ShellPagesTest {
         }
         screen.settle()
         screen.shot("音效面板", (ShadowDialog.getLatestDialog() as ComponentDialog).window!!.decorView)
-        compose.onNodeWithText("响度平衡 (ReplayGain)").assertExists()
-        compose.onNodeWithText("均衡器").assertExists()
+        compose.onNodeWithText("预设").assertExists()
+        compose.onNodeWithText("响度").performClick()
+        compose.onNodeWithText("响度平衡").assertExists()
         compose.onNodeWithText("一键关闭音效").performScrollTo().performClick()
         assertEquals(AudioOutputDeviceType.SPEAKER, disabled)
     }
@@ -104,11 +106,19 @@ class ShellPagesTest {
     fun settingsOpenTheSceneAndFade() {
         compose.setContent { Settings() }
         screen.shot("设置-上")
+        compose.onNodeWithText("外观").performClick()
+        screen.settle()
         compose.onNodeWithText("场景").performClick()
         assertEquals("场景", opened)
+        compose.onNodeWithContentDescription("返回").performClick()
+        screen.settle()
+        compose.onNodeWithText("播放").performClick()
+        screen.settle()
         scrollTo("播放暂停淡入淡出")
         compose.onNodeWithText("播放暂停淡入淡出").performClick()
         assertEquals("淡入淡出 false", opened)
+        compose.onNodeWithContentDescription("返回").performClick()
+        screen.settle()
         scrollTo("高级与诊断")
         compose.onNodeWithText("导出诊断").assertDoesNotExist()
         compose.onNodeWithText("高级与诊断").performClick()
@@ -138,7 +148,8 @@ class ShellPagesTest {
         compose.onNodeWithText("私人云").assertDoesNotExist()
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         screen.settle()
-        compose.onNodeWithText("材质").assertIsDisplayed()
+        compose.onNodeWithText("外观").assertIsDisplayed()
+        compose.onNodeWithText("材质").assertDoesNotExist()
         compose.onNodeWithText("私人云").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).performTextInput("配对")
         compose.onNodeWithText("私人云").assertIsDisplayed()
@@ -192,6 +203,9 @@ class ShellPagesTest {
     fun settingsStayReadableWithTheLargestFont() {
         compose.setContent { Settings() }
         screen.shot("大字-设置")
+        compose.onNodeWithText("外观").performClick()
+        screen.settle()
+        scrollTo("场景")
         compose.onNodeWithText("场景").assertExists()
     }
 }

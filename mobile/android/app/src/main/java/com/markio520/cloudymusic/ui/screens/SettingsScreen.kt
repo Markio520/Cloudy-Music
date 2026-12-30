@@ -60,6 +60,7 @@ import com.markio520.cloudymusic.model.SurfaceMaterial
 import com.markio520.cloudymusic.model.ThemePreference
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
+import com.markio520.cloudymusic.ui.components.ChoiceSheet
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudySwitch
@@ -79,8 +80,8 @@ import com.markio520.cloudymusic.ui.theme.CloudyType
 
 /** Every row of 设置 with the words the search field finds it by; the group title always counts too. */
 internal enum class SettingsRow(val group: String, vararg val words: String) {
-    CLOUD("账号", "私人云", "配对", "设备", "授权", "登录", "同步"),
-    THEME("外观", "浅色", "深色", "系统"),
+    CLOUD("账号", "私人云", "配对", "设备", "授权", "登录", "同步", "备份", "恢复"),
+    THEME("外观", "浅色", "深色", "系统", "深色模式", "浅色模式", "夜间模式"),
     ACCENT("外观", "主题色", "颜色"),
     MATERIAL("外观", "材质", "纯色", "磨砂", "玻璃"),
     SCENE("外观", "场景", "换场景", "背景", "壁纸"),
@@ -101,8 +102,8 @@ internal enum class SettingsRow(val group: String, vararg val words: String) {
     DESKTOP_LYRICS("歌词", "桌面歌词", "悬浮歌词"),
     SLEEP("播放", "定时关闭", "睡眠定时"),
     WIDGET("播放", "桌面小组件", "添加"),
-    CACHE("存储", "下载与缓存", "清除"),
-    ABOUT("关于", "许可", "版本", "更新", "AGPL", "开源"),
+    CACHE("存储", "下载与缓存", "清理缓存", "清除缓存"),
+    ABOUT("关于", "开源许可", "版本", "检查更新", "AGPL", "隐私政策", "用户协议"),
     DIAGNOSTICS("高级与诊断", "导出诊断", "反馈", "日志", "问题"),
     ;
 
@@ -153,19 +154,18 @@ fun SettingsScreen(
 ) {
     val c = CloudyTheme.colors
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var advanced by rememberSaveable { mutableStateOf(false) }
-    val mainList = rememberLazyListState()
-    val advancedList = rememberLazyListState()
+    var page by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
+    val lists = SettingsPage.entries.map { rememberLazyListState() }
     val focus = LocalFocusManager.current
     val leaveSearchOrPage = {
-        if (advanced) {
-            advanced = false
+        if (page != SettingsPage.MAIN) {
+            page = SettingsPage.MAIN
         } else if (searchQuery.isNotEmpty()) {
             searchQuery = ""
             focus.clearFocus()
         } else onBack()
     }
-    androidx.activity.compose.BackHandler(enabled = advanced || searchQuery.isNotEmpty(), onBack = leaveSearchOrPage)
+    androidx.activity.compose.BackHandler(enabled = page != SettingsPage.MAIN || searchQuery.isNotEmpty(), onBack = leaveSearchOrPage)
     var showStageMenu by rememberSaveable { mutableStateOf(false) }
     var showQualityMenu by rememberSaveable { mutableStateOf(false) }
     var showAccentPicker by rememberSaveable { mutableStateOf(false) }
@@ -176,13 +176,25 @@ fun SettingsScreen(
 
     val context = LocalContext.current
     val killed = remember { wasKilledWhilePlaying(context) }
-    val shown = remember(searchQuery, advanced) {
-        if (advanced) setOf(SettingsRow.ISLAND, SettingsRow.DIAGNOSTICS) else SettingsRow.visible(searchQuery)
+    // The home page only links to the groups; a search shows the controls themselves.
+    val home = page == SettingsPage.MAIN && searchQuery.isBlank()
+    val shown = remember(searchQuery, page) {
+        when (page) {
+            SettingsPage.MAIN -> if (searchQuery.isBlank()) emptySet() else SettingsRow.matching(searchQuery)
+            SettingsPage.APPEARANCE -> setOf(
+                SettingsRow.THEME, SettingsRow.ACCENT, SettingsRow.MATERIAL, SettingsRow.SCENE,
+                SettingsRow.ANIMATION, SettingsRow.FONT_SIZE, SettingsRow.FONT, SettingsRow.ICON,
+            )
+            SettingsPage.PLAYBACK -> setOf(
+                SettingsRow.TAP, SettingsRow.SWIPE, SettingsRow.STAGE, SettingsRow.AUDIO,
+                SettingsRow.FADE, SettingsRow.FAILOVER, SettingsRow.BATTERY,
+            )
+            SettingsPage.ADVANCED -> setOf(SettingsRow.ISLAND, SettingsRow.DIAGNOSTICS)
+        }
     }
-    val firstPlayback = listOf(
-        SettingsRow.TAP, SettingsRow.STAGE, SettingsRow.SWIPE, SettingsRow.FADE, SettingsRow.AUDIO,
-        SettingsRow.QUALITY, SettingsRow.FAILOVER, SettingsRow.BATTERY,
-    ).firstOrNull { it in shown }
+    // Cards of the playback group, in the order of the 播放 page.
+    val playCard = listOf(SettingsRow.TAP, SettingsRow.SWIPE, SettingsRow.STAGE, SettingsRow.QUALITY).filter { it in shown }
+    val soundCard = listOf(SettingsRow.AUDIO, SettingsRow.FADE, SettingsRow.FAILOVER).filter { it in shown }
 
     Column(
         modifier = Modifier
@@ -193,14 +205,14 @@ fun SettingsScreen(
     ) {
         PageTopBar(onBack = leaveSearchOrPage)
         LazyColumn(
-            state = if (advanced) advancedList else mainList,
+            state = lists[page.ordinal],
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 36.dp),
         ) {
             item(key = "head") {
                 Column {
-                    PageTitle(if (advanced) "高级与诊断" else "设置")
-                    if (!advanced) SettingsSearchField(
+                    PageTitle(page.title)
+                    if (page == SettingsPage.MAIN) SettingsSearchField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
@@ -208,7 +220,41 @@ fun SettingsScreen(
                 }
             }
 
-            if (shown.isEmpty()) {
+            if (home) {
+                item(key = "home") {
+                    Spacer(Modifier.height(12.dp))
+                    GroupCard {
+                        GroupRow(
+                            title = "外观",
+                            value = "${themeLabel(ui.themePreference)} · ${ui.accentPreset.label}",
+                            onClick = { page = SettingsPage.APPEARANCE },
+                        )
+                        GroupRow(
+                            title = "播放",
+                            subtitle = if (killed) "上次播放在后台中断，可检查系统限制" else null,
+                            onClick = { page = SettingsPage.PLAYBACK },
+                            divider = true,
+                        )
+                        GroupRow(title = "播放页歌词", onClick = onOpenLyricsSettings, divider = true)
+                        GroupRow(
+                            title = "桌面歌词",
+                            value = if (desktopLyricsOn) "开启" else "关闭",
+                            onClick = onOpenDesktopLyrics,
+                            divider = true,
+                        )
+                    }
+                    Spacer(Modifier.height(20.dp))
+                    GroupCard {
+                        GroupRow(title = "定时关闭", value = sleepSummary ?: "关闭", onClick = onOpenSleepTimer)
+                        GroupRow(title = "桌面小组件", value = "添加", onClick = onAddWidget, divider = true)
+                    }
+                    Spacer(Modifier.height(20.dp))
+                    GroupCard {
+                        GroupRow(title = "高级与诊断", onClick = { page = SettingsPage.ADVANCED })
+                        GroupRow(title = "关于", onClick = onOpenAbout, divider = true)
+                    }
+                }
+            } else if (shown.isEmpty()) {
                 item {
                     Text(
                         text = "未找到与「${searchQuery.trim()}」相关的设置项",
@@ -240,7 +286,7 @@ fun SettingsScreen(
             // 外观
             if (listOf(SettingsRow.THEME, SettingsRow.ACCENT, SettingsRow.MATERIAL, SettingsRow.SCENE).any { it in shown }) {
                 item(key = "appearance") {
-                    GroupHeader("外观")
+                    if (page == SettingsPage.APPEARANCE) Spacer(Modifier.height(12.dp)) else GroupHeader("外观")
                     GroupCard {
                         if (SettingsRow.THEME in shown) ChoiceRow(
                             title = "外观",
@@ -298,9 +344,9 @@ fun SettingsScreen(
             }
 
             // 播放
-            if (firstPlayback != null) {
+            if (playCard.isNotEmpty()) {
                 item(key = "playback") {
-                    GroupHeader("播放")
+                    if (page == SettingsPage.PLAYBACK) Spacer(Modifier.height(12.dp)) else GroupHeader("播放")
                     GroupCard {
                         if (SettingsRow.TAP in shown) ChoiceRow(
                             title = "单击歌曲时",
@@ -312,11 +358,14 @@ fun SettingsScreen(
                                 )
                             },
                         )
+                        if (SettingsRow.SWIPE in shown) {
+                            SwitchRow("左右滑动切歌", ui.swipeToSkip, divider = playCard.first() != SettingsRow.SWIPE, onToggleSwipeToSkip)
+                        }
                         if (SettingsRow.STAGE in shown) Box {
                             GroupRow(
                                 title = "播放页默认舞台",
                                 value = ui.stageStyle.label,
-                                divider = firstPlayback != SettingsRow.STAGE,
+                                divider = playCard.first() != SettingsRow.STAGE,
                                 chevron = false,
                                 onClick = { showStageMenu = true },
                                 trailing = {
@@ -341,49 +390,56 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                        if (SettingsRow.SWIPE in shown) {
-                            SwitchRow("左右滑动切歌", ui.swipeToSkip, divider = firstPlayback != SettingsRow.SWIPE, onToggleSwipeToSkip)
-                        }
-                        if (SettingsRow.FADE in shown) {
-                            SwitchRow("播放暂停淡入淡出", fadeOnPlayPause, divider = firstPlayback != SettingsRow.FADE, onSetFadeOnPlayPause)
-                        }
-                        if (SettingsRow.AUDIO in shown) {
-                            GroupRow(title = "音效", onClick = onOpenProAudio, divider = firstPlayback != SettingsRow.AUDIO)
-                        }
-                        if (SettingsRow.QUALITY in shown) Box {
+                        if (SettingsRow.QUALITY in shown) {
                             GroupRow(
                                 title = "在线音质",
                                 value = ui.audioQuality.label,
-                                divider = firstPlayback != SettingsRow.QUALITY,
+                                divider = playCard.first() != SettingsRow.QUALITY,
                                 onClick = { showQualityMenu = true },
                             )
-                            CloudyMenuSheet(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }, title = "播放音质") {
-                                (AudioQualityPreference.entries - AudioQualityPreference.STANDARD).forEach { pref ->
-                                    CloudyMenuItem(pref.label, CloudyIcons.Check, selected = ui.audioQuality == pref, onClick = {
-                                        showQualityMenu = false
-                                        onSetAudioQuality(pref)
-                                    })
-                                }
+                            if (showQualityMenu) {
+                                ChoiceSheet(
+                                    title = "在线音质",
+                                    options = (AudioQualityPreference.entries - AudioQualityPreference.STANDARD).map { it to it.label },
+                                    selected = ui.audioQuality,
+                                    onPick = onSetAudioQuality,
+                                    onDismiss = { showQualityMenu = false },
+                                )
                             }
+                        }
+                    }
+                }
+            }
+            if (soundCard.isNotEmpty()) {
+                item(key = "sound") {
+                    GroupHeader("声音")
+                    GroupCard {
+                        if (SettingsRow.AUDIO in shown) GroupRow(title = "音效", onClick = onOpenProAudio)
+                        if (SettingsRow.FADE in shown) {
+                            SwitchRow("播放暂停淡入淡出", fadeOnPlayPause, divider = soundCard.first() != SettingsRow.FADE, onSetFadeOnPlayPause)
                         }
                         if (SettingsRow.FAILOVER in shown) {
                             SwitchRow(
                                 "无法播放时换源", ui.sourceFailover,
-                                divider = firstPlayback != SettingsRow.FAILOVER, onSetSourceFailover,
+                                divider = soundCard.first() != SettingsRow.FAILOVER, onSetSourceFailover,
                             )
                         }
-                        if (SettingsRow.BATTERY in shown) {
-                            GroupRow(
-                                title = "后台耗电限制",
-                                subtitle = if (killed) "上次播放在后台中断，可检查系统限制" else null,
-                                value = "系统设置",
-                                onClick = {
-                                    runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                                        .onFailure { onMessage("无法打开系统电池设置") }
-                                },
-                                divider = firstPlayback != SettingsRow.BATTERY,
-                            )
-                        }
+                    }
+                }
+            }
+            if (SettingsRow.BATTERY in shown) {
+                item(key = "battery") {
+                    Spacer(Modifier.height(20.dp))
+                    GroupCard {
+                        GroupRow(
+                            title = "后台耗电限制",
+                            subtitle = if (killed) "上次播放在后台中断，可检查系统限制" else null,
+                            value = "系统设置",
+                            onClick = {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                                    .onFailure { onMessage("无法打开系统电池设置") }
+                            },
+                        )
                     }
                 }
             }
@@ -436,15 +492,12 @@ fun SettingsScreen(
             if (SettingsRow.ABOUT in shown) {
                 item(key = "about") {
                     Spacer(Modifier.height(24.dp))
-                    GroupCard {
-                        if (searchQuery.isBlank()) GroupRow(title = "高级与诊断", onClick = { advanced = true })
-                        GroupRow(title = "关于", onClick = onOpenAbout, divider = searchQuery.isBlank())
-                    }
+                    GroupCard { GroupRow(title = "关于", onClick = onOpenAbout) }
                 }
             }
             if (SettingsRow.ISLAND in shown || SettingsRow.DIAGNOSTICS in shown) {
                 item(key = "diagnostics") {
-                    if (advanced) Spacer(Modifier.height(24.dp)) else GroupHeader("高级与诊断")
+                    if (page == SettingsPage.ADVANCED) Spacer(Modifier.height(24.dp)) else GroupHeader("高级与诊断")
                     GroupCard {
                         if (SettingsRow.ISLAND in shown) {
                             GroupRow(title = "悬浮岛", value = "检查", onClick = { showIslandHelp = true })
@@ -463,6 +516,14 @@ fun SettingsScreen(
     if (showIslandHelp) {
         IslandHelpSheet(onDismiss = { showIslandHelp = false }, onUnavailable = { onMessage("无法打开系统设置") })
     }
+}
+
+private enum class SettingsPage(val title: String) { MAIN("设置"), APPEARANCE("外观"), PLAYBACK("播放"), ADVANCED("高级与诊断") }
+
+private fun themeLabel(theme: ThemePreference) = when (theme) {
+    ThemePreference.LIGHT -> "浅色"
+    ThemePreference.DARK -> "深色"
+    ThemePreference.SYSTEM -> "跟随系统"
 }
 
 /** Keep a full search touch target even when the field is empty. */

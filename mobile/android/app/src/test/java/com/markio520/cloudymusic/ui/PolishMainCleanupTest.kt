@@ -58,7 +58,7 @@ class PolishMainCleanupTest {
         ui.onNodeWithContentDescription("重试清理记录").performClick()
         screen.settle()
         ui.onNodeWithText("更新曲库记录").assertIsDisplayed()
-        ui.onNodeWithText("删除记录并删除本地文件").assertDoesNotExist()
+        ui.onNodeWithText("连本地文件一起删…").assertDoesNotExist()
         ui.onNodeWithText("重试清理曲库和下载记录").assertIsDisplayed()
         screen.shot("M-cleanup-confirm-320-light-140", org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView)
         ui.onNodeWithText("取消").performClick()

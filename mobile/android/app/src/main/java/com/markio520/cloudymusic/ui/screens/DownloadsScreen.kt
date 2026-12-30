@@ -87,7 +87,14 @@ import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
+import androidx.compose.ui.semantics.contentDescription
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.ChoiceSheet
+import com.markio520.cloudymusic.ui.components.GroupCard
+import com.markio520.cloudymusic.ui.components.GroupHeader
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.GroupSheet
+import com.markio520.cloudymusic.ui.components.GroupSwitchRow
 import com.markio520.cloudymusic.ui.components.PageTitle
 import com.markio520.cloudymusic.ui.components.PageTopBar
 import com.markio520.cloudymusic.ui.components.PlainIconButton
@@ -391,26 +398,34 @@ fun DownloadsScreen(
 
     deleteTaskId?.let { id -> tasks.firstOrNull { it.id == id } }?.let { task ->
         CloudyDialog(
-            title = if (task.fileRemoved) "更新曲库记录" else "删除已下载曲目",
-            subtitle = "${task.title} · ${task.artist}",
+            title = if (task.fileRemoved) "更新曲库记录" else "删除「${task.title}」？",
+            subtitle = "${task.artist.ifBlank { "未知歌手" }} · ${if (task.fileRemoved) "文件已删除" else "已下载"}",
             onDismissRequest = { deleteTaskId = null },
-            confirmLabel = "仅删记录",
-            onConfirm = {
-                deleteTaskId = null
-                onDeleteRecordOnly(task.id)
-            },
+            confirmLabel = "取消",
+            dismissLabel = null,
+            quietConfirm = true,
+            onConfirm = { deleteTaskId = null },
         ) {
-            CloudySecondaryButton(
-                label = if (task.fileRemoved) "重试清理曲库和下载记录" else "删除记录并删除本地文件",
-                icon = if (task.fileRemoved) CloudyIcons.Refresh else CloudyIcons.Trash,
-                isDanger = !task.fileRemoved,
-                onClick = {
-                    deleteTaskId = null
-                    if (task.fileRemoved) onDeleteRecordAndFile(task.id)
-                    else deleteFileTaskId = task.id
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            GroupCard(horizontalMargin = 0.dp) {
+                GroupRow(
+                    title = "只删下载记录",
+                    subtitle = if (task.fileRemoved) "曲库里的记录保留" else "手机里的文件保留",
+                    onClick = {
+                        deleteTaskId = null
+                        onDeleteRecordOnly(task.id)
+                    },
+                )
+                GroupRow(
+                    title = if (task.fileRemoved) "重试清理曲库和下载记录" else "连本地文件一起删…",
+                    titleColor = if (task.fileRemoved) Color.Unspecified else c.dangerInk,
+                    divider = true,
+                    onClick = {
+                        deleteTaskId = null
+                        if (task.fileRemoved) onDeleteRecordAndFile(task.id)
+                        else deleteFileTaskId = task.id
+                    },
+                )
+            }
         }
     }
 
@@ -419,7 +434,7 @@ fun DownloadsScreen(
             title = if (task.fileRemoved) "更新曲库记录" else "确认永久删除本地文件？",
             subtitle = if (task.fileRemoved) "仅清理曲库和下载记录，不会再次删除文件。" else "删除后无法撤销。",
             onDismissRequest = { deleteFileTaskId = null },
-            confirmLabel = if (task.fileRemoved) "重试清理" else "确认删除文件",
+            confirmLabel = if (task.fileRemoved) "重试清理" else "删除文件",
             isDanger = !task.fileRemoved,
             onConfirm = {
                 deleteFileTaskId = null
@@ -433,7 +448,7 @@ fun DownloadsScreen(
             title = target.title,
             subtitle = target.detail,
             onDismissRequest = { pendingCacheClear = null },
-            confirmLabel = "确认清理",
+            confirmLabel = "清理",
             isDanger = target == CacheClearTarget.ALL,
             onConfirm = {
                 pendingCacheClear = null
@@ -907,267 +922,120 @@ private fun CacheManagementContent(
 ) {
     val c = CloudyTheme.colors
     val capPresets = listOf(256, 512, 1024, 2048)
+    var capFor by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDetail by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(vertical = 10.dp),
     ) {
-        // Storage overview card
         item {
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = CloudyCorners.Pane,
-                padding = 16.dp,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Column {
-                        Text(
-                            text = "应用缓存占用",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkSecondary,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = formatByteSize(stats.totalCacheBytes),
-                            fontSize = CloudyType.PageTitle,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = c.inkPrimary,
-                        )
-                    }
-                }
-
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                Text(
+                    text = formatByteSize(stats.totalCacheBytes),
+                    fontSize = CloudyType.PageTitle,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = c.inkPrimary,
+                )
                 Spacer(Modifier.height(12.dp))
-
-                // Dual-segment cache usage bar
+                // Covers, then everything playback keeps, against the cover cache limit.
                 val totalCap = stats.maxCacheBytes.toFloat().coerceAtLeast(1f)
                 val coverFrac = (stats.coverCacheBytes.toFloat() / totalCap).coerceIn(0f, 1f)
-                val tempFrac = (stats.playbackTempCacheBytes.toFloat() / totalCap).coerceIn(0f, (1f - coverFrac).coerceAtLeast(0f))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(CircleShape)
-                        .background(c.segTrack),
-                ) {
-                    if (coverFrac > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(coverFrac)
-                                .background(c.accent),
-                        )
-                    }
-                    if (tempFrac > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(if (1f - coverFrac > 0f) (tempFrac / (1f - coverFrac)).coerceIn(0f, 1f) else 0f)
-                                .background(c.emerald),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    CacheLegendDot(color = c.accent, label = "封面缓存", value = formatByteSize(stats.coverCacheBytes))
-                    CacheLegendDot(color = c.emerald, label = "在线播放缓存", value = formatByteSize(stats.streamCacheBytes))
-                    CacheLegendDot(color = c.emerald, label = "外部音频副本", value = formatByteSize(stats.externalAudioBytes))
-                    CacheLegendDot(color = c.emerald, label = "临时文件", value = formatByteSize(stats.playbackTempCacheBytes - stats.streamCacheBytes - stats.externalAudioBytes))
-                }
-
-            }
-        }
-
-        // Capacity limit presets
-        items(2) { index ->
-            val stream = index == 0
-            val limit = if (stream) stats.maxStreamCacheMb else stats.maxCacheMb
-            val select = if (stream) onSetMaxStreamCacheMb else onSetMaxCacheMb
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = CloudyCorners.Pane,
-                padding = 16.dp,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(CloudyIcons.Storage, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (stream) "在线播放缓存上限" else "封面缓存上限",
-                        fontSize = CloudyType.Body,
-                        fontWeight = FontWeight.SemiBold,
-                        color = c.inkPrimary,
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    capPresets.forEach { mb ->
-                        val active = limit == mb
-                        val label = if (mb >= 1024) "${mb / 1024} GB" else "$mb MB"
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 34.dp)
-                                .clip(CircleShape)
-                                .background(if (active) c.accentSoft else c.hoverVeil)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (active) c.accent else c.hairline,
-                                    shape = CircleShape,
-                                )
-                                .clickable { select(mb) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = CloudyType.Secondary,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) c.accentInk else c.inkPrimary,
-                            )
-                        }
-                    }
+                val tempFrac = (stats.playbackTempCacheBytes.toFloat() / totalCap).coerceIn(0f, 1f - coverFrac)
+                Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(c.segTrack)) {
+                    if (coverFrac > 0f) Box(Modifier.fillMaxHeight().weight(coverFrac).background(c.accent))
+                    if (tempFrac > 0f) Box(Modifier.fillMaxHeight().weight(tempFrac).background(c.emerald))
+                    val rest = 1f - coverFrac - tempFrac
+                    if (rest > 0f) Spacer(Modifier.weight(rest))
                 }
             }
         }
 
-        // Cache cleanup actions
         item {
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = CloudyCorners.Pane,
-                padding = 16.dp,
-            ) {
-                CacheActionRow(
-                    icon = CloudyIcons.Picture,
-                    title = "清理封面缓存",
-                    subtitle = "当前占用 ${formatByteSize(stats.coverCacheBytes)}",
-                    actionLabel = "清理",
-                    onClick = { onRequestClear(CacheClearTarget.COVER) },
+            GroupHeader("缓存")
+            GroupCard {
+                GroupRow(
+                    title = "封面缓存 · ${formatByteSize(stats.coverCacheBytes)}",
+                    chevron = false,
+                    trailing = { CleanButton("清理封面缓存") { onRequestClear(CacheClearTarget.COVER) } },
                 )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = c.hairline)
-                CacheActionRow(
-                    icon = CloudyIcons.Clean,
-                    title = "清理播放与临时缓存",
-                    subtitle = "当前占用 ${formatByteSize(stats.playbackTempCacheBytes)}",
-                    actionLabel = "清理",
-                    onClick = { onRequestClear(CacheClearTarget.PLAYBACK_TEMP) },
+                GroupRow(
+                    title = "播放与临时缓存 · ${formatByteSize(stats.playbackTempCacheBytes)}",
+                    subtitle = "查看明细",
+                    divider = true,
+                    chevron = false,
+                    onClick = { showDetail = true },
+                    trailing = { CleanButton("清理播放与临时缓存") { onRequestClear(CacheClearTarget.PLAYBACK_TEMP) } },
                 )
-                Spacer(Modifier.height(14.dp))
-                CloudySecondaryButton(
-                    label = "一键清理全部缓存",
-                    icon = CloudyIcons.Clean,
-                    isDanger = true,
+                GroupRow("在线播放缓存上限", value = capLabel(stats.maxStreamCacheMb), divider = true, onClick = { capFor = "stream" })
+                GroupRow("封面缓存上限", value = capLabel(stats.maxCacheMb), divider = true, onClick = { capFor = "cover" })
+                GroupRow(
+                    title = "一键清理全部缓存",
+                    titleColor = c.dangerInk,
+                    divider = true,
+                    chevron = false,
                     enabled = stats.totalCacheBytes > 0L,
                     onClick = { onRequestClear(CacheClearTarget.ALL) },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
 
         // Personal files are shown separately and never offered for cache clearing.
         item {
-            GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = CloudyCorners.Pane, padding = 16.dp) {
-                StorageLine("离线封面", stats.offlineCoverBytes)
-                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = c.hairline)
-                StorageLine("背景图", stats.backgroundBytes)
-                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = c.hairline)
-                StorageLine("本地备份与恢复点", stats.backupBytes)
+            GroupHeader("其他占用（不会清理）")
+            GroupCard {
+                GroupRow("离线封面", value = formatByteSize(stats.offlineCoverBytes))
+                GroupRow("背景图", value = formatByteSize(stats.backgroundBytes), divider = true)
+                GroupRow("本地备份与恢复点", value = formatByteSize(stats.backupBytes), divider = true)
             }
         }
 
-        // Quick download storage entry
         item {
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = CloudyCorners.Pane,
-                padding = 16.dp,
-                onClick = onOpenSettings,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(CloudyIcons.Folder, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "下载存储与网络策略",
-                            fontSize = CloudyType.Body,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.inkPrimary,
-                        )
-                        Text(
-                            text = "${settings.downloadDirLabel} · ${settings.quality.label} · ${if (settings.wifiOnly) "仅 Wi-Fi" else "不限网络"}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
-                }
+            Spacer(Modifier.height(20.dp))
+            GroupCard {
+                GroupRow(
+                    title = "下载存储与网络策略",
+                    subtitle = "${settings.downloadDirLabel} · ${settings.quality.label} · ${if (settings.wifiOnly) "仅 Wi-Fi" else "不限网络"}",
+                    onClick = onOpenSettings,
+                )
+            }
+        }
+    }
+
+    capFor?.let { which ->
+        val stream = which == "stream"
+        ChoiceSheet(
+            title = if (stream) "在线播放缓存上限" else "封面缓存上限",
+            options = capPresets.map { it to capLabel(it) },
+            selected = if (stream) stats.maxStreamCacheMb else stats.maxCacheMb,
+            onPick = if (stream) onSetMaxStreamCacheMb else onSetMaxCacheMb,
+            onDismiss = { capFor = null },
+        )
+    }
+
+    if (showDetail) {
+        GroupSheet("播放与临时缓存", { showDetail = false }, subtitle = formatByteSize(stats.playbackTempCacheBytes)) {
+            GroupCard {
+                GroupRow("在线播放缓存", value = formatByteSize(stats.streamCacheBytes))
+                GroupRow("外部音频副本", value = formatByteSize(stats.externalAudioBytes), divider = true)
+                GroupRow(
+                    "临时文件", divider = true,
+                    value = formatByteSize(stats.playbackTempCacheBytes - stats.streamCacheBytes - stats.externalAudioBytes),
+                )
             }
         }
     }
 }
 
-@Composable
-private fun StorageLine(label: String, bytes: Long) {
-    val c = CloudyTheme.colors
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), fontSize = CloudyType.Value, color = c.inkPrimary)
-        Text(formatByteSize(bytes), fontSize = CloudyType.Secondary, color = c.inkSecondary)
-    }
-}
+private fun capLabel(mb: Int): String = if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"
 
 @Composable
-private fun CacheLegendDot(color: Color, label: String, value: String) {
-    val c = CloudyTheme.colors
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(color),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(text = "$label ", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = c.inkPrimary,
-        )
-    }
-}
-
-@Composable
-private fun CacheActionRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    actionLabel: String,
-    onClick: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+private fun CleanButton(description: String, onClick: () -> Unit) {
+    androidx.compose.material3.TextButton(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = description },
     ) {
-        Icon(icon, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-            Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
-        }
-        CloudySecondaryButton(label = actionLabel, onClick = onClick)
+        Text("清理", color = CloudyTheme.colors.accentInk, fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -1188,20 +1056,12 @@ private fun DownloadSettingsDialog(
         dismissLabel = null,
         onConfirm = onDismiss,
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("仅 Wi-Fi 下载", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, modifier = Modifier.weight(1f))
-                CloudySwitch(checked = settings.wifiOnly, onCheckedChange = onToggleWifiOnly)
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            GroupCard(horizontalMargin = 0.dp) {
+                GroupSwitchRow("仅 Wi-Fi 下载", settings.wifiOnly, onToggleWifiOnly)
             }
-    
-            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = c.hairline)
-    
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("下载音质", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("下载音质", Modifier.padding(start = 4.dp), fontSize = CloudyType.Secondary, color = c.inkSecondary)
                 DesktopSegmentedControl(
                     items = DownloadQuality.entries.map { it to it.label },
                     fill = true,
@@ -1209,44 +1069,17 @@ private fun DownloadSettingsDialog(
                     onSelect = onSelectQuality,
                 )
             }
-    
-            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = c.hairline)
-    
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text("下载保存目录", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-                if (settings.downloadTreeUri.isBlank()) {
-                    Text(
-                        "保存到 Music/Cloudy 时，MP3 和 FLAC 可内嵌歌词，其他格式的歌词仅保存在应用内。选择文件夹可同时保存 .lrc。",
-                        style = MaterialTheme.typography.bodySmall, color = c.inkSecondary,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = settings.downloadDirLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.inkSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CloudySecondaryButton(
-                        label = "选择文件夹",
-                        icon = CloudyIcons.Folder,
-                        onClick = onPickDownloadFolder,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (settings.downloadTreeUri.isNotBlank()) {
-                        CloudySecondaryButton(
-                            label = "恢复默认",
-                            onClick = onResetDownloadFolder,
-                        )
-                    }
+            GroupCard(horizontalMargin = 0.dp) {
+                GroupRow("保存目录", subtitle = settings.downloadDirLabel, onClick = onPickDownloadFolder)
+                if (settings.downloadTreeUri.isNotBlank()) {
+                    GroupRow("恢复默认", chevron = false, divider = true, onClick = onResetDownloadFolder)
                 }
             }
+            Text(
+                "默认目录只有 MP3、FLAC 能内嵌歌词；自选文件夹会另存 .lrc。",
+                Modifier.padding(horizontal = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = c.inkSecondary,
+            )
         }
     }
 }
@@ -1257,30 +1090,7 @@ private fun EmptyStateBlock(
     title: String,
     modifier: Modifier = Modifier,
 ) {
-    val c = CloudyTheme.colors
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 36.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(c.surface)
-                .border(1.dp, c.hairline, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(26.dp))
-        }
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = title,
-            fontSize = CloudyType.Section,
-            fontWeight = FontWeight.Bold,
-            color = c.inkPrimary,
-        )
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        com.markio520.cloudymusic.ui.components.EmptyStateView(title = title, icon = icon)
     }
 }

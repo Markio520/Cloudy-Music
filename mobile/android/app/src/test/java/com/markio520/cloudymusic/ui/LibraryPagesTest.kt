@@ -180,7 +180,7 @@ class LibraryPagesTest {
                 { song, list -> assertTrue(many === list); tapped = song.identityKey }, {}, {}, onMore = {},
             )
         }
-        compose.onNodeWithText("收藏").performClick()
+        compose.onNodeWithText("喜欢").performClick()
         screen.settle()
         val firstPage = compose.onAllNodesWithText("收藏曲目 ", substring = true).fetchSemanticsNodes().size
         assertTrue("composed=$firstPage", firstPage in 1..30)
@@ -269,10 +269,10 @@ class LibraryPagesTest {
         screen.shot("导入管理")
         compose.onNode(hasText("稻香 (Live)", substring = true)).assertIsDisplayed()
         compose.onNodeWithContentDescription("重新导入").assertIsDisplayed()
-        compose.onNodeWithText("待匹配 (1)").performClick()
+        compose.onNodeWithContentDescription("待匹配 1").performClick()
         compose.onNodeWithText("晴天").assertDoesNotExist()
-        compose.onNodeWithText("全部 (4)").performClick()
-        compose.onNodeWithText("待匹配 (1)").assertIsDisplayed()
+        compose.onNodeWithContentDescription("全部 4").performClick()
+        compose.onNodeWithContentDescription("待匹配 1").assertIsDisplayed()
     }
 
     @Test

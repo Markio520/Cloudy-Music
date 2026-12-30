@@ -58,20 +58,20 @@ class BlurMathTest {
     }
 
     @Test fun progressiveMaskStops() {
-        // Top ~30% stays sharp; the light blur is fully in by 50%, the strong one by 66%.
+        // Top ~20% stays sharp; the light blur is fully in by 40%, the strong one by 56%.
         val near = SceneGradients.homeBlurMaskNear
         val far = SceneGradients.homeBlurMaskFar
         for (mask in listOf(near, far)) {
             assertEquals(0f, SceneGradients.alphaAt(mask, 0f), 1e-4f)
-            assertEquals(0f, SceneGradients.alphaAt(mask, 0.30f), 1e-4f)
+            assertEquals(0f, SceneGradients.alphaAt(mask, 0.20f), 1e-4f)
             assertEquals(1f, SceneGradients.alphaAt(mask, 0.9f), 1e-4f)
             assertMonotonic(mask)
         }
-        assertEquals(0.5f, SceneGradients.alphaAt(near, 0.40f), 0.01f)
-        assertEquals(1f, SceneGradients.alphaAt(near, 0.50f), 1e-4f)
-        assertEquals(0f, SceneGradients.alphaAt(far, 0.40f), 1e-4f)
-        assertEquals(0.5f, SceneGradients.alphaAt(far, 0.53f), 0.01f)
-        assertEquals(1f, SceneGradients.alphaAt(far, 0.66f), 1e-4f)
+        assertEquals(0.5f, SceneGradients.alphaAt(near, 0.30f), 0.01f)
+        assertEquals(1f, SceneGradients.alphaAt(near, 0.40f), 1e-4f)
+        assertEquals(0f, SceneGradients.alphaAt(far, 0.30f), 1e-4f)
+        assertEquals(0.5f, SceneGradients.alphaAt(far, 0.43f), 0.01f)
+        assertEquals(1f, SceneGradients.alphaAt(far, 0.56f), 1e-4f)
         for (stops in listOf(near, far, SceneGradients.homeShadeBand, SceneGradients.homeTint(false), SceneGradients.homeTint(true), SceneGradients.playerShade)) {
             assertEquals(stops.map { it.position }.sorted(), stops.map { it.position })
             assertTrue(stops.all { it.position in 0f..1f })
@@ -91,19 +91,19 @@ class BlurMathTest {
 
     @Test fun shadeAndTintFollowTheDesign() {
         val band = SceneGradients.homeShadeBand
-        assertEquals(0f, SceneGradients.alphaAt(band, 0.1f), 1e-4f)
-        assertEquals(0.16f, SceneGradients.alphaAt(band, 0.31f), 0.005f)
+        assertEquals(0f, SceneGradients.alphaAt(band, 0.05f), 1e-4f)
+        assertEquals(0.16f, SceneGradients.alphaAt(band, 0.19f), 0.005f)
         assertEquals(0f, SceneGradients.alphaAt(band, 0.6f), 1e-4f)
         val light = SceneGradients.homeTint(dark = false)
         val dark = SceneGradients.homeTint(dark = true)
         assertEquals(0.22f, SceneGradients.alphaAt(light, 0f), 0.005f)
-        // The sharp part (16%–34%) is left untouched.
-        for (t in listOf(0.2f, 0.3f, 0.34f)) {
+        // The sharp part (16%–22%) is left untouched.
+        for (t in listOf(0.18f, 0.2f, 0.22f)) {
             assertEquals(0f, SceneGradients.alphaAt(light, t), 1e-4f)
             assertEquals(0f, SceneGradients.alphaAt(dark, t), 1e-4f)
         }
-        assertEquals(0.62f, SceneGradients.alphaAt(light, 0.47f), 0.005f)
-        assertEquals(0.78f, SceneGradients.alphaAt(light, 0.70f), 0.005f)
+        assertEquals(0.62f, SceneGradients.alphaAt(light, 0.35f), 0.005f)
+        assertEquals(0.78f, SceneGradients.alphaAt(light, 0.58f), 0.005f)
         assertEquals(0.86f, SceneGradients.alphaAt(light, 1f), 0.005f)
         assertEquals(0.54f, SceneGradients.alphaAt(dark, 1f), 0.005f)
         // The wash stays translucent so the photo remains recognisable through the frosted part.

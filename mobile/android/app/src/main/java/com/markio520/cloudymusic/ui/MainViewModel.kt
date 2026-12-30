@@ -222,6 +222,8 @@ data class MainUiState(
     val resolvingApprovals: Set<String> = emptySet(),
     val isSyncing: Boolean = false,
     val isCloudBusy: Boolean = false,
+    /** Why the last pairing or login failed, shown under the button until the input changes. */
+    val loginError: String? = null,
     val lastSyncAt: Long = 0L,
     val lastSyncSummary: SyncSummary? = null,
     val syncConflicts: List<SyncConflictNotice> = emptyList(),
@@ -610,7 +612,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 if (savedDevice == null) repo.takeCredentialError()?.let(::showMessage)
                 val extraMeta = repo.loadPlaylistExtraMeta()
                 val importRecords = repo.loadPlaylistImportRecords()
-                if (importRecords == null || importRecords.dropped) showMessage("部分导入明细无法读取，歌单和收藏不受影响")
+                if (importRecords == null || importRecords.dropped) showMessage("部分导入明细无法读取，歌单和喜欢的歌曲不受影响")
                 val lyricsPrefs = repo.loadLyricsPrefs()
                 val scanCfg = com.markio520.cloudymusic.data.local.LibraryManager.loadScanConfig(repo.db)
                 val arrangement = repo.loadPlaylistArrangement()
@@ -1660,7 +1662,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     private fun beginLogin(work: suspend () -> Unit) {
         if (_ui.value.isCloudBusy) return
         cancelPendingLogin()
-        _ui.update { it.copy(isCloudBusy = true) }
+        _ui.update { it.copy(isCloudBusy = true, loginError = null) }
         viewModelScope.launch {
             try {
                 settingsLoaded.join()
@@ -1715,7 +1717,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                     )
                 }
             } else {
-                showMessage(res.error.ifBlank { "配对失败" })
+                loginFailed(res.error, "配对失败", "配对失败。请检查地址和配对码，配对码 5 分钟内有效。")
             }
         }
     }
@@ -1760,9 +1762,18 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                     }
                     startApprovalPolling(cleanBase, meta)
                 }
-                else -> showMessage(res.error.ifBlank { "登录失败" })
+                else -> loginFailed(res.error, "登录失败", "登录失败。请检查地址、用户名和密码。")
             }
         }
+    }
+
+    private fun loginFailed(reason: String, short: String, detail: String) {
+        _ui.update { it.copy(loginError = reason.ifBlank { detail }) }
+        showMessage(reason.ifBlank { short })
+    }
+
+    fun clearLoginError() {
+        if (_ui.value.loginError != null) _ui.update { it.copy(loginError = null) }
     }
 
     private fun startApprovalPolling(base: String, meta: PendingApprovalMeta) {

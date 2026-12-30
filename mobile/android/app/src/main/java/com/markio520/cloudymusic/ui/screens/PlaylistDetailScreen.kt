@@ -594,8 +594,8 @@ fun PlaylistDetailScreen(
                 )
                 CloudyMenuSheet(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }, title = "歌单操作") {
                     @Composable
-                    fun action(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, perform: () -> Unit) {
-                        CloudyMenuItem(label, icon, onClick = { showMoreMenu = false; perform() })
+                    fun action(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, value: String? = null, perform: () -> Unit) {
+                        CloudyMenuItem(label, icon, value = value, opensMore = value != null, onClick = { showMoreMenu = false; perform() })
                     }
 
                     if (menu != PlaylistMenu.MAIN) {
@@ -613,8 +613,8 @@ fun PlaylistDetailScreen(
                                 reorderMode = !reorderMode
                             }
                             if (tracks.size >= 2 && !reorderMode) {
-                                val label = "排序：${sort.label}" + if (descending) " · 倒序" else ""
-                                action(label, CloudyIcons.Sort) { choosingSort = true }
+                                val order = sort.label + if (descending) " · 倒序" else ""
+                                action("排序", CloudyIcons.Sort, order) { choosingSort = true }
                             }
                             if ((sort != ListSort.SAVED || descending) && filterQuery.isBlank() && rows != null && onSaveOrder != null) {
                                 action("按此顺序保存", CloudyIcons.Check) {
@@ -629,22 +629,23 @@ fun PlaylistDetailScreen(
                                 }
                             }
                             if (onAppendAllToQueue != null && visibleTracks.isNotEmpty()) {
-                                action(if (filterQuery.isBlank()) "将歌单加入播放队尾" else "将筛选结果加入播放队尾", CloudyIcons.QueueEnd) {
+                                action(if (filterQuery.isBlank()) "加入播放队尾" else "筛选结果加入播放队尾", CloudyIcons.QueueEnd) {
                                     onAppendAllToQueue(visibleTracks)
                                 }
                             }
                             if (isEditable && (onRenamePlaylist != null || onEditDescription != null ||
                                     onPickCustomCover != null || onTogglePinPlaylist != null ||
                                     onResetCover != null && !playlistMeta?.customCoverUri.isNullOrBlank())) {
-                                CloudyMenuItem("编辑歌单…", CloudyIcons.Edit, onClick = { menu = PlaylistMenu.EDIT })
+                                CloudyMenuDivider()
+                                CloudyMenuItem("编辑歌单", CloudyIcons.Edit, opensMore = true, onClick = { menu = PlaylistMenu.EDIT })
                             }
                             if (isEditable && (onDuplicatePlaylist != null || onDeletePlaylist != null ||
                                     onMergePlaylist != null && tracks.isNotEmpty() || onDeduplicatePlaylist != null && tracks.size >= 2 ||
                                     hasImportRecord && onOpenImportManage != null)) {
-                                CloudyMenuItem("管理歌单…", CloudyIcons.Sliders, onClick = { menu = PlaylistMenu.MANAGE })
+                                CloudyMenuItem("管理歌单", CloudyIcons.Sliders, opensMore = true, onClick = { menu = PlaylistMenu.MANAGE })
                             }
                             if (tracks.isNotEmpty()) {
-                                CloudyMenuItem("导出与复制…", CloudyIcons.Share, onClick = { menu = PlaylistMenu.EXPORT })
+                                CloudyMenuItem("导出与复制", CloudyIcons.Share, opensMore = true, onClick = { menu = PlaylistMenu.EXPORT })
                             }
                         }
                         PlaylistMenu.EDIT -> if (playlist != null) {
@@ -685,7 +686,7 @@ fun PlaylistDetailScreen(
                                 }
                             }
                             if (hasImportRecord && onOpenImportManage != null) {
-                                action("管理导入记录", CloudyIcons.Folder, onOpenImportManage)
+                                action("管理导入记录", CloudyIcons.Folder, perform = onOpenImportManage)
                             }
                             if (onDeletePlaylist != null) {
                                 CloudyMenuDivider()
@@ -933,9 +934,12 @@ private fun AddSongsPage(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = null, enabled = !added, modifier = Modifier.padding(10.dp))
-                    Column(Modifier.weight(1f)) {
+                    CoverArt(song.coverUri, 42.dp, cornerRadius = 8.dp, seed = song.identityKey)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text(song.title, fontSize = CloudyType.Body, color = if (added) c.inkMuted else c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(song.artist, fontSize = CloudyType.Secondary, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // The album tells apart versions that share a name; a single named after itself adds nothing.
+                        val line = listOf(song.artist, song.album.takeIf { it != song.title }.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
+                        Text(line, fontSize = CloudyType.Secondary, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (added) Text("已添加", fontSize = CloudyType.Secondary, color = c.inkMuted)
                 }

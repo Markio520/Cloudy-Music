@@ -45,13 +45,18 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.markio520.cloudymusic.system.AppIcon
 import com.markio520.cloudymusic.ui.components.CloudyIcons
-import com.markio520.cloudymusic.ui.components.CloudyMenuItem
-import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
-import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.CloudySlider
 import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.GroupCard
+import com.markio520.cloudymusic.ui.components.GroupSheet
+import com.markio520.cloudymusic.ui.components.ChoiceSheet
+import com.markio520.cloudymusic.ui.components.ChoiceItemRow
+import com.markio520.cloudymusic.ui.theme.inkOnAccent
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.font.FontWeight
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.markio520.cloudymusic.ui.theme.MotionLevel
@@ -102,72 +107,81 @@ internal fun InterfaceRows(shown: Set<SettingsRow>, onMessage: (String) -> Unit)
             )
         },
     )
-    if (SettingsRow.FONT_SIZE in shown) Box {
+    if (SettingsRow.FONT_SIZE in shown) {
         GroupRow(
             title = "字号",
-            subtitle = "在系统字号之上缩放",
             value = fontScaleChoices.minBy { abs(it.first - scale) }.second,
             divider = first != SettingsRow.FONT_SIZE,
             onClick = { menu = SettingsRow.FONT_SIZE },
         )
-        CloudyMenuSheet(expanded = menu == SettingsRow.FONT_SIZE, onDismissRequest = { menu = null }, title = "字体大小") {
-            fontScaleChoices.forEach { (value, label) ->
-                CloudyMenuItem(label, CloudyIcons.Check, selected = scale == value, onClick = {
-                    menu = null
-                    if (scale != value) prefs.fontScale = value
-                })
-            }
-        }
+        if (menu == SettingsRow.FONT_SIZE) ChoiceSheet(
+            title = "字号",
+            options = fontScaleChoices,
+            selected = scale,
+            onPick = { if (scale != it) prefs.fontScale = it },
+            onDismiss = { menu = null },
+        )
     }
-    if (SettingsRow.FONT in shown) Box {
+    if (SettingsRow.FONT in shown) {
         GroupRow(title = "字体", value = font.ifEmpty { "系统" }, divider = first != SettingsRow.FONT, onClick = { menu = SettingsRow.FONT })
-        CloudyMenuSheet(expanded = menu == SettingsRow.FONT, onDismissRequest = { menu = null }, title = "选择字体") {
-            CloudyMenuItem("系统字体", CloudyIcons.Check, selected = font.isEmpty(), onClick = {
-                menu = null
-                if (font.isNotEmpty()) prefs.useSystemFont()
-            })
-            CloudyMenuItem("从文件导入…", CloudyIcons.Folder, onClick = {
-                menu = null
-                runCatching { fontPicker.launch(arrayOf("font/*", "application/x-font-ttf", "application/octet-stream")) }
-                    .onFailure { onMessage("没有可用的文件选择器") }
-            })
-        }
-    }
-    if (SettingsRow.ICON in shown) Column {
-        GroupRow(title = "应用图标", value = icon.label, divider = first != SettingsRow.ICON)
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            AppIcon.entries.forEach { choice ->
-                val active = choice == icon
-                val art = remember(choice) { androidx.core.content.ContextCompat.getDrawable(context, choice.icon)!!.toBitmap(144, 144).asImageBitmap() }
-                Image(
-                    art,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            contentDescription = "图标：${choice.label}"
-                            selected = active
-                        }
-                        .clickable(role = Role.RadioButton) {
-                            if (!active) runCatching { AppIcon.choose(context, choice) }
-                                .onSuccess { icon = choice }
-                                .onFailure { onMessage("未能更换图标") }
-                        }
-                        .border(2.dp, if (active) c.accent else Color.Transparent, RoundedCornerShape(14.dp))
-                        .padding(3.dp)
-                        .clip(RoundedCornerShape(11.dp)),
+        if (menu == SettingsRow.FONT) GroupSheet("选择字体", { menu = null }) {
+            GroupCard {
+                ChoiceItemRow("系统字体", selected = font.isEmpty(), divider = false) {
+                    menu = null
+                    if (font.isNotEmpty()) prefs.useSystemFont()
+                }
+                if (font.isNotEmpty()) ChoiceItemRow(font, selected = true, divider = true) { menu = null }
+            }
+            GroupCard {
+                GroupRow(
+                    "从文件导入…", chevron = false,
+                    onClick = {
+                        menu = null
+                        runCatching { fontPicker.launch(arrayOf("font/*", "application/x-font-ttf", "application/octet-stream")) }
+                            .onFailure { onMessage("没有可用的文件选择器") }
+                    },
+                    trailing = { Icon(CloudyIcons.Folder, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp)) },
                 )
             }
         }
-        Text(
-            "桌面图标可能稍后才更新，部分桌面要重新放一次图标",
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-            fontSize = CloudyType.Secondary,
-            color = c.inkMuted,
-        )
+    }
+    if (SettingsRow.ICON in shown) {
+        GroupRow(title = "应用图标", value = icon.label, divider = first != SettingsRow.ICON, onClick = { menu = SettingsRow.ICON })
+        if (menu == SettingsRow.ICON) GroupSheet("应用图标", { menu = null }) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                AppIcon.entries.forEach { choice ->
+                    val active = choice == icon
+                    val art = remember(choice) { androidx.core.content.ContextCompat.getDrawable(context, choice.icon)!!.toBitmap(144, 144).asImageBitmap() }
+                    Image(
+                        art,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics {
+                                contentDescription = "图标：${choice.label}"
+                                selected = active
+                            }
+                            .clickable(role = Role.RadioButton) {
+                                if (!active) runCatching { AppIcon.choose(context, choice) }
+                                    .onSuccess { icon = choice }
+                                    .onFailure { onMessage("未能更换图标") }
+                            }
+                            .border(2.dp, if (active) c.accent else Color.Transparent, RoundedCornerShape(14.dp))
+                            .padding(3.dp)
+                            .clip(RoundedCornerShape(11.dp)),
+                    )
+                }
+            }
+            Text(
+                "桌面图标可能稍后才更新，部分桌面要重新放一次图标",
+                modifier = Modifier.padding(horizontal = 20.dp),
+                fontSize = CloudyType.Secondary,
+                color = c.inkSecondary,
+            )
+        }
     }
 }
 
@@ -218,17 +232,19 @@ fun CustomAccentSheet(initial: Long, onPick: (Long) -> Unit, onDismiss: () -> Un
                     modifier = Modifier.height(48.dp).semantics { contentDescription = label },
                 )
             }
+            // The button is the preview: it is drawn in the colour as the theme will use it.
             val used = readableCoverAccent(picked, c.isDark)
-            Text("主题色预览", fontSize = CloudyType.Secondary, color = used)
-            Spacer(Modifier.height(8.dp))
-            CloudyPrimaryButton(
-                "使用此颜色",
-                onClick = {
-                    onPick(picked.toArgb().toLong() and 0xFFFFFFFFL)
-                    onDismiss()
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(CircleShape).background(used)
+                    .clickable(role = Role.Button) {
+                        onPick(picked.toArgb().toLong() and 0xFFFFFFFFL)
+                        onDismiss()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("使用此颜色", fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = inkOnAccent(used))
+            }
         }
     }
 }

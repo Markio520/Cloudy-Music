@@ -258,7 +258,7 @@ class PolishDailyPagesTest {
         target("返回").performClick()
         assertEquals(1, back)
         compose.onNodeWithText("智能歌单").assertIsDisplayed()
-        compose.onNodeWithText("新建规则").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithContentDescription("新建规则").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
     }
 
     @Test
@@ -538,7 +538,7 @@ class PolishDailyPagesTest {
         }
         screen.settle()
         screen.shot("A-artist-640x320-dark-130")
-        target("播放全部").performClick()
+        compose.onNodeWithText("播放全部").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(tracks, played)
     }
 }

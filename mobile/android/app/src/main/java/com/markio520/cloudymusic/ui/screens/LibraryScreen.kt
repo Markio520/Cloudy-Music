@@ -2,6 +2,13 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.SheetCard
+import com.markio520.cloudymusic.ui.components.SheetTitleRow
+import com.markio520.cloudymusic.ui.components.CloudySheet
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -34,7 +41,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.FlowRow
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.rememberReorderState
@@ -961,7 +967,7 @@ internal fun LibraryScreen(
         pendingLibraryRemoval?.let { removing ->
             CloudyDialog(
                 title = "移出 ${removing.tracks.size} 首歌曲？",
-                subtitle = "只移出曲库，文件、收藏和歌单都保留。",
+                subtitle = "只移出曲库，文件、喜欢和歌单都保留。",
                 onDismissRequest = { if (pendingLibraryRemoval === removing) pendingLibraryRemoval = null },
                 confirmLabel = "移出曲库",
                 isDanger = true,
@@ -975,68 +981,80 @@ internal fun LibraryScreen(
         }
 
         if (showSortFilterSheet) {
-            CloudyDialog(docked = true,
-                title = "排序与筛选",
-                onDismissRequest = { showSortFilterSheet = false },
-                confirmLabel = "完成",
-                dismissLabel = null,
-                onConfirm = { showSortFilterSheet = false },
-            ) {
-                    // The chosen format stays on offer even if its last song is gone.
-                    val formats = rememberProjection(SnapshotRef(ui.localTracks)) { libraryFormats(ui.localTracks) }.orEmpty()
-                        .let { found -> listOf("" to "全部") + (found + prefs.formatFilter.uppercase()).filter { it.isNotEmpty() }.distinct().map { it to it } }
-                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("排序方式", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-                        FlowRow(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            LibrarySortField.entries.forEach { field ->
-                                val active = prefs.sortField == field
-                                SortChip(field.label, active) {
-                                    val nextAsc = if (active) !prefs.ascending else (field == LibrarySortField.TITLE || field == LibrarySortField.ARTIST || field == LibrarySortField.ALBUM || field == LibrarySortField.ALBUM_TRACK_ORDER)
-                                    onUpdateCategoryPrefs(categoryKey, prefs.copy(sortField = field, ascending = nextAsc))
+            // The chosen format stays on offer even if its last song is gone.
+            val formats = rememberProjection(SnapshotRef(ui.localTracks)) { libraryFormats(ui.localTracks) }.orEmpty()
+                .let { found -> listOf("" to "全部") + (found + prefs.formatFilter.uppercase()).filter { it.isNotEmpty() }.distinct().map { it to it } }
+            var choosingFormat by remember { mutableStateOf(false) }
+            CloudySheet(onDismiss = { showSortFilterSheet = false }) {
+                Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 14.dp)) {
+                    SheetTitleRow("排序与筛选", onDone = { showSortFilterSheet = false })
+                    Column(
+                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        // Two aligned columns; tapping the chosen field again turns the order around.
+                        SheetCard(
+                            LibrarySortField.entries.chunked(2).map { pair ->
+                                @Composable {
+                                    Row(Modifier.fillMaxWidth()) {
+                                        pair.forEach { field ->
+                                            val active = prefs.sortField == field
+                                            SortCell(field.label, active, Modifier.weight(1f)) {
+                                                val nextAsc = if (active) !prefs.ascending else (field == LibrarySortField.TITLE || field == LibrarySortField.ARTIST || field == LibrarySortField.ALBUM || field == LibrarySortField.ALBUM_TRACK_ORDER)
+                                                onUpdateCategoryPrefs(categoryKey, prefs.copy(sortField = field, ascending = nextAsc))
+                                            }
+                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    }
                                 }
-                            }
-                        }
+                            },
+                        )
                         DesktopSegmentedControl(
                             items = listOf(true to "正序", false to "倒序"),
-                            minHeight = 40.dp,
+                            minHeight = 54.dp,
                             selected = prefs.ascending,
                             onSelect = { onUpdateCategoryPrefs(categoryKey, prefs.copy(ascending = it)) },
                             fill = true,
                         )
-                        Text("音质筛选", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LibraryQualityFilter.entries.forEach { qf ->
-                                SortChip(qf.label, prefs.qualityFilter == qf) { onUpdateCategoryPrefs(categoryKey, prefs.copy(qualityFilter = qf)) }
-                            }
-                        }
-                        Text("音频格式", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
-                        FlowRow(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            formats.forEach { (fmt, lbl) ->
-                                SortChip(lbl, prefs.formatFilter.equals(fmt, ignoreCase = true)) { onUpdateCategoryPrefs(categoryKey, prefs.copy(formatFilter = fmt)) }
-                            }
-                        }
+                        DesktopSegmentedControl(
+                            items = LibraryQualityFilter.entries.map { it to it.label },
+                            minHeight = 54.dp,
+                            selected = prefs.qualityFilter,
+                            onSelect = { onUpdateCategoryPrefs(categoryKey, prefs.copy(qualityFilter = it)) },
+                            fill = true,
+                        )
+                        val chosenFormat = formats.firstOrNull { prefs.formatFilter.equals(it.first, ignoreCase = true) }?.second ?: "全部"
+                        SheetCard(listOf({ GroupRow("音频格式", value = chosenFormat, onClick = { choosingFormat = true }) }))
                     }
+                }
+            }
+            CloudyMenuSheet(expanded = choosingFormat, onDismissRequest = { choosingFormat = false }, title = "音频格式") {
+                formats.forEach { (fmt, lbl) ->
+                    CloudyMenuItem(lbl, CloudyIcons.Note, selected = prefs.formatFilter.equals(fmt, ignoreCase = true), onClick = {
+                        onUpdateCategoryPrefs(categoryKey, prefs.copy(formatFilter = fmt))
+                        choosingFormat = false
+                    })
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SortChip(label: String, active: Boolean, onClick: () -> Unit) {
+private fun SortCell(label: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val c = CloudyTheme.colors
-    Box(
-        Modifier.clip(CircleShape).background(if (active) c.accent else c.hoverVeil).clickable(onClick = onClick)
-            .heightIn(min = 36.dp).padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) { Text(label, fontSize = CloudyType.Secondary, color = if (active) c.accentOnSolid else c.inkPrimary) }
+    Row(
+        modifier.heightIn(min = 48.dp).semantics { selected = active }
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label, Modifier.weight(1f), fontSize = CloudyType.Value,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (active) c.accentInk else c.inkPrimary,
+        )
+        if (active) Icon(CloudyIcons.Check, contentDescription = null, tint = c.accentInk, modifier = Modifier.size(18.dp))
+    }
 }
 
 private val LocateButtonSize = 48.dp

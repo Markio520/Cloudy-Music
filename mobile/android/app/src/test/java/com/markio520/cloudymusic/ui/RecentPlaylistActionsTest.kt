@@ -64,7 +64,7 @@ class RecentPlaylistActionsTest {
         ui.onNodeWithContentDescription("更多").performClick()
         screen.settle()
         ui.onNodeWithText("删除歌单").assertDoesNotExist()
-        ui.onNodeWithText("管理歌单…").performClick()
+        ui.onNodeWithText("管理歌单").performClick()
         ui.onNodeWithText("删除歌单").performClick()
         screen.settle()
         assertEquals(emptyList<String>(), actions)

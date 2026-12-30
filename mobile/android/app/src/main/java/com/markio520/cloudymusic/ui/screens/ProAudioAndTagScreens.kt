@@ -1,13 +1,28 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
+import com.markio520.cloudymusic.ui.theme.CloudyType
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.SheetCard
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import com.markio520.cloudymusic.ui.components.ArtistLine
 import com.markio520.cloudymusic.ui.components.SongTitleLine
 import com.markio520.cloudymusic.ui.components.BadgePlacement
 import com.markio520.cloudymusic.ui.components.CloudySheet
-import androidx.compose.foundation.horizontalScroll
 import com.markio520.cloudymusic.ui.components.CloudySlider
 import com.markio520.cloudymusic.ui.components.CloudyIcons
+import com.markio520.cloudymusic.ui.components.GroupCard
+import com.markio520.cloudymusic.ui.components.GroupRow
+import com.markio520.cloudymusic.ui.components.GroupSwitchRow
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -102,242 +117,134 @@ fun ProAudioControlSheet(
     equalizer: @Composable () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
+    var tab by rememberSaveable { mutableStateOf(AudioTab.EQUALIZER) }
+    val profile = selectedDeviceProfile
 
     CloudySheet(onDismiss = onDismiss) {
+        // Title, device and tabs stay put; only the page of the chosen tab scrolls.
         Column(
-            modifier = Modifier
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("音效", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
+                PlainIconButton(CloudyIcons.Close, "关闭", onDismiss, iconSize = 20.dp)
+            }
+            if (verifiedAudioInfo != null) {
+                Text(
+                    text = listOf(RealAudioProbe.formatStreamVsPreferenceLabel(verifiedAudioInfo), verifiedAudioInfo.summaryNote)
+                        .filter { it.isNotBlank() }.joinToString("\n"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (verifiedAudioInfo.extensionMismatch) c.warn else c.inkSecondary,
+                )
+            }
+            DesktopSegmentedControl(
+                items = AudioOutputDeviceType.entries.map { it to it.label },
+                selected = profile.deviceType,
+                onSelect = onSelectDeviceProfile,
+                modifier = Modifier.fillMaxWidth(),
+                fill = true,
+            )
+            if (profile.deviceType != activeDeviceType) {
+                Text("当前输出：${activeDeviceType.label}", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+            }
+            DesktopSegmentedControl(
+                items = AudioTab.entries.map { it to it.label },
+                selected = tab,
+                onSelect = { tab = it },
+                modifier = Modifier.fillMaxWidth(),
+                fill = true,
+            )
+        }
+        Column(
+            Modifier
+                .weight(1f, fill = false)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = 18.dp)
+                .padding(top = 4.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Sheet Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = CloudyIcons.Sliders,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "音效",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = c.inkPrimary,
-                    )
-                }
-                PlainIconButton(
-                    icon = CloudyIcons.Close,
-                    contentDescription = "关闭",
-                    onClick = onDismiss,
-                    iconSize = 20.dp,
-                )
-            }
-
-            // Optional H01 Verified Stream Info Card
-            if (verifiedAudioInfo != null) {
-                GlassCard(cornerRadius = CloudyCorners.Card, padding = 12.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        QualityBadge(label = verifiedAudioInfo.verifiedTier.badge)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = RealAudioProbe.formatStreamVsPreferenceLabel(verifiedAudioInfo),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (verifiedAudioInfo.extensionMismatch) c.warn else c.inkPrimary,
+            when (tab) {
+                AudioTab.EQUALIZER -> equalizer()
+                AudioTab.LOUDNESS -> {
+                    GroupCard(horizontalMargin = 0.dp) {
+                        ChoiceRow("响度平衡") {
+                            DesktopSegmentedControl(
+                                items = ReplayGainMode.entries.map { it to it.label.removeSuffix("响度") },
+                                selected = profile.replayGainMode,
+                                onSelect = { onUpdateDeviceProfile(profile.copy(replayGainMode = it)) },
+                            )
+                        }
+                        GroupSwitchRow(
+                            "防削波限幅保护", profile.preventClipping,
+                            { onUpdateDeviceProfile(profile.copy(preventClipping = it)) }, divider = true,
                         )
+                        SliderRow("前置增益", String.format(Locale.US, "%+.1f dB", profile.preampDb), divider = true) { modifier ->
+                            CloudySlider(
+                                value = profile.preampDb,
+                                onValueChange = { onUpdateDeviceProfile(profile.copy(preampDb = (it * 2f).roundToInt() / 2f)) },
+                                valueRange = -12f..12f,
+                                modifier = modifier,
+                            )
+                        }
                     }
-                    if (verifiedAudioInfo.summaryNote.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = verifiedAudioInfo.summaryNote,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.inkSecondary,
-                        )
+                    Text("响度平衡仅本地文件生效", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                    GroupCard(horizontalMargin = 0.dp) {
+                        GroupRow("一键关闭音效", chevron = false, onClick = { onDisableDeviceEffects(profile.deviceType) })
+                        GroupRow("恢复默认", chevron = false, divider = true, onClick = { onResetDeviceProfile(profile.deviceType) })
                     }
                 }
-            }
-
-            // Output Device Status + Per-Device Profile Selector
-            GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = deviceIcon(activeDeviceType),
-                            contentDescription = null,
-                            tint = c.accent,
-                            modifier = Modifier.size(18.dp),
+                AudioTab.PLAYBACK -> {
+                    val crossfadeSec = playbackConfig.crossfadeDurationMs / 1000f
+                    GroupCard(horizontalMargin = 0.dp) {
+                        SliderRow(
+                            "交叉渐变时长",
+                            if (playbackConfig.crossfadeDurationMs == 0) "关闭" else "${crossfadeSec.roundToInt()} 秒",
+                        ) { modifier ->
+                            CloudySlider(
+                                value = crossfadeSec,
+                                onValueChange = { sec ->
+                                    val ms = (sec.roundToInt() * 1000).coerceIn(0, AdvancedPlaybackConfig.MAX_CROSSFADE_MS)
+                                    onUpdatePlaybackConfig(playbackConfig.copy(crossfadeDurationMs = ms))
+                                },
+                                valueRange = 0f..12f,
+                                steps = 11,
+                                modifier = modifier,
+                            )
+                        }
+                        GroupSwitchRow(
+                            "连续专辑无缝衔接", playbackConfig.albumGaplessEnabled,
+                            { onUpdatePlaybackConfig(playbackConfig.copy(albumGaplessEnabled = it)) }, divider = true,
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "输出设备 · ${activeDeviceType.label}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = c.inkPrimary,
+                        GroupSwitchRow(
+                            "长音频进度记忆", playbackConfig.longAudioResumeEnabled,
+                            { onUpdatePlaybackConfig(playbackConfig.copy(longAudioResumeEnabled = it)) }, divider = true,
                         )
                     }
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                DesktopSegmentedControl(
-                    items = AudioOutputDeviceType.entries.map { it to it.label },
-                    selected = selectedDeviceProfile.deviceType,
-                    onSelect = onSelectDeviceProfile,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Spacer(Modifier.height(12.dp))
-
-                // ReplayGain Mode
-                Text(
-                    text = "响度平衡 (ReplayGain)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = c.inkSecondary,
-                )
-                Text("仅本地文件生效", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
-                Spacer(Modifier.height(6.dp))
-                DesktopSegmentedControl(
-                    items = ReplayGainMode.entries.map { it to it.label },
-                    selected = selectedDeviceProfile.replayGainMode,
-                    onSelect = { mode ->
-                        onUpdateDeviceProfile(selectedDeviceProfile.copy(replayGainMode = mode))
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Spacer(Modifier.height(10.dp))
-
-                // Anti-clipping switch
-                SettingToggleRow(
-                    title = "防削波限幅保护",
-                    checked = selectedDeviceProfile.preventClipping,
-                    onCheckedChange = { checked ->
-                        onUpdateDeviceProfile(selectedDeviceProfile.copy(preventClipping = checked))
-                    },
-                )
-
-                Spacer(Modifier.height(8.dp))
-
-                // Preamp slider (-12dB ~ +12dB)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "前置增益 (Preamp)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkPrimary,
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%+.1f dB", selectedDeviceProfile.preampDb),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.accentInk,
-                    )
-                }
-                CloudySlider(
-                    value = selectedDeviceProfile.preampDb,
-                    onValueChange = { value ->
-                        val snapped = (value * 2f).roundToInt() / 2f
-                        onUpdateDeviceProfile(selectedDeviceProfile.copy(preampDb = snapped))
-                    },
-                    valueRange = -12f..12f,
-                )
-
-                Spacer(Modifier.height(6.dp))
-
-                // Quick disable & reset buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    CloudySecondaryButton(
-                        label = "一键关闭音效",
-                        icon = CloudyIcons.Close,
-                        onClick = { onDisableDeviceEffects(selectedDeviceProfile.deviceType) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    CloudySecondaryButton(
-                        label = "恢复默认",
-                        icon = CloudyIcons.Refresh,
-                        onClick = { onResetDeviceProfile(selectedDeviceProfile.deviceType) },
-                        modifier = Modifier.weight(1f),
-                    )
+                    Text("交叉渐变仅本地文件生效", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
                 }
             }
-
-            // Equalizer, bass and balance of the same device
-            GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) { equalizer() }
-
-            // H03: Crossfade, Gapless & Long Audio Resume
-            GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
-                Text(
-                    text = "播放",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = c.inkPrimary,
-                )
-                Spacer(Modifier.height(10.dp))
-
-                val crossfadeSec = playbackConfig.crossfadeDurationMs / 1000f
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "交叉渐变时长",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkPrimary,
-                    )
-                    Text(
-                        text = if (playbackConfig.crossfadeDurationMs == 0) "关闭" else "${crossfadeSec.roundToInt()} 秒",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.accentInk,
-                    )
-                }
-                Text("仅本地文件生效", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
-                CloudySlider(
-                    value = crossfadeSec,
-                    onValueChange = { sec ->
-                        val ms = (sec.roundToInt() * 1000).coerceIn(0, AdvancedPlaybackConfig.MAX_CROSSFADE_MS)
-                        onUpdatePlaybackConfig(playbackConfig.copy(crossfadeDurationMs = ms))
-                    },
-                    valueRange = 0f..12f,
-                    steps = 11,
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = c.hairline)
-
-                SettingToggleRow(
-                    title = "连续专辑无缝衔接",
-                    checked = playbackConfig.albumGaplessEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdatePlaybackConfig(playbackConfig.copy(albumGaplessEnabled = enabled))
-                    },
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = c.hairline)
-
-                SettingToggleRow(
-                    title = "长音频进度记忆",
-                    checked = playbackConfig.longAudioResumeEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdatePlaybackConfig(playbackConfig.copy(longAudioResumeEnabled = enabled))
-                    },
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+private enum class AudioTab(val label: String) { EQUALIZER("均衡器"), LOUDNESS("响度"), PLAYBACK("播放") }
+
+/** Label, slider and value on one line; large text moves the slider below. */
+@Composable
+private fun SliderRow(label: String, value: String, divider: Boolean = false, slider: @Composable (Modifier) -> Unit) {
+    val c = CloudyTheme.colors
+    val stacked = LocalDensity.current.fontScale > 1.15f
+    if (divider) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = c.hairline)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(label, if (stacked) Modifier.weight(1f) else Modifier, fontSize = CloudyType.Body, color = c.inkPrimary)
+            if (!stacked) slider(Modifier.weight(1f))
+            Text(value, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+        }
+        if (stacked) slider(Modifier.fillMaxWidth())
     }
 }
 
@@ -364,6 +271,7 @@ fun SmartDuplicateManagerScreen(
 
     val copies = remember(groups) { SmartDuplicateAnalyzer.redundantCopies(groups) }
     var confirmCopies by remember { mutableStateOf(false) }
+    var choosingCategory by remember { mutableStateOf(false) }
     val filteredGroups = remember(groups, selectedCategory) {
         if (selectedCategory == null) groups else groups.filter { it.category == selectedCategory }
     }
@@ -387,26 +295,22 @@ fun SmartDuplicateManagerScreen(
             PageTopBar(onBack)
             PageTitle("查重整理", subtitle = "发现 ${groups.size} 组")
 
-            // Keep results visible even when large text would wrap each category onto its own line.
-            if (groups.isNotEmpty()) Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CategoryFilterChip(
-                    label = "全部 (${groups.size})",
-                    selected = selectedCategory == null,
-                    onClick = { selectedCategory = null },
-                )
-                DuplicateCategory.entries.forEach { cat ->
-                    val count = categoryCounts[cat] ?: 0
-                    CategoryFilterChip(
-                        label = "${cat.label} ($count)",
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat },
-                    )
+            // One row for the category; the menu lists all of them with their counts.
+            if (groups.isNotEmpty()) SheetCard(
+                listOf({
+                    val name = selectedCategory?.label ?: "全部"
+                    val count = selectedCategory?.let { categoryCounts[it] ?: 0 } ?: groups.size
+                    GroupRow("分类", value = "$name（$count）", onClick = { choosingCategory = true })
+                }),
+                Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+            CloudyMenuSheet(expanded = choosingCategory, onDismissRequest = { choosingCategory = false }, title = "分类") {
+                (listOf<DuplicateCategory?>(null) + DuplicateCategory.entries).forEach { cat ->
+                    val count = cat?.let { categoryCounts[it] ?: 0 } ?: groups.size
+                    CloudyMenuItem("${cat?.label ?: "全部"}（$count）", CloudyIcons.Library, selected = selectedCategory == cat, onClick = {
+                        selectedCategory = cat
+                        choosingCategory = false
+                    })
                 }
             }
 
@@ -536,62 +440,37 @@ private fun DuplicateGroupCard(
     onRequestKeepAndRemove: () -> Unit,
 ) {
     val c = CloudyTheme.colors
-    GlassCard(cornerRadius = CloudyCorners.Pane, padding = 14.dp) {
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(c.accentSoft)
-                    .padding(horizontal = 10.dp, vertical = 3.dp),
-            ) {
-                Text(
-                    text = group.category.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.accentInk,
-                )
-            }
-            Text(
-                text = "${group.tracks.size} 项对比",
-                style = MaterialTheme.typography.labelMedium,
-                color = c.inkMuted,
-            )
+            Text(group.category.label, fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, color = c.inkSecondary)
+            Text("${group.tracks.size} 项", fontSize = CloudyType.Secondary, color = c.inkSecondary)
         }
-
-        Spacer(Modifier.height(6.dp))
         Text(
             text = group.reason,
-            style = MaterialTheme.typography.bodyMedium,
-            color = c.inkSecondary,
+            fontSize = CloudyType.Small,
+            color = c.inkMuted,
+            modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 6.dp),
         )
-        Spacer(Modifier.height(10.dp))
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            group.tracks.forEach { track ->
+        SheetCard(
+            group.tracks.map { track ->
+                @Composable {
                 val isSelected = track.identityKey == selectedKeepKey
                 val isSuggested = track.identityKey == suggestedKeepKey
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(CloudyCorners.Card))
-                        .background(if (isSelected) c.accentSoft else c.surfaceElevated)
-                        .border(
-                            width = if (isSelected) 1.2.dp else 0.75.dp,
-                            color = if (isSelected) c.accent.copy(alpha = 0.6f) else c.hairline,
-                            shape = RoundedCornerShape(CloudyCorners.Card),
-                        )
-                        .clickable { onSelectKeep(track.identityKey) }
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                        .semantics { selected = isSelected }
+                        .clickable(role = Role.RadioButton) { onSelectKeep(track.identityKey) }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = if (isSelected) CloudyIcons.CheckCircle else CloudyIcons.Circle,
-                        contentDescription = null,
-                        tint = if (isSelected) c.accent else c.inkMuted,
-                        modifier = Modifier.size(19.dp),
+                    RadioButton(
+                        selected = isSelected,
+                        onClick = null,
+                        colors = RadioButtonDefaults.colors(selectedColor = c.accent, unselectedColor = c.inkMuted),
                     )
                     Spacer(Modifier.width(9.dp))
                     Box(
@@ -655,61 +534,22 @@ private fun DuplicateGroupCard(
                         )
                     }
                 }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            CloudyPrimaryButton(
-                label = "保留此项并移出其余",
-                onClick = onRequestKeepAndRemove,
-            )
-        }
+                }
+            } + @Composable {
+                Box(
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button, onClick = onRequestKeepAndRemove),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("保留所选，移出其余", fontSize = CloudyType.Action, fontWeight = FontWeight.SemiBold, color = c.accentInk)
+                }
+            },
+        )
     }
 }
 
 // =============================================================================
 // Private Helpers
 // =============================================================================
-
-@Composable
-private fun SettingToggleRow(
-    title: String,
-    subtitle: String = "",
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val c = CloudyTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = withTapFeedback { onCheckedChange(!checked) })
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                color = c.inkPrimary,
-            )
-            if (subtitle.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = c.inkSecondary,
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        CloudySwitch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
 
 @Composable
 private fun LabeledField(
@@ -732,35 +572,6 @@ private fun LabeledField(
     )
 }
 
-@Composable
-private fun CategoryFilterChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val c = CloudyTheme.colors
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (selected) c.accent else c.surface)
-            .border(
-                width = 1.dp,
-                color = if (selected) c.accent else c.hairline,
-                shape = CircleShape,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.5.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) c.accentOnSolid else c.inkPrimary,
-            maxLines = 1,
-        )
-    }
-}
 
 private fun deviceIcon(type: AudioOutputDeviceType): ImageVector = when (type) {
     AudioOutputDeviceType.SPEAKER -> CloudyIcons.Speaker
