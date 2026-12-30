@@ -1,24 +1,54 @@
 @echo off
-set ANDROID_HOME=D:\AndroidEnv\sdk
-set ANDROID_SDK_ROOT=D:\AndroidEnv\sdk
-set ANDROID_USER_HOME=D:\AndroidEnv\android-user
-set ANDROID_AVD_HOME=D:\AndroidEnv\android-user\avd
-set TEMP=D:\AndroidEnv\tmp
-set TMP=D:\AndroidEnv\tmp
+chcp 65001 >nul
+setlocal
 
-echo ÕýÔÚÆô¶¯ Cloudy Music °²×¿Ä£ÄâÆ÷£¨¼òÌåÖÐÎÄ£©...
-start "" "D:\AndroidEnv\sdk\emulator\emulator.exe" -avd CloudyPreview -port 5554 -no-snapshot -gpu auto -prop persist.sys.locale=zh-CN -prop persist.sys.language=zh -prop persist.sys.country=CN
+set "ANDROID_HOME=D:\AndroidEnv\sdk"
+set "ANDROID_SDK_ROOT=D:\AndroidEnv\sdk"
+set "ANDROID_USER_HOME=D:\AndroidEnv\android-user"
+set "ANDROID_AVD_HOME=D:\AndroidEnv\android-user\avd"
+set "TEMP=D:\AndroidEnv\tmp"
+set "TMP=D:\AndroidEnv\tmp"
+set "ADB=%ANDROID_HOME%\platform-tools\adb.exe"
+set "EMU=%ANDROID_HOME%\emulator\emulator.exe"
 
-echo µÈ´ýÄ£ÄâÆ÷¿ª»úÍê³Éºó×Ô¶¯´ò¿ª Cloudy Music...
-"D:\AndroidEnv\sdk\platform-tools\adb.exe" -s emulator-5554 wait-for-device >nul 2>&1
+for %%I in ("%~dp0..\..") do set "REPO_ROOT=%%~fI"
+
+set "APK="
+for /f "usebackq delims=" %%I in (`powershell -NoProfile -Command "$roots = @('%REPO_ROOT%\build\mobile\android\deliverables', '%REPO_ROOT%\build\release'); $hits = foreach ($r in $roots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Filter 'CloudyMusic-android-debug.apk' -ErrorAction SilentlyContinue } }; $best = $hits | Sort-Object LastWriteTime -Descending | Select-Object -First 1; if (-not $best) { $fallback = '%REPO_ROOT%\build\mobile\android\gradle-out\app\outputs\apk\debug\app-debug.apk'; if (Test-Path -LiteralPath $fallback) { $best = Get-Item -LiteralPath $fallback } }; if ($best) { $best.FullName }"`) do set "APK=%%I"
+
+"%ADB%" -s emulator-5554 get-state >nul 2>&1
+if errorlevel 1 (
+    echo æ­£åœ¨å¯åŠ¨ Cloudy Music å®‰å“æ¨¡æ‹Ÿå™¨ï¼ˆç®€ä½“ä¸­æ–‡ï¼‰...
+    start "" "%EMU%" -avd CloudyPreview -port 5554 -no-snapshot -gpu auto -prop persist.sys.locale=zh-CN -prop persist.sys.language=zh -prop persist.sys.country=CN
+) else (
+    echo æ£€æµ‹åˆ° emulator-5554 å·²åœ¨è¿è¡Œï¼Œè·³è¿‡é‡å¤å¯åŠ¨æ¨¡æ‹Ÿå™¨...
+)
+
+echo ç­‰å¾…æ¨¡æ‹Ÿå™¨å°±ç»ª...
+"%ADB%" -s emulator-5554 wait-for-device >nul 2>&1
 :wait_boot
-set BOOT=
-for /f "delims=" %%i in ('"D:\AndroidEnv\sdk\platform-tools\adb.exe" -s emulator-5554 shell getprop sys.boot_completed 2^>nul') do set BOOT=%%i
+set "BOOT="
+for /f "delims=" %%i in ('"%ADB%" -s emulator-5554 shell getprop sys.boot_completed 2^>nul') do set "BOOT=%%i"
 if not "%BOOT%"=="1" (
     timeout /t 2 /nobreak >nul
     goto wait_boot
 )
 timeout /t 2 /nobreak >nul
-"D:\AndroidEnv\sdk\platform-tools\adb.exe" -s emulator-5554 shell am start -n com.markio520.cloudymusic/.MainActivity >nul 2>&1
-echo ÒÑ×Ô¶¯´ò¿ª Cloudy Music£¬ÏÖÔÚ¿ÉÒÔÖ±½ÓÔÚÄ£ÄâÆ÷´°¿ÚÀï²Ù×÷ÌåÑé£¡
+
+if defined APK (
+    echo æ­£åœ¨å®‰è£…æœ€æ–°ç‰ˆ Cloudy Musicï¼ˆä¿ç•™æ•°æ®è¦†ç›–å®‰è£…ï¼‰:
+    echo   %APK%
+    "%ADB%" -s emulator-5554 install -r -d "%APK%"
+    if errorlevel 1 (
+        echo è¦†ç›–å®‰è£…å¤±è´¥ï¼šå¯èƒ½æ˜¯ç­¾åä¸åŒã€‚å¦‚éœ€é‡è£…è¯·å…ˆæ‰‹åŠ¨å¸è½½æ—§ç‰ˆã€‚
+        pause
+        exit /b 1
+    )
+) else (
+    echo æœªæ‰¾åˆ°æž„å»ºå¥½çš„ Debug APKï¼Œå°†ç›´æŽ¥æ‰“å¼€æ¨¡æ‹Ÿå™¨ä¸­å·²å®‰è£…çš„ Cloudy Music...
+)
+
+"%ADB%" -s emulator-5554 shell am start -n com.markio520.cloudymusic/.MainActivity >nul 2>&1
+echo å·²è‡ªåŠ¨æ‰“å¼€ Cloudy Musicï¼ŒçŽ°åœ¨å¯ä»¥ç›´æŽ¥åœ¨æ¨¡æ‹Ÿå™¨çª—å£é‡Œæ“ä½œä½“éªŒï¼
 timeout /t 3 /nobreak >nul
+endlocal
