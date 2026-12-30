@@ -347,11 +347,11 @@ func TestAdminRefusedDialogKeepsInput(t *testing.T) {
 	form := b.form(b.get("/admin/members"), "/admin/users", "")
 	form.Set("name", "小明")
 	body, _ := b.post("/admin/users", form, 400)
-	wantIn(t, openDialog(t, body), "只创建账号", `value="小明"`, "用户名是否重复", `href="/admin/members">取消</a>`)
+	wantIn(t, openDialog(t, body), "手动创建成员", `value="小明"`, "用户名是否重复", `href="/admin/members">取消</a>`)
 
 	page := "/admin/members/" + u.ID
 	form = b.form(b.get(page), "/admin/quota", "")
-	for in, reason := range map[string]string{"1e3": "最多保留六位小数", "1.1234567": "最多保留六位小数", "99999999999999": "数值过大"} {
+	for in, reason := range map[string]string{"1e3": "最多保留六位小数", "1.1234567": "最多保留六位小数", "99999999999999": "上限最大为 104857600 MB", "104857600.000001": "上限最大为 104857600 MB"} {
 		form.Set("mb", in)
 		body, _ = b.post("/admin/quota", form, 400)
 		dialog := openDialog(t, body)
@@ -360,7 +360,7 @@ func TestAdminRefusedDialogKeepsInput(t *testing.T) {
 			t.Fatal("the redrawn form lost its target", again)
 		}
 	}
-	form.Set("mb", "4398046511103")
+	form.Set("mb", "104857600")
 	b.post("/admin/quota", form, 303)
 
 	form = b.form(b.get("/admin/members"), "/admin/invite-member", "")
@@ -543,7 +543,7 @@ func TestAdminSecurityMessages(t *testing.T) {
 	form.Set("password", "wrong")
 	body, _ := b.post("/admin/security/totp/begin", form, 403)
 	dialog := openDialog(t, body)
-	wantIn(t, dialog, "开启二次验证", "口令错误", `name="password"`)
+	wantIn(t, dialog, "开启二次验证", "密码错误", `name="password"`)
 	if strings.Contains(dialog, "验证码错误") {
 		t.Fatal("asks about a code that was not requested")
 	}

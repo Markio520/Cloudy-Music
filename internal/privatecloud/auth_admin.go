@@ -30,7 +30,7 @@ type pendingTOTP struct {
 	expires     time.Time
 }
 
-var errBadCredentials = errors.New("口令或验证码错误")
+var errBadCredentials = errors.New("密码或验证码错误")
 
 // loginView is what the sign-in page needs.
 type loginView struct {
@@ -443,7 +443,7 @@ func (a *adminServer) reauthorize(w http.ResponseWriter, r *http.Request, withCo
 	a.limiter.done(key, ok)
 	if !ok {
 		a.recordLogin(ip, false, "security")
-		msg := "口令错误"
+		msg := "密码错误"
 		if withCode {
 			msg = errBadCredentials.Error()
 		}

@@ -185,7 +185,7 @@ func TestStepperMax1000AndUnlimitedDisablesButtons(t *testing.T) {
 				DefaultAllowPassword:   true,
 			},
 		},
-		page: pageSettings,
+		page: pageSettings, settingsTab: 1,
 	}
 	tt := ui.NewTester(w.view, 880, 720)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -270,14 +270,14 @@ func TestCompactNav2x4GridAndMidWidth(t *testing.T) {
 			},
 		},
 	}
-	// Narrow 510x450: all 8 tabs visible and clickable even with approval badge.
+	// Narrow 510x450: all 8 rail icons visible and clickable even with approval badge.
 	tt := ui.NewTester(w.view, 510, 450)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 	for _, i := range navigationOrder {
 		label := navItems[i].label
 		if err := tt.Click(label); err != nil {
-			t.Fatalf("compactNav 2x4 grid failed to click %q: %v", label, err)
+			t.Fatalf("narrow rail failed to click %q: %v", label, err)
 		}
 		tt.Frame()
 		if w.activePage() != i {
@@ -285,7 +285,7 @@ func TestCompactNav2x4GridAndMidWidth(t *testing.T) {
 		}
 	}
 	// Mid-width 640x520 folds the sidebar into an icon rail.
-	if sidebarWidth(640) != 60 || sidebarWidth(880) != 60 || sidebarWidth(1040) != 224 || sidebarWidth(510) != 0 {
+	if sidebarWidth(640) != 60 || sidebarWidth(880) != 60 || sidebarWidth(1040) != 224 || sidebarWidth(510) != 60 {
 		t.Fatalf("unexpected sidebarWidth breakpoints")
 	}
 	tt.SetSize(640, 520)

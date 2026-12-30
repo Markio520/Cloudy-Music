@@ -35,8 +35,13 @@ func parseQuotaMB(s string) (int64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return int64(mb)*1_000_000 + int64(remainder), true
+	n := int64(mb)*1_000_000 + int64(remainder)
+	return n, n <= maxQuotaBytes
 }
+
+// maxQuotaBytes is 104857600 MB (100 TB): far beyond any library, it only
+// catches a slip of the keyboard.
+const maxQuotaBytes = 104_857_600 * 1_000_000
 
 func (w *window) loadSpace(u cloud.User, notice string) task {
 	return func() (func(), error) {
@@ -67,7 +72,10 @@ func formatBytes(n int64) string {
 	if n < 1_000_000_000 {
 		return fmt.Sprintf("%.2f MB", float64(n)/1e6)
 	}
-	return fmt.Sprintf("%.2f GB", float64(n)/1e9)
+	if n < 1_000_000_000_000 {
+		return fmt.Sprintf("%.2f GB", float64(n)/1e9)
+	}
+	return fmt.Sprintf("%.2f TB", float64(n)/1e12)
 }
 
 func (w *window) spaceView(k *kit) {
@@ -86,21 +94,21 @@ func (w *window) spaceView(k *kit) {
 	})
 	k.group("个人空间 · "+displayName, func() {
 		k.stateRow("当前用量", fmt.Sprintf("已用 %s · 上限 %s", formatBytes(w.usage.Used), limit), nil)
-		k.row("新上限", "0 表示不限，支持最多 6 位小数；降低上限不会删除已有数据", func() {
-			k.input("limit", "新上限（MB）", "0 表示不限，支持小数", &w.limit, 130, false)
+		k.row("存储上限", "单位 MB，0 表示不限；降低上限不会删除已有数据", func() {
+			k.input("limit", "存储上限（MB）", "0 表示不限，支持小数", &w.limit, 130, false)
 			enter := k.entered
 			ui.Text(k.ctx(), "MB").FontSize(13).TextColor(k.p.muted)
 			if k.primaryAction("apply", "应用上限", nil, w.busy).Clicked() || enter && !w.busy {
 				bytesLimit, ok := parseQuotaMB(w.limit)
 				if !ok {
-					w.setNotice("请输入非负容量（最多 6 位小数），0 表示不限")
+					w.setNotice("请输入 0 到 104857600 MB 之间的容量（最多 6 位小数），0 表示不限")
 					return
 				}
 				w.performSelection(func() (func(), error) {
 					if e := managed(cloud.LocalSetUserQuota(w.dir, u.ID, bytesLimit)); e != nil {
 						return nil, e
 					}
-					return w.loadSpace(u, "已更新同步容量")()
+					return w.loadSpace(u, "存储上限已更新")()
 				})
 			}
 		})

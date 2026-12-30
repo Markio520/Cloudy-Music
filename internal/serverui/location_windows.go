@@ -10,6 +10,7 @@ import (
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 func resolveLocation(dir, root string) (string, string, error) {
@@ -135,46 +136,87 @@ func (w *window) directory(k *kit) {
 		dir.desc = "更换前请先停止服务并关闭自动启动"
 	}
 	k.plainRow(dir, func() {
-		if w.activePage() == pageSettings {
-			w.folder(k, "", "打开数据目录")
-		}
 		if locked || w.location == "" {
 			return
 		}
-		if k.action("dir", "选择数据目录", nil, w.busy, false).Clicked() {
-			w.performSwitch(func() (string, *state, func(), error) {
-				paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w.win, Title: "选择本机专用目录，原数据不会移动", Directory: true, CreateDirectories: true})
-				if e != nil || len(paths) == 0 {
-					return "", nil, nil, e
-				}
-				s, apply, e := w.selectDirectoryWithState(paths[0])
-				if e != nil {
-					return "", nil, nil, e
-				}
-				return filepath.Clean(paths[0]), &s, apply, nil
-			})
+		w.chooseDirectory(k)
+	})
+}
+
+// settingsDirectory is the data folder on the settings page: the path under the
+// name, with the middle left out when it is too long.
+func (w *window) settingsDirectory(k *kit) {
+	locked := w.online || w.autorun
+	tail := ""
+	if locked {
+		tail = " · 更换前先停服务并关闭自启"
+	}
+	path := middleEllipsis(k.ctx(), w.dir, 12, max(120, w.contentWidth(k.ctx())-150-150*b2f(!locked && w.location != "")))
+	k.detailRow("数据目录", path+tail, func() {
+		if k.action("folder", "打开", nil, w.busy, false).Label("打开数据目录").Clicked() {
+			w.openFolder("")
+		}
+		if !locked && w.location != "" {
+			w.chooseDirectory(k)
 		}
 	})
 }
 
+func (w *window) chooseDirectory(k *kit) {
+	if k.action("dir", "选择数据目录", nil, w.busy, false).Clicked() {
+		w.performSwitch(func() (string, *state, func(), error) {
+			paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w.win, Title: "选择本机专用目录，原数据不会移动", Directory: true, CreateDirectories: true})
+			if e != nil || len(paths) == 0 {
+				return "", nil, nil, e
+			}
+			s, apply, e := w.selectDirectoryWithState(paths[0])
+			if e != nil {
+				return "", nil, nil, e
+			}
+			return filepath.Clean(paths[0]), &s, apply, nil
+		})
+	}
+}
+
 func (w *window) migrationView(k *kit) {
 	p := w.migration
-	k.group("旧版单用户数据库 · 升级预览", func() {
-		k.stateRow("数据目录", w.dir, nil)
-		k.stateRow("曲库标识", p.Library, nil)
-		k.stateRow("当前内容", fmt.Sprintf("修订 %d · %d 条变更 · %d 台设备 · %s", p.Revision, p.Changes, p.Devices, formatBytes(p.SizeBytes)), nil)
-		k.detailRow("升级说明", "原曲库和设备授权将归入管理员空间。升级前会在原目录保存并校验 pre-users-*.sqlite 备份。", nil)
-		k.row("确认升级", "升级后旧版服务无法直接打开新库", func() {
-			if k.action("cancelUpgrade", "取消", nil, w.busy, false).Clicked() {
-				w.confirm = ""
-				w.password = ""
-			}
-			if k.primaryAction("confirmUpgrade", "确认升级并启动", nil, w.busy).Clicked() {
-				w.startService(p)
-			}
-		})
+	c, tone := k.ctx(), k.p
+	ui.Box(c).Height(14)
+	k.card(func() {
+		k.infoRow("数据目录", w.contentWidth(c), false, w.dir)
+		k.infoRow("曲库标识", w.contentWidth(c), false, p.Library)
 	})
-	k.foot("需要回退时，请停止服务，在空目录还原升级前备份。")
+	columns := 4
+	if w.contentWidth(c) < 520 {
+		columns = 2
+	}
+	ui.Grid(c.Key("migration-figures")).Columns(columns).Margin(12, 0, 0, 0).Padding(8, 0).Radius(14).Background(tone.hover).Children(func() {
+		for _, s := range [...][2]string{{"修订", fmt.Sprint(p.Revision)}, {"变更", fmt.Sprintf("%d 条", p.Changes)}, {"设备", fmt.Sprintf("%d 台", p.Devices)}, {"大小", formatBytes(p.SizeBytes)}} {
+			ui.Column(c.Key(s[0])).MinWidth(0).Padding(4, 16).Gap(2).Children(func() {
+				ui.Text(c, s[0]).FontSize(12).TextColor(tone.muted).SingleLine()
+				ui.Text(c, s[1]).FontSize(19).FontWeight(700).TextColor(tone.text).SingleLine()
+			})
+		}
+	})
+	k.section("升级说明", "")
+	k.boxed(tone.hover, func() {
+		k.fact(iconUsers, "原曲库和设备授权将归入管理员空间")
+		k.fact(iconArchive, "升级前会在原目录保存并校验 pre-users-*.sqlite 备份")
+	})
+	ui.Box(c).Height(10)
+	k.boxed(tone.warn.Alpha(0.10), func() {
+		ui.Text(c, "升级后旧版服务无法直接打开新库").FontSize(13.5).FontWeight(700).TextColor(tone.warn)
+		ui.Text(c, "需要回退时，请停止服务，在空目录还原升级前备份。").FontSize(13).TextColor(tone.warn).LineHeight(1.45)
+	})
+	ui.Row(c).Gap(8).Justify(ui.End).Margin(14, 0, 0, 0).Children(func() {
+		if k.action("cancelUpgrade", "取消", nil, w.busy, false).Clicked() {
+			w.confirm = ""
+			w.password = ""
+		}
+		if k.primaryAction("confirmUpgrade", "确认升级并启动", nil, w.busy).Clicked() {
+			w.startService(p)
+		}
+	})
 }
 
 func (w *window) startService(approved *cloud.MigrationPreview) {

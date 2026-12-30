@@ -323,8 +323,7 @@ func (w *window) peoplePane(k *kit, p palette) {
 		u, chosen = w.space, true
 	}
 	// A wide window never shows an empty detail column: open the first member.
-	if two && !chosen && w.opening == "" && !w.busy && !w.autoOpened && w.win != nil && len(w.users) > 0 {
-		w.autoOpened = true
+	if two && !chosen && w.opening == "" && !w.busy && w.win != nil && len(w.users) > 0 {
 		w.openMember(w.users[0])
 	}
 	showList := two || (!chosen && w.opening == "")
@@ -408,12 +407,6 @@ func (w *window) memberList(k *kit, p palette, two bool, width float32) {
 			if k.iconButton("refresh", "刷新", iconRefresh, w.busy).Clicked() {
 				w.refreshCurrentView()
 			}
-		})
-		ui.Row(c).Gap(6).Justify(ui.Center).Wrap().Children(func() {
-			if k.action("manual-member", "手动创建", nil, w.busy, false).Clicked() {
-				w.name = ""
-				w.creating = true
-			}
 			if k.primaryAction("new-member", "邀请", iconPlus, w.busy).Clicked() {
 				w.openInviteForm()
 			}
@@ -428,17 +421,22 @@ func (w *window) memberList(k *kit, p palette, two bool, width float32) {
 				msg = "暂无成员记录"
 			}
 			ui.Text(c, msg).FontSize(13).TextColor(p.muted).Margin(10, 0, 0, 8)
-			return
+		} else {
+			// Only the rows in view are built.
+			w.memberRows.Key = func(i int) any { return users[i].ID }
+			ui.List(c.Key("member-rows"), &w.memberRows, len(users), func(i int) {
+				ui.Column(c).Padding(0, 0, 2, 0).Children(func() { w.memberRow(k, p, users[i]) })
+			}).Grow(1).MinHeight(0)
 		}
-		// Only the rows in view are built; the last one leaves room for notices.
-		w.memberRows.Key = func(i int) any { return users[i].ID }
-		ui.List(c.Key("member-rows"), &w.memberRows, len(users), func(i int) {
-			row := ui.Column(c).Padding(0, 0, 2, 0)
-			if i == len(users)-1 {
-				row.Padding(0, 0, 88, 0)
+		// The room below keeps the button clear of notices.
+		ui.Column(c.Key("member-manual")).Shrink(0).Padding(6, 0, 12, 0).Draw(func(pt *ui.Painter, r ui.Rect) {
+			pt.Fill(ui.Rect{X: r.X + 8, Y: r.Y, W: r.W - 16, H: 1}, p.hairline, 0)
+		}).Children(func() {
+			if k.toolAction("manual-member", "手动创建成员", iconPlus, w.busy).Clicked() {
+				w.name = ""
+				w.creating = true
 			}
-			row.Children(func() { w.memberRow(k, p, users[i]) })
-		}).Grow(1).MinHeight(0)
+		})
 	})
 }
 
@@ -504,7 +502,7 @@ func (w *window) memberDetails(k *kit, u cloud.User, width float32) {
 	if !u.Disabled && !u.Admin && w.confirm == "disable"+u.ID {
 		ui.Box(c).Height(14)
 		k.card(func() {
-			k.detailRow("停用成员", "暂时阻止该成员的所有设备访问，保留已有数据。", func() {
+			k.detailRow("停用成员", "暂时阻止该成员的所有设备访问，保留已有数据", func() {
 				k.confirm("disable"+u.ID, "停用成员", w.busy, func() { w.setDisabledTask(u.ID, true) })
 			})
 		})
@@ -514,8 +512,8 @@ func (w *window) memberDetails(k *kit, u cloud.User, width float32) {
 	if u.DeviceLimit > 0 {
 		side = fmt.Sprintf("%d / %d", len(slots), u.DeviceLimit)
 	}
-	k.section("设备", side)
-	w.deviceGrid(k, u, slots, width)
+	k.section("设备 "+side, "")
+	w.deviceList(k, u, slots)
 	if !w.policyUnlimited && w.policyLimit > 0 && len(slots) > w.policyLimit {
 		k.footWarn(fmt.Sprintf("当前已授权 %d 台，高于上限 %d 台。现有设备已保留，系统将阻止新增授权，可手动移除。", len(slots), w.policyLimit))
 	}
@@ -535,7 +533,7 @@ func (w *window) memberDetails(k *kit, u cloud.User, width float32) {
 			}
 		})
 		k.row("新设备审批", "", func() {
-			if k.pick("member-approval", "新设备审批", &w.policyMode, w.busy, "管理员审批", "已授权设备", "自主管理") {
+			if k.pick("member-approval", "新设备审批", &w.policyMode, w.busy, "管理员审批", "已授权设备", "成员自主") {
 				pol := userSavedPolicy(u)
 				pol.ApprovalMode = indexToApprovalMode(w.policyMode)
 				w.applyMemberPolicy(u, pol, true)
@@ -557,25 +555,30 @@ func (w *window) memberDetails(k *kit, u cloud.User, width float32) {
 		})
 	})
 	k.section("账号管理", "")
-	ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-		if !u.Disabled && k.action("member-password", "重置密码", iconKey, w.busy, false).Clicked() {
+	k.card(func() {
+		if !u.Disabled && k.linkRow("member-password", "重置密码", "", "", false, w.busy).Clicked() {
 			w.performSelection(w.issuePasswordResetTask(u.ID))
 		}
-		if k.action("member-backup", "备份个人空间", iconArchive, w.busy, false).Clicked() {
+		if k.linkRow("member-backup", "备份个人空间", "", "", false, w.busy).Clicked() {
 			w.performSelection(w.backupSpaceTask(u.ID))
 		}
+		if u.Admin {
+			return
+		}
+		if !u.Disabled {
+			key := "quick-disable" + u.ID
+			if w.confirm == key {
+				k.detailRow("停用账号", "暂时阻止该成员的所有设备访问，保留已有数据", func() {
+					k.confirm(key, "停用账号", w.busy, func() { w.setDisabledTask(u.ID, true) })
+				})
+			} else if k.linkRow(key, "停用账号", "保留数据，可随时恢复", "", true, w.busy).Clicked() {
+				w.confirm = key
+			}
+		}
+		if k.linkRow("delete-member", "删除成员…", "清除云端数据", "", true, w.busy).Clicked() {
+			w.deleteID, w.deleteName = u.ID, ""
+		}
 	})
-	if !u.Admin {
-		k.foot("停用后保留数据，可随时恢复。删除将清除云端数据。")
-		ui.Row(c).Gap(8).Wrap().Children(func() {
-			if !u.Disabled {
-				k.confirm("quick-disable"+u.ID, "停用账号", w.busy, func() { w.setDisabledTask(u.ID, true) })
-			}
-			if k.softDangerAction("delete-member", "删除成员", nil, w.busy).Clicked() {
-				w.deleteID, w.deleteName = u.ID, ""
-			}
-		})
-	}
 }
 
 func (w *window) memberHeader(k *kit, u cloud.User) {
@@ -648,13 +651,16 @@ func (w *window) memberHeader(k *kit, u cloud.User) {
 				w.menuOpen = false
 				w.performSelection(w.backupSpaceTask(u.ID))
 			}
-			if !u.Admin && k.menuItem("remove-account", "删除账号", iconStop, p.danger) {
-				w.menuOpen = false
-				w.deleteID, w.deleteName = u.ID, ""
-			}
-			if !u.Disabled && !u.Admin && k.menuItem("disable", "停用成员", iconStop, p.danger) {
+			if !u.Disabled && !u.Admin && k.menuItem("disable", "停用成员", iconPause, p.text) {
 				w.menuOpen = false
 				w.confirm = "disable" + u.ID
+			}
+			if !u.Admin {
+				ui.Box(c).Height(1).Margin(4, 4).Background(p.hairline)
+				if k.menuItem("remove-account", "删除成员", iconTrash, p.danger) {
+					w.menuOpen = false
+					w.deleteID, w.deleteName = u.ID, ""
+				}
 			}
 		})
 	})
@@ -759,139 +765,61 @@ func (w *window) revokeDevice(u cloud.User, id string) {
 	})
 }
 
-// deviceGrid shows devices as slots, or as rows where slots would be too narrow.
-func (w *window) deviceGrid(k *kit, u cloud.User, slots []deviceSlot, width float32) {
-	c, p := k.ctx(), k.p
+// deviceList shows the devices as rows of one card, with adding at its end.
+func (w *window) deviceList(k *kit, u cloud.User, slots []deviceSlot) {
+	c := k.ctx()
 	addable := !u.Disabled
 	remote := w.reachable()
-	add := func() {
-		if remote {
-			w.pair(u.ID)
-		} else {
-			w.openHelpShortcut()
+	winW, _ := c.Size()
+	k.card(func() {
+		if len(slots) == 0 {
+			k.stateRow("暂未授权任何设备", "", nil)
 		}
-	}
-	addLabel := "添加设备"
-	if !remote {
-		addLabel = "设置设备连接"
-	}
-	if winW, _ := c.Size(); width < 300 || winW < 600 {
-		k.card(func() {
-			if len(slots) == 0 {
-				k.stateRow("暂未授权任何设备", "", nil)
-			}
-			for _, d := range slots {
-				status := d.status()
-				if d.online {
-					status = "在线 · " + status
-				}
-				k.deviceRow(d.id, d.name, status, d.icon(), func() {
-					k.confirm("revoke"+d.id, "移除", w.busy, func() { w.revokeDevice(u, d.id) })
+		for _, d := range slots {
+			key := "revoke" + d.id
+			if w.confirm == key {
+				k.deviceRow(d.id, d.name, "移除后需重新配对", "", d.icon(), false, func() {
+					k.confirm(key, "移除", w.busy, func() { w.revokeDevice(u, d.id) })
 				})
+				continue
 			}
-		})
-		if strings.HasPrefix(w.confirm, "revoke") {
-			k.foot("移除后，该设备需重新配对。")
-		}
-		if addable {
-			ui.Row(c).Margin(8, 0, 0, 0).Justify(ui.Center).Children(func() {
-				button := k.primaryAction
-				if !remote {
-					button = func(key, label string, icon *ui.SVG, disabled bool) ui.Element {
-						return k.action(key, label, icon, disabled, false)
-					}
+			status := d.status()
+			if d.online {
+				status = "在线 · " + status
+			}
+			k.deviceRow(d.id, d.name, status, d.tip(), d.icon(), d.online, func() {
+				// A narrow window spells the action out; there is no hover to explain a cross.
+				if winW < 600 {
+					k.confirm(key, "移除", w.busy, func() { w.revokeDevice(u, d.id) })
+					return
 				}
-				if button("add-device", addLabel, iconPlus, w.busy).Clicked() {
-					add()
+				remove := k.iconButton("x-"+d.id, "移除", iconClose, w.busy)
+				if remove.Clicked() {
+					w.confirm = key
 				}
 			})
-			if !remote {
-				k.foot(w.connectionHint())
-			}
-		}
-		return
-	}
-	columns := 2
-	if width >= 450 {
-		columns = 3
-	}
-	if len(slots) == 0 && !addable {
-		k.card(func() { k.stateRow("暂未授权任何设备", "", nil) })
-		return
-	}
-	ui.Grid(c.Key("slots")).Columns(columns).Gap(10).Children(func() {
-		for _, d := range slots {
-			w.deviceCard(k, u, d)
 		}
 		if !addable {
 			return
 		}
-		b := k.button(c.Key("add-device")).Column().Height(124).Radius(14).Gap(6).Padding(8).
-			Label(addLabel).Disabled(w.busy).Justify(ui.Center).AlignItems(ui.Center)
-		fill, hover, edge, ink := p.accent.Alpha(.05), p.accent.Alpha(.10), p.accent.Alpha(.55), p.accentInk
+		label, side := "添加设备", ""
 		if !remote {
-			// Setting up the address is a detour, not a call to action or an error.
-			fill, hover, edge, ink = ui.Transparent, p.hover, p.muted.Alpha(.45), p.muted
-		}
-		if b.Hovered() && !w.busy {
-			fill = hover
-		}
-		if w.busy {
-			b.Cursor(ui.CursorDefault)
-			fill, edge, ink = p.disabledBg, p.hairline, p.disabledFg
-		}
-		b.Background(k.tint(b, "slot", fill)).Border(1, edge).BorderStyle(ui.BorderDashed).Children(func() {
-			ui.Icon(c, iconPlus).Size(18, 18).TextColor(ink)
-			ui.Text(c, addLabel).FontSize(13.5).FontWeight(600).TextColor(ink).SingleLine()
-			if !remote {
-				hint := "当前仅启用本机访问"
-				if w.LAN {
-					hint = "请检查局域网网卡"
-				}
-				ui.Text(c, hint).FontSize(12).TextColor(p.muted).SingleLine()
+			label, side = "设置设备连接", "当前仅启用本机访问"
+			if w.LAN {
+				side = "请检查局域网网卡"
 			}
-		})
-		if b.Clicked() {
-			add()
+		}
+		if k.linkRow("add-device", label, "", side, remote, w.busy).Clicked() {
+			if remote {
+				w.pair(u.ID)
+			} else {
+				w.openHelpShortcut()
+			}
 		}
 	})
-}
-
-func (w *window) deviceCard(k *kit, u cloud.User, d deviceSlot) {
-	c, p := k.ctx(), k.p
-	key := "revoke" + d.id
-	ui.Column(c.Key("slot-"+d.id)).MinHeight(124).MinWidth(0).Padding(12).Radius(14).Background(p.cardFill).Border(1, p.cardEdge).Children(func() {
-		if w.confirm == key {
-			ui.Text(c, d.name).FontSize(13.5).FontWeight(600).TextColor(p.text).SingleLine()
-			ui.Text(c, "移除后需重新配对").FontSize(12).TextColor(p.muted).SingleLine()
-			ui.Box(c).Grow(1)
-			ui.Row(c).Gap(6).Wrap().Children(func() {
-				k.confirm(key, "移除", w.busy, func() { w.revokeDevice(u, d.id) })
-			})
-			return
-		}
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(34, 34).Radius(10).Center().Background(p.hover).Children(func() {
-				ui.Icon(c, d.icon()).Size(17, 17).TextColor(p.text)
-			})
-			ui.Box(c).Grow(1)
-			remove := k.iconButton("x-"+d.id, "移除", iconClose, w.busy)
-			remove.Size(26, 26).Tooltip("移除设备")
-			if remove.Clicked() {
-				w.confirm = key
-			}
-		})
-		ui.Box(c).Grow(1)
-		ui.Text(c, d.name).FontSize(14).FontWeight(600).TextColor(p.text).SingleLine().Tooltip(d.name)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Tooltip(d.tip()).Children(func() {
-			dot := p.faint
-			if d.online {
-				dot = p.ok
-			}
-			ui.Box(c).Size(6, 6).Shrink(0).Radius(999).Background(dot)
-			ui.Text(c, d.status()).FontSize(12).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
-		})
-	})
+	if winW < 600 && !remote && addable {
+		k.foot(w.connectionHint())
+	}
 }
 
 func (w *window) storageSection(k *kit, u cloud.User) {
@@ -903,19 +831,28 @@ func (w *window) storageSection(k *kit, u cloud.User) {
 			text = formatBytes(w.usage.Used) + " / " + formatBytes(w.usage.Limit)
 		}
 	}
-	k.section("存储", text)
+	k.section("存储", "")
 	k.card(func() {
-		ui.Row(c).Padding(12, 14).Gap(14).AlignItems(ui.Center).Children(func() {
-			if w.usage.Used >= 0 && w.usage.Limit > 0 {
+		ui.Row(c).Padding(12, 16).Gap(14).AlignItems(ui.Center).Children(func() {
+			limit := ""
+			switch {
+			case w.usage.Used < 0:
+				ui.Text(c, text).FontSize(14).TextColor(p.muted).Grow(1).MinWidth(0)
+			case w.usage.Limit > 0:
 				frac := min(float32(w.usage.Used)/float32(w.usage.Limit), 1)
-				ui.Box(c).Grow(1).Height(8).Label("存储用量").Draw(func(pt *ui.Painter, r ui.Rect) {
-					pt.Fill(r, p.press, 4)
-					pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, p.accent, 4)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+					ui.Text(c, "已用 "+text).FontSize(14).TextColor(p.text).SingleLine()
+					ui.Box(c).Height(6).Label("存储用量").Draw(func(pt *ui.Painter, r ui.Rect) {
+						pt.Fill(r, p.press, 3)
+						pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, p.accent, 3)
+					})
 				})
-			} else if w.usage.Used >= 0 {
+			default:
+				limit = "不限"
 				ui.Text(c, "已用 "+formatBytes(w.usage.Used)).FontSize(14).TextColor(p.text).SingleLine().Grow(1).MinWidth(0)
-			} else {
-				ui.Box(c).Grow(1)
+			}
+			if limit != "" {
+				ui.Text(c, limit).FontSize(13).TextColor(p.muted).SingleLine()
 			}
 			if k.action("storage"+u.ID, "调整上限", nil, w.busy, false).Clicked() {
 				w.performSelection(w.loadSpace(u, ""))
@@ -924,20 +861,32 @@ func (w *window) storageSection(k *kit, u cloud.User) {
 	})
 }
 
-func (k *kit) deviceRow(id, name, detail string, icon *ui.SVG, control func()) {
+func (k *kit) deviceRow(id, name, detail, tip string, icon *ui.SVG, online bool, control func()) {
 	c, p := k.ctx(), k.p
 	first := k.rows == 0
 	k.rows++
-	ui.Row(c.Key("device-"+id)).MinHeight(64).Padding(10, 12, 10, 16).Gap(12).AlignItems(ui.Center).Draw(func(pt *ui.Painter, r ui.Rect) {
+	ui.Row(c.Key("device-"+id)).MinHeight(60).Padding(10, 12, 10, 16).Gap(12).AlignItems(ui.Center).Draw(func(pt *ui.Painter, r ui.Rect) {
 		if !first {
 			pt.Fill(ui.Rect{X: r.X + 48, Y: r.Y, W: r.W - 48, H: 1}, p.hairline, 0)
 		}
 	}).Children(func() {
 		ui.Icon(c, icon).Size(20, 20).Shrink(0).TextColor(p.muted)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Text(c, name).FontSize(14).FontWeight(600).TextColor(p.text).SingleLine().Tooltip(name)
-			ui.Text(c, detail).FontSize(12).TextColor(p.muted).SingleLine().Tooltip(detail)
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
+			// Two lines: the start of a long name rarely says which device it is.
+			ui.Text(c, name).FontSize(14).FontWeight(600).TextColor(p.text).MaxLines(2).Tooltip(name)
+			line := ui.Row(c).Gap(6).AlignItems(ui.Center)
+			if tip != "" {
+				line.Tooltip(tip)
+			}
+			line.Children(func() {
+				dot := p.faint
+				if online {
+					dot = p.ok
+				}
+				ui.Box(c).Size(6, 6).Shrink(0).Radius(999).Background(dot)
+				ui.Text(c, detail).FontSize(12).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+			})
 		})
-		control()
+		ui.Row(c).Gap(8).Shrink(0).AlignItems(ui.Center).Children(control)
 	})
 }

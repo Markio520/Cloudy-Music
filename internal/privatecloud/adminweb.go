@@ -3,6 +3,7 @@
 package privatecloud
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 //go:embed adminweb.html
@@ -127,14 +129,15 @@ func quotaMB(n int64) string {
 	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%d.%06d", n/1e6, n%1e6), "0"), ".")
 }
 
-// maxQuotaMB is the largest whole number of MB parseQuotaMB accepts.
-const maxQuotaMB = 1<<42 - 1
+// maxQuotaMB is the largest limit parseQuotaMB accepts.
+const maxQuotaMB = 104_857_600 // 100 TB, only to catch a slip of the keyboard
 
 // quotaError explains why parseQuotaMB refused s.
 func quotaError(s string) string {
 	whole, _, _ := strings.Cut(strings.TrimSpace(s), ".")
-	if _, err := strconv.ParseUint(whole, 10, 42); errors.Is(err, strconv.ErrRange) {
-		return "数值过大，请输入较小的容量；不限制请填 0。"
+	n, err := strconv.ParseUint(whole, 10, 64)
+	if errors.Is(err, strconv.ErrRange) || err == nil && n >= maxQuotaMB {
+		return fmt.Sprintf("上限最大为 %d MB（100 TB）；不限制请填 0。", maxQuotaMB)
 	}
 	return "请输入非负容量（MB），最多保留六位小数。"
 }
@@ -145,12 +148,15 @@ func parseQuotaMB(s string) (int64, bool) {
 	if len(fraction) > 6 || dot && fraction == "" {
 		return 0, false
 	}
-	mb, err := strconv.ParseUint(whole, 10, 42)
-	if err != nil {
+	mb, err := strconv.ParseUint(whole, 10, 64)
+	if err != nil || mb > maxQuotaMB {
 		return 0, false
 	}
 	remainder, err := strconv.ParseUint(fraction+strings.Repeat("0", 6-len(fraction)), 10, 20)
-	return int64(mb)*1_000_000 + int64(remainder), err == nil
+	if err != nil || mb == maxQuotaMB && remainder > 0 {
+		return 0, false
+	}
+	return int64(mb)*1_000_000 + int64(remainder), true
 }
 
 func validLowerHex64(s string) bool {
@@ -230,21 +236,20 @@ func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
 // status and message to answer with instead.
 func (a *adminServer) confirmDialog(r *http.Request, csrf, action, target, ret string) (dialog string, status int, msg string) {
 	field := "id"
-	var title, detail, label string
 	switch action {
 	case "delete-member":
-		var name string
-		a.srv.dbRW.RLock()
-		err := a.srv.db.QueryRowContext(r.Context(), "SELECT COALESCE(NULLIF(up.nickname,''),u.name) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.id!='admin'", target).Scan(&name)
-		a.srv.dbRW.RUnlock()
+		name, err := a.deletableName(r.Context(), target)
 		if err != nil {
 			return "", 400, "无法删除该成员。"
 		}
-		return adminDialog("", "删除成员「"+name+"」？", ret,
-			adminPostForm(action, csrf, "/admin/members", "", "id", target)+
-				`<p class="sub">将撤销所有设备授权并删除该成员的云端数据，无法撤销。保留设备上的本地音乐和已有备份。只需暂停访问时，请选择停用。</p><label class="field"><span>输入成员昵称以确认</span><input class="input" name="confirmation" autocomplete="off" maxlength="48" required></label><div class="acts"><a class="btn" href="`+html.EscapeString(ret)+`">取消</a><button class="btn p">删除成员</button></div></form>`), 200, ""
+		return deleteMemberDialog(csrf, ret, target, name, ""), 200, ""
+	}
+	var icon, title, sub, label string
+	var facts []fact
+	switch action {
 	case "disable":
-		detail, label = "设备将暂停访问，未用的邀请失效。数据保留。", "停用"
+		icon, label = "lock", "停用"
+		facts = []fact{{"phone", "设备将暂停访问，未用的邀请失效"}, {"box", "数据保留"}}
 		var name string
 		a.srv.dbRW.RLock()
 		err := a.srv.db.QueryRowContext(r.Context(), "SELECT COALESCE(NULLIF(up.nickname,''), u.name) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.id!='admin' AND u.disabled=0", target).Scan(&name)
@@ -272,14 +277,18 @@ LEFT JOIN device_names n ON n.hash=d.token_hash LEFT JOIN device_meta m ON m.has
 			name = "未命名设备 " + target[:12]
 		}
 		title = "移除「" + name + "」？"
-		facts := []string{owner}
+		parts := []string{owner}
 		if platform != "" {
-			facts = append(facts, platform)
+			parts = append(parts, platformLabel(platform))
 		}
 		if seen > 0 {
-			facts = append(facts, relativeTime(seen)+"在线")
+			parts = append(parts, relativeTime(seen)+"在线")
 		}
-		detail = `<bdi>` + html.EscapeString(strings.Join(facts, " · ")) + `</bdi><br>该设备将无法继续同步，重新使用时需要再次配对。`
+		icon, sub = "pc", `<bdi>`+html.EscapeString(strings.Join(parts, " · "))+`</bdi>`
+		if strings.EqualFold(platform, "android") || strings.EqualFold(platform, "ios") {
+			icon = "phone"
+		}
+		facts = []fact{{"refresh", "该设备将无法继续同步，重新使用时需要再次配对"}}
 	case "packages/delete":
 		ids, err := a.srv.listValidPackageIDs()
 		if err != nil {
@@ -288,13 +297,41 @@ LEFT JOIN device_names n ON n.hash=d.token_hash LEFT JOIN device_meta m ON m.has
 		if !slices.Contains(ids, target) {
 			return "", 404, "音源包不存在"
 		}
-		detail, label = "服务器将删除此音源包，所有用户都将无法再从这里下载。", "移除"
+		icon, label = "wave", "移除"
+		facts = []fact{{"wave", "服务器将删除此音源包，全部成员都将无法再从这里下载"}}
 		title = "移除「" + target + "」？"
 	default:
 		return "", 400, "请选择需要确认的操作。"
 	}
-	return adminDialog("", title, ret, `<p class="sub">`+detail+`</p><div class="acts"><a class="btn" href="`+html.EscapeString(ret)+`">取消</a>`+
+	return askDialog("", icon, title, ret, sub, facts, `<div class="acts"><a class="btn" href="`+html.EscapeString(ret)+`">取消</a>`+
 		adminPostForm(action, csrf, ret, "", field, target)+`<button class="btn p">`+label+`</button></form></div>`), 200, ""
+}
+
+// deletableName is the name that has to be typed to delete member id.
+func (a *adminServer) deletableName(ctx context.Context, id string) (name string, err error) {
+	a.srv.dbRW.RLock()
+	defer a.srv.dbRW.RUnlock()
+	err = a.srv.db.QueryRowContext(ctx, "SELECT COALESCE(NULLIF(up.nickname,''),u.name) FROM users u LEFT JOIN user_policies up ON up.owner=u.id WHERE u.id=? AND u.id!='admin'", id).Scan(&name)
+	return name, err
+}
+
+// deleteMemberDialog asks for the member's name. After a wrong one it comes back
+// with the name it expects.
+func deleteMemberDialog(csrf, ret, id, name, typed string) string {
+	title, block := "删除成员「"+name+"」？", ""
+	if utf8.RuneCountInString(name) > 12 {
+		// The name has to be read in full to be typed, so it gets its own block.
+		title, block = "删除成员？", `<p class="fullname"><bdi>`+html.EscapeString(name)+`</bdi></p>`
+	}
+	invalid, msg := "", ""
+	if typed != "" {
+		invalid, msg = ` aria-invalid="true"`, "昵称不匹配，请输入「"+strings.TrimSpace(name)+"」"
+	}
+	back := html.EscapeString(ret)
+	return askDialog("", "x", title, ret, "", []fact{{"x", "撤销所有设备授权并删除云端数据，无法撤销"}, {"box", "保留设备上的本地音乐和已有备份"}, {"lock", "只需暂停访问时，请选择停用"}},
+		block+adminPostForm("delete-member", csrf, "/admin/members", "", "id", id)+
+			`<label class="field"><span>输入成员昵称以确认</span><input class="input" name="confirmation" value="`+html.EscapeString(typed)+`" autocomplete="off" maxlength="48" required autofocus`+invalid+`></label>`+fieldError(msg)+
+			`<div class="acts"><a class="btn" href="`+back+`">取消</a><button class="btn p">删除成员</button></div></form>`)
 }
 
 // firstSubmit takes the number of a one-time form. Forms without one are not
@@ -344,7 +381,7 @@ func (a *adminServer) renderLogin(w http.ResponseWriter, r *http.Request, msg st
 		// Name the consequence of further wrong attempts next to the error.
 		if msg == errBadCredentials.Error() {
 			if !v.NeedCode {
-				msg = "口令错误"
+				msg = "密码错误"
 			}
 			msg += "，连续 5 次起锁定，越错越久"
 		}
@@ -407,7 +444,15 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		message = "成员及其云端数据已删除"
-		err = a.srv.DeleteUser(id, r.PostForm.Get("confirmation"))
+		typed := r.PostForm.Get("confirmation")
+		if err = a.srv.DeleteUser(id, typed); errors.Is(err, errNicknameMismatch) {
+			if name, e := a.deletableName(r.Context(), id); e == nil {
+				csrf := r.PostForm.Get("csrf")
+				back := adminMemberPrefix + id
+				a.respond(w, csrf, back, 400, deleteMemberDialog(csrf, back, id, name, typed))
+				return
+			}
+		}
 	case "/admin/disable", "/admin/enable":
 		message = "已恢复使用"
 		if r.URL.Path == "/admin/disable" {
@@ -457,7 +502,7 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 			a.actionError(w, r, 400, "请选择有效的默认审批方式。", ret)
 			return
 		}
-		message = "已保存新成员默认策略（不影响已有成员）"
+		message = "已保存新成员默认规则（不影响已有成员）"
 		now := ServerDefaults{
 			PublicRegistration:     parseFormBool(r.PostForm.Get("public_registration")),
 			DefaultDeviceLimit:     limit,
@@ -496,7 +541,7 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 			a.respond(w, csrf, ret, 400, quotaDialog(csrf, "", ret, id, mb, quotaError(mb)))
 			return
 		}
-		message = "容量上限已更新"
+		message = "存储上限已更新"
 		err = a.srv.SetUserQuota(id, limit)
 	case "/admin/space":
 		if !a.firstSubmit(r) {
@@ -508,7 +553,7 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 			a.forgetSubmit(r)
 		} else {
 			a.respond(w, r.PostForm.Get("csrf"), ret, 200, adminDialog("", "个人空间备份已校验", ret,
-				`<p class="sub">已保存到服务器数据目录的 `+html.EscapeString(filepath.Base(path))+`。请妥善保管，恢复时使用全新目录并重新配对设备。</p><div class="acts"><a class="btn p" href="`+html.EscapeString(ret)+`">完成</a></div>`))
+				`<div class="card kv"><div class="row"><span>文件</span><b>`+html.EscapeString(filepath.Base(path))+`</b></div><div class="row"><span>位置</span><b>服务器数据目录</b></div></div><p class="sub">请妥善保管，恢复时使用全新目录并重新配对设备。</p><div class="acts"><a class="btn p" href="`+html.EscapeString(ret)+`">完成</a></div>`))
 			return
 		}
 	case "/admin/backup":

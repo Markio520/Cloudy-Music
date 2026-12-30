@@ -23,7 +23,7 @@ func TestLongValuesLeaveRoomForButtons(t *testing.T) {
 			w       *window
 			buttons []string
 		}{
-			{"settings", &window{dir: path, location: "x", page: pageSettings, settings: settings{Port: "19763"}}, []string{"打开数据目录", "选择数据目录"}},
+			{"settings", &window{dir: path, location: "x", page: pageSettings, settingsTab: 2, settings: settings{Port: "19763"}}, []string{"打开数据目录", "选择数据目录"}},
 			{"address", &window{dir: path, page: pageHelp, settings: settings{Port: "19763", Base: base}}, []string{"修改"}},
 			{"overview", &window{dir: path, settings: settings{Port: "19763", Base: base}, state: state{online: true, users: []cloud.User{{ID: "admin", Name: "管理员", Admin: true}}}}, []string{"停止服务", "一键连接"}},
 			{"logs", &window{dir: path, page: pageLogs, logLoaded: true, settings: settings{Port: "19763"}}, []string{"刷新日志", "复制诊断摘要", "打开日志目录"}},
@@ -32,7 +32,12 @@ func TestLongValuesLeaveRoomForButtons(t *testing.T) {
 			nav := tc.w.navWidth(float32(width))
 			for _, label := range tc.buttons {
 				r, ok := tt.Find(label)
-				if !ok || r.X < nav+14 || r.X+r.W > float32(width)-26 {
+				// The log actions sit on the page itself, the others inside a card.
+				edge := float32(26)
+				if tc.name == "logs" {
+					edge = 14
+				}
+				if !ok || r.X < nav+14 || r.X+r.W > float32(width)-edge {
 					t.Errorf("%s at %d: %s at %.0f..%.0f (found %t)", tc.name, width, label, r.X, r.X+r.W, ok)
 				}
 			}
@@ -154,7 +159,7 @@ func TestEnterSubmitsForms(t *testing.T) {
 	}
 	w = open()
 	w.space = user
-	if enter(w, "新上限（MB）", "x"); w.notice != "请输入非负容量（最多 6 位小数），0 表示不限" {
+	if enter(w, "存储上限（MB）", "x"); w.notice != "请输入 0 到 104857600 MB 之间的容量（最多 6 位小数），0 表示不限" {
 		t.Error("limit not submitted", w.notice)
 	}
 }
@@ -287,7 +292,32 @@ func TestLongMemberList(t *testing.T) {
 		tt.Advance(time.Second)
 	}
 	last, ok := tt.Find("成员0999")
-	if !ok || last.Y+last.H > 700-80 {
+	// Manual creation is pinned below the list; the last row ends above it.
+	manual, pinned := tt.Find("手动创建成员")
+	if !ok || !pinned || last.Y+last.H > manual.Y {
 		t.Fatal("the last member is out of reach", last, ok)
+	}
+}
+
+// A second tooltip on one element panics as soon as the pointer rests on it.
+func TestIconButtonTooltipsShowOnce(t *testing.T) {
+	user := cloud.User{ID: "u1", Name: "小雨", DeviceLimit: 2}
+	people := &window{settings: settings{Port: "19763"}, page: pagePeople, selected: "u1", state: state{online: true, users: []cloud.User{user}}}
+	people.memberDevices = []cloud.AccountDevice{{Hash: "a", Name: "手机", Platform: "android"}}
+	dialog := &window{settings: settings{Port: "19763"}, page: pagePeople, selected: "u1", creating: true, state: state{online: true, users: []cloud.User{user}}}
+	setup := &window{settings: settings{Port: "19763"}, firstRun: true}
+	for _, tc := range []struct {
+		w     *window
+		width int
+		label string
+	}{{people, 1040, "移除"}, {dialog, 880, "关闭对话框"}, {setup, 510, "成员"}} {
+		tt := testerFor(tc.w, tc.width, 700)
+		r, ok := tt.Find(tc.label)
+		if !ok {
+			t.Fatal("missing", tc.label, tt.Texts())
+		}
+		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		tt.Advance(2 * time.Second)
+		tt.Frame()
 	}
 }

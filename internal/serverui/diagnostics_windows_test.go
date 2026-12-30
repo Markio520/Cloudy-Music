@@ -163,6 +163,8 @@ func TestDeploymentDiagnosticFrames(t *testing.T) {
 		if !strings.Contains(w.diag.local, "占用") || hits.Load() != before {
 			t.Fatal("passive remote request or missed bind conflict", w.diag.local)
 		}
+		tt.Scroll(400, 400, 0, 1e5)
+		tt.Advance(time.Second)
 		click("检查 HTTPS")
 		wait()
 		if hits.Load() != before+1 || !strings.Contains(w.diag.remote, "HTTP 204") {

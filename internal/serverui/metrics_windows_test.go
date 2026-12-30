@@ -159,11 +159,11 @@ func TestOverviewMetricsAndCompactNavStatusPill(t *testing.T) {
 	tt.Frame()
 	for _, want := range []string{
 		"v" + cloud.ServerVersion,
-		"127.0.0.1:19763 · 外部 https://music.example.org",
+		"127.0.0.1:19763", "外部 https://music.example.org",
 		`D:\CloudyTest\Data`,
 		"12-21 09:30",
 		"25.00 GB",
-		"工作集 18.50 MB · 私有 12.30 MB",
+		"工作集 18.50 MB", "私有 12.30 MB",
 		"最近日志中有 1 条错误、3 条警告",
 	} {
 		if !tt.HasText(want) {
@@ -182,17 +182,17 @@ func TestOverviewMetricsAndCompactNavStatusPill(t *testing.T) {
 	w.selectPage(pageOverview)
 	tt.SetSize(510, 500)
 	tt.Frame()
-	if !tt.HasText("运行中") {
-		t.Fatalf("compactNav missing 运行中 pill; texts=%v", tt.Texts())
+	if _, ok := tt.Find("运行中"); !ok && !tt.HasText("运行中 · v"+cloud.ServerVersion) {
+		t.Fatalf("narrow window missing 运行中 status; texts=%v", tt.Texts())
 	}
 	w.online = false
 	tt.Frame()
-	if !tt.HasText("已停止") {
-		t.Fatalf("compactNav missing 已停止 pill; texts=%v", tt.Texts())
+	if _, ok := tt.Find("已停止"); !ok {
+		t.Fatalf("narrow window missing 已停止 status; texts=%v", tt.Texts())
 	}
 	w.busy = true
 	tt.Frame()
-	if !tt.HasText("处理中…") {
-		t.Fatalf("compactNav missing 处理中… pill; texts=%v", tt.Texts())
+	if _, ok := tt.Find("处理中…"); !ok {
+		t.Fatalf("narrow window missing 处理中… status; texts=%v", tt.Texts())
 	}
 }

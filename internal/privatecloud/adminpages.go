@@ -138,7 +138,36 @@ func trimDecimal(v float64) string {
 	return strings.TrimSuffix(fmt.Sprintf("%.1f", v), ".0")
 }
 
-func megabytes(n int64) string { return trimDecimal(float64(n) / 1e6) }
+// sizeLabel writes bytes in the decimal units the storage limit is typed in.
+func sizeLabel(n int64) string {
+	switch {
+	case n < 1_000_000_000:
+		return trimDecimal(float64(n)/1e6) + " MB"
+	case n < 1_000_000_000_000:
+		return trimDecimal(float64(n)/1e9) + " GB"
+	}
+	return trimDecimal(float64(n)/1e12) + " TB"
+}
+
+// usedOfLabel is used against quota, naming the unit once when both share it.
+func usedOfLabel(used, quota int64) string {
+	number, unit, _ := strings.Cut(sizeLabel(used), " ")
+	limit := sizeLabel(quota)
+	if strings.HasSuffix(limit, " "+unit) {
+		return number + " / " + limit
+	}
+	return number + " " + unit + " / " + limit
+}
+
+// platformLabel spells the platforms a device reports as their makers do.
+func platformLabel(platform string) string {
+	for _, known := range []string{"Android", "Windows", "Linux", "iOS", "macOS"} {
+		if strings.EqualFold(platform, known) {
+			return known
+		}
+	}
+	return platform
+}
 
 func kilobytes(n int64) string {
 	kb := float64(n) / 1024
@@ -215,7 +244,8 @@ func (a *adminServer) overviewView(csrf string, approvals []ApprovalRequest, app
 		if approvalErr == nil {
 			online = fmt.Sprintf("%d <small>/ %d</small>", t.online, t.devices)
 		}
-		used = megabytes(t.used) + " <small>MB</small>"
+		number, unit, _ := strings.Cut(sizeLabel(t.used), " ")
+		used = number + " <small>" + unit + "</small>"
 	}
 	lastBackup := "—"
 	if list, e := a.adminSnapshots(); e == nil && len(list) > 0 {
@@ -247,10 +277,10 @@ func (a *adminServer) overviewView(csrf string, approvals []ApprovalRequest, app
 		b.WriteString(`<h2>开始使用</h2>` + emptyCard("users", "还没有成员", `<div><a class="btn p" href="/admin/members#invite">`+adminIcon("plus")+`邀请成员</a></div>`))
 	}
 	cpu, disk := splitAdminResources(m.Resources)
-	fmt.Fprintf(&b, `<h2>服务</h2><div class="card"><div class="row"><div class="t">版本</div><span class="val">%s · 协议 %s</span></div><div class="row"><div class="t">磁盘可用</div><span class="val">%s</span></div><div class="row"><div class="t">Go 堆内存</div><span class="val">%.2f MB</span></div><div class="row"><div class="t">累计 CPU 时间</div><span class="val">%s</span></div>`,
+	fmt.Fprintf(&b, `<h2>服务</h2><div class="card"><div class="row"><div class="t">版本</div><span class="val">%s · 协议 %s</span></div><div class="row"><div class="t">磁盘可用</div><span class="val">%s</span></div><details class="more"><summary class="row">运行详情</summary><div class="row"><div class="t">Go 堆内存</div><span class="val">%.2f MB</span></div><div class="row"><div class="t">累计 CPU 时间</div><span class="val">%s</span></div></details>`,
 		m.Version, m.Protocol, html.EscapeString(disk), float64(m.HeapBytes)/1e6, html.EscapeString(cpu))
 	// The bottom tabs have no room for these two.
-	b.WriteString(`<a class="row only-m" href="/admin/defaults"><div class="t">默认策略</div>` + chevron() + `</a>` +
+	b.WriteString(`<a class="row only-m" href="/admin/defaults"><div class="t">新成员默认规则</div>` + chevron() + `</a>` +
 		adminAction("logout", csrf, "", "row only-m bad", `<span class="t">退出登录</span>`) + `</div>`)
 	return pageView("overview", b.String(), ""), nil
 }
@@ -274,7 +304,7 @@ func approvalCard(csrf, ret string, list []ApprovalRequest) string {
 			}
 			parts = append(parts, "添加设备「"+dev+"」")
 			if ap.Platform != "" {
-				parts = append(parts, ap.Platform)
+				parts = append(parts, platformLabel(ap.Platform))
 			}
 		case ApprovalKindQuotaIncrease:
 			parts = append(parts, "设备上限 "+limitNumber(ap.DeviceLimit)+" → "+limitNumber(ap.RequestedLimit))
@@ -363,17 +393,17 @@ func policyRows(limitName string, limit int, modeName, mode, removeName string, 
 		mode = ApprovalDevice
 	}
 	return `<div class="row"><div class="t">设备上限<span>0 为不限</span></div>` + numberPill(limitName, strconv.Itoa(limit)) + `</div>` +
-		`<div class="row stack"><div class="t">新设备审批</div>` + segmented(modeName, mode, [][2]string{{ApprovalDevice, "已授权设备"}, {ApprovalAdmin, "管理员"}, {ApprovalSelf, "成员自主"}}) + `</div>` +
-		switchRow("自行移除旧设备", removeName, remove) + switchRow("设置登录密码", passwordName, password)
+		`<div class="row stack"><div class="t">新设备审批</div>` + segmented(modeName, mode, [][2]string{{ApprovalAdmin, "管理员审批"}, {ApprovalDevice, "已授权设备"}, {ApprovalSelf, "成员自主"}}) + `</div>` +
+		switchRow("允许自行移除旧设备", removeName, remove) + switchRow("允许密码登录", passwordName, password)
 }
 
 // --- defaults ---
 
 func (a *adminServer) defaultsView(csrf string) adminView {
-	content := pageHead("默认策略", "")
+	content := pageHead("新成员默认规则", "")
 	d, err := a.srv.ServerDefaults()
 	if err != nil {
-		return pageView("defaults", content+alertCard("无法读取默认策略"), "")
+		return pageView("defaults", content+alertCard("无法读取新成员默认规则"), "")
 	}
 	content += adminPostForm("defaults", csrf, "/admin/defaults", "", "was", policyWas(d.policy())) + `<div class="card">` +
 		policyRows("default_device_limit", d.DefaultDeviceLimit, "default_approval_mode", d.DefaultApprovalMode,
@@ -480,12 +510,12 @@ func memberRows(users []adminUserRow) string {
 				devClass += " warn"
 			}
 		}
-		quota := megabytes(u.Used) + " MB"
+		quota := sizeLabel(u.Used)
 		if u.Quota > 0 {
 			pct, class := usage(u.Used, u.Quota)
-			quota = fmt.Sprintf(`%s / %s MB<div class="bar%s"><i style="width:%.1f%%"></i></div>`, megabytes(u.Used), quotaMB(u.Quota), class, pct)
+			quota = fmt.Sprintf(`%s<div class="bar%s"><i style="width:%.1f%%"></i></div>`, usedOfLabel(u.Used, u.Quota), class, pct)
 		}
-		fmt.Fprintf(&b, `<a class="row" href="%s%s">%s<div class="t"><b><bdi>%s</bdi>%s</b><span>%s</span></div><div class="%s">%s</div><div class="quota">%s</div>%s</a>`,
+		fmt.Fprintf(&b, `<a class="row member" href="%s%s">%s<div class="t"><b><bdi>%s</bdi>%s</b><span>%s</span></div><div class="%s">%s</div><div class="quota">%s</div>%s</a>`,
 			adminMemberPrefix, html.EscapeString(u.ID), adminAvatar(u.ID, displayName(u), u.Disabled), html.EscapeString(displayName(u)), memberTags(u), presence(u, false), devClass, devices, quota, chevron())
 	}
 	b.WriteString(`</div>`)
@@ -511,7 +541,11 @@ func searchNote(shown int, more bool) string {
 // memberPane is the desktop list beside a member's details.
 func memberPane(csrf, selected, query string, users []adminUserRow, total, page int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, `<div class="list only-d"><div class="list-head">成员<a class="btn" href="#create">手动创建</a><a class="btn p ic" href="#invite" aria-label="邀请成员">%s</a></div>`, adminIcon("plus"))
+	count := ""
+	if query == "" {
+		count = strconv.Itoa(total)
+	}
+	fmt.Fprintf(&b, `<div class="list only-d"><div class="list-head">成员<span class="sub">%s</span><a class="btn p s" href="#invite" aria-label="邀请成员">%s邀请</a></div>`, count, adminIcon("plus"))
 	b.WriteString(searchForm(csrf, query))
 	for _, u := range users {
 		on := ""
@@ -526,8 +560,13 @@ func memberPane(csrf, selected, query string, users []adminUserRow, total, page 
 	} else {
 		b.WriteString(searchNote(len(users), total > len(users)))
 	}
-	b.WriteString(`</div>`)
+	b.WriteString(manualCreateLink() + `</div>`)
 	return b.String()
+}
+
+// manualCreateLink sits under the member list, apart from inviting.
+func manualCreateLink() string {
+	return `<a class="manual" href="#create">` + adminIcon("plus") + `手动创建成员</a>`
 }
 
 func (a *adminServer) inviteDialogs(csrf string) string {
@@ -571,15 +610,18 @@ func inviteDialog(csrf, id, ret, nickname, limit, mode, msg string) string {
 
 func createDialog(csrf, id, ret, name, msg string) string {
 	back, focus := dialogClose(id, ret), dialogFocus(id)
-	return adminDialog(id, "只创建账号", back, adminPostForm("users", csrf, ret, "")+
-		`<label class="field"><span>名称</span><input class="input" name="name" value="`+html.EscapeString(name)+`" required pattern=".*\S.*" title="请输入非空名称" maxlength="48"`+focus+`></label>`+fieldError(msg)+
+	return adminDialog(id, "手动创建成员", back, adminPostForm("users", csrf, ret, "")+
+		`<label class="field"><span>用户名</span><input class="input" name="name" value="`+html.EscapeString(name)+`" required pattern=".*\S.*" title="请输入非空名称" maxlength="48"`+focus+`></label>`+fieldError(msg)+
 		`<div class="acts"><a class="btn" href="`+html.EscapeString(back)+`">取消</a><button class="btn p">创建</button></div></form>`)
 }
 
 func quotaDialog(csrf, id, ret, member, mb, msg string) string {
 	back, focus := dialogClose(id, ret), dialogFocus(id)
+	if msg != "" {
+		focus += ` aria-invalid="true"`
+	}
 	return adminDialog(id, "存储上限", back, adminPostForm("quota", csrf, ret, "", "id", member)+
-		fmt.Sprintf(`<label class="field"><span>上限（MB），0 为不限</span><input class="input" type="number" inputmode="decimal" min="0" max="%d" step="any" required name="mb" value="%s"%s></label>`, int64(maxQuotaMB), html.EscapeString(mb), focus)+fieldError(msg)+
+		fmt.Sprintf(`<label class="field"><span>存储上限（MB），0 为不限</span><input class="input" type="number" inputmode="decimal" min="0" max="%d" step="any" required name="mb" value="%s"%s></label>`, int64(maxQuotaMB), html.EscapeString(mb), focus)+fieldError(msg)+
 		`<div class="acts"><a class="btn" href="`+html.EscapeString(back)+`">取消</a><button class="btn p">保存</button></div></form>`)
 }
 
@@ -596,8 +638,8 @@ func (a *adminServer) membersView(csrf string, page int) (adminView, *adminViewE
 	if page > 1 {
 		ret = fmt.Sprintf("%s%d", adminUsersPrefix, page)
 	}
-	head := pageHead("成员", `<a class="btn ic" href="/admin/defaults" aria-label="默认策略">`+adminIcon("sliders")+`</a><a class="btn" href="#create">手动创建</a><a class="btn p" href="#invite">`+adminIcon("plus")+`邀请成员</a>`)
-	content := `<div class="page only-m">` + head + searchForm(csrf, "") + memberRows(users) + memberPager(total, page) + `</div>`
+	head := pageHead("成员", `<a class="btn ic" href="/admin/defaults" aria-label="新成员默认规则">`+adminIcon("sliders")+`</a><a class="btn p" href="#invite" aria-label="邀请成员">`+adminIcon("plus")+`<span>邀请<span class="wide-label">成员</span></span></a>`)
+	content := `<div class="page only-m">` + head + searchForm(csrf, "") + memberRows(users) + memberPager(total, page) + manualCreateLink() + `</div>`
 	dialogs := a.inviteDialogs(csrf)
 	if len(users) > 0 {
 		detail, extra := memberDetail(csrf, ret, users[0])
@@ -691,7 +733,7 @@ func (a *adminServer) searchView(csrf string) (adminView, *adminViewError) {
 	if len(users) > 0 {
 		content += memberRows(users)
 	}
-	content += searchNote(len(users), total > len(users)) + `</div><div class="split only-d">` + memberPane(csrf, selected, query, users, total, 1) + `<div class="pane">` + detail + `</div></div>`
+	content += searchNote(len(users), total > len(users)) + manualCreateLink() + `</div><div class="split only-d">` + memberPane(csrf, selected, query, users, total, 1) + `<div class="pane">` + detail + `</div></div>`
 	return adminView{"members", content, a.inviteDialogs(csrf) + dialogs, "搜索成员"}, nil
 }
 
@@ -717,8 +759,20 @@ func memberDetail(csrf, ret string, u adminUserRow) (string, string) {
 	if u.Disabled {
 		tags += `<em class="tag">已停用</em>`
 	}
-	fmt.Fprintf(&b, `<div class="inner"><div class="hero">%s<div class="t"><h1><bdi>%s</bdi>%s</h1><span>%s · <bdi>%s</bdi></span></div>`,
-		adminAvatar(u.ID, name, u.Disabled), html.EscapeString(name), tags, state, html.EscapeString(login))
+	var sync []string
+	if u.LibraryRev != 0 || u.OrderRev != 0 || u.ExtraRev != 0 || u.HasProfile {
+		sync = append(sync, fmt.Sprintf("喜欢与歌单修订 %d", u.LibraryRev), fmt.Sprintf("排序修订 %d", u.OrderRev))
+		if u.ExtraRev != 0 {
+			sync = append(sync, fmt.Sprintf("附加状态修订 %d", u.ExtraRev))
+		}
+		if u.HasProfile {
+			sync = append(sync, "个人配置已保存")
+		}
+	} else {
+		sync = []string{"尚无同步记录"}
+	}
+	fmt.Fprintf(&b, `<div class="inner"><div class="hero">%s<div class="t"><h1><bdi>%s</bdi>%s</h1><span>%s · <bdi>%s</bdi> · %s</span></div>`,
+		adminAvatar(u.ID, name, u.Disabled), html.EscapeString(name), tags, state, html.EscapeString(login), strings.Join(sync, " · "))
 	if u.Disabled {
 		b.WriteString(adminAction("enable", csrf, ret, "btn p", "恢复使用", "id", u.ID))
 	}
@@ -728,10 +782,10 @@ func memberDetail(csrf, ret string, u adminUserRow) (string, string) {
 	}
 	b.WriteString(adminAction("space", csrf, ret, "", adminIcon("box")+"备份个人空间", "id", u.ID))
 	if !u.Disabled && !u.Admin {
-		b.WriteString(`<div class="d"><a href="` + disablePath(html.EscapeString(u.ID)) + `">` + adminIcon("stop") + `停用成员</a></div>`)
+		b.WriteString(`<a href="` + disablePath(html.EscapeString(u.ID)) + `">` + adminIcon("pause") + `停用成员</a>`)
 	}
 	if !u.Admin {
-		b.WriteString(`<div class="d"><a href="` + adminMemberPrefix + html.EscapeString(u.ID) + `/delete-member">` + adminIcon("stop") + `删除成员</a></div>`)
+		b.WriteString(`<div class="d"><a href="` + adminMemberPrefix + html.EscapeString(u.ID) + `/delete-member">` + adminIcon("trash") + `删除成员</a></div>`)
 	}
 	b.WriteString(`</div></details></div>`)
 
@@ -743,13 +797,16 @@ func memberDetail(csrf, ret string, u adminUserRow) (string, string) {
 	if u.DeviceLimit > 0 && u.DeviceCount > u.DeviceLimit {
 		fmt.Fprintf(&b, `<p class="note" style="margin:0 0 10px">%s当前已授权 %d 台，高于上限 %d 台。现有设备已保留，系统将阻止新增授权，可手动移除。</p>`, adminIcon("warn"), u.DeviceCount, u.DeviceLimit)
 	}
-	b.WriteString(`<div class="slots">`)
+	b.WriteString(`<div class="card">`)
+	if len(u.Devices) == 0 && u.Disabled {
+		b.WriteString(`<div class="row"><div class="t sub">尚未添加设备</div></div>`)
+	}
 	for _, d := range u.Devices {
 		label := d.Name
 		if label == "" {
 			label = "未命名设备"
 		}
-		platform := d.Platform
+		platform := platformLabel(d.Platform)
 		lower := strings.ToLower(platform)
 		icon := "pc"
 		if strings.Contains(lower, "android") || strings.Contains(lower, "ios") || strings.Contains(lower, "iphone") {
@@ -768,44 +825,29 @@ func memberDetail(csrf, ret string, u adminUserRow) (string, string) {
 		if platform += note; platform == "" {
 			platform = "在线"
 		}
-		fmt.Fprintf(&b, `<div class="slot"><span class="ico">%s</span>%s<div class="t"><b><bdi>%s</bdi></b><span>%s<bdi>%s</bdi></span></div></div>`,
-			adminIcon(icon), `<a class="rm" href="`+revokePath(html.EscapeString(u.ID), d.Hash)+`" aria-label="移除 `+html.EscapeString(label)+`" title="移除">`+adminIcon("x")+`</a>`,
-			html.EscapeString(label), dot, html.EscapeString(platform))
+		fmt.Fprintf(&b, `<div class="row device"><span class="ico">%s</span><div class="t"><b><bdi>%s</bdi></b><span>%s<bdi>%s</bdi></span></div>%s</div>`,
+			adminIcon(icon), html.EscapeString(label), dot, html.EscapeString(platform),
+			`<a class="ask" href="`+revokePath(html.EscapeString(u.ID), d.Hash)+`" aria-label="移除 `+html.EscapeString(label)+`" title="移除">`+adminIcon("x")+`</a>`)
 	}
 	if !u.Disabled {
-		b.WriteString(adminAction("invite", csrf, ret, "slot add", adminIcon("plus")+"添加设备", "id", u.ID))
+		b.WriteString(adminAction("invite", csrf, ret, "row add", adminIcon("plus")+"添加设备", "id", u.ID))
 	}
 	b.WriteString(`</div>`)
 
-	used := megabytes(u.Used)
-	amount := used + " MB"
+	amount, bar := "已用 "+sizeLabel(u.Used), `<span>未设上限</span>`
 	pct, class := usage(u.Used, u.Quota)
-	bar := `<div class="t sub">未设上限</div>`
 	if u.Quota > 0 {
-		amount = used + " / " + quotaMB(u.Quota) + " MB"
+		amount = "已用 " + usedOfLabel(u.Used, u.Quota)
 		bar = fmt.Sprintf(`<div class="bar%s" role="progressbar" aria-label="存储空间使用率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="%.0f"><i style="width:%.1f%%"></i></div>`, class, pct, pct)
 	}
-	fmt.Fprintf(&b, `<div class="sec">存储<span class="sub">%s</span></div><div class="box"><div class="store">%s<a class="btn s" href="#quota">调整上限</a></div></div>`, amount, bar)
+	fmt.Fprintf(&b, `<div class="sec">存储</div><div class="card"><div class="row store"><div class="t">%s%s</div><a class="btn s" href="#quota">调整上限</a></div></div>`, amount, bar)
 	if u.Quota > 0 && u.Used >= u.Quota {
 		fmt.Fprintf(&b, `<p class="err" role="alert">%s<span>已达到容量上限，新增同步数据可能无法保存。请检查容量设置。</span></p>`, adminIcon("warn"))
 	}
 
-	b.WriteString(adminPostForm("user-policy", csrf, ret, "", "id", u.ID, "was", policyWas(UserPolicy{u.DeviceLimit, u.ApprovalMode, u.AllowSelfRemove, u.AllowPassword})) + `<div class="sec">权限<button class="btn s p">保存</button></div><div class="card perm">` +
-		policyRows("device_limit", u.DeviceLimit, "approval_mode", u.ApprovalMode, "allow_self_remove", u.AllowSelfRemove, "allow_password", u.AllowPassword) + `</div></form>`)
-
-	var sync []string
-	if u.LibraryRev != 0 || u.OrderRev != 0 || u.ExtraRev != 0 || u.HasProfile {
-		sync = append(sync, fmt.Sprintf("收藏与歌单修订 %d", u.LibraryRev), fmt.Sprintf("排序修订 %d", u.OrderRev))
-		if u.ExtraRev != 0 {
-			sync = append(sync, fmt.Sprintf("附加状态修订 %d", u.ExtraRev))
-		}
-		if u.HasProfile {
-			sync = append(sync, "个人配置已保存")
-		}
-	} else {
-		sync = []string{"尚无同步记录"}
-	}
-	fmt.Fprintf(&b, `<p class="sub" style="margin-top:14px">%s</p></div>`, strings.Join(sync, " · "))
+	b.WriteString(adminPostForm("user-policy", csrf, ret, "", "id", u.ID, "was", policyWas(UserPolicy{u.DeviceLimit, u.ApprovalMode, u.AllowSelfRemove, u.AllowPassword})) + `<div class="sec">权限</div><div class="card perm">` +
+		policyRows("device_limit", u.DeviceLimit, "approval_mode", u.ApprovalMode, "allow_self_remove", u.AllowSelfRemove, "allow_password", u.AllowPassword) +
+		`<div class="row save"><button class="btn s p">保存</button></div></div></form></div>`)
 
 	return b.String(), quotaDialog(csrf, "quota", ret, u.ID, quotaMB(u.Quota), "")
 }
@@ -820,7 +862,7 @@ func (a *adminServer) sourcesView(csrf string) adminView {
 	case err != nil:
 		content += alertCard("无法读取音源包")
 	case len(pkgs) == 0:
-		content += emptyCard("wave", "还没有音源包", "")
+		content += emptyCard("wave", "还没有音源包", `<p class="sub">点右上角「上传音源包」添加</p>`)
 	default:
 		var b strings.Builder
 		b.WriteString(`<div class="card">`)
@@ -831,11 +873,21 @@ func (a *adminServer) sourcesView(csrf string) adminView {
 		}
 		content += b.String() + `</div>`
 	}
+	return pageView("sources", content, uploadDialog(csrf, "upload", ""))
+}
+
+// uploadDialog is the upload form; a refused file is reported inside it.
+func uploadDialog(csrf, id, msg string) string {
+	invalid := ""
+	if msg != "" {
+		invalid = ` aria-invalid="true"`
+	}
+	back := dialogClose(id, "/admin/sources")
 	form := adminPostForm("packages/upload", csrf, "/admin/sources", `enctype="multipart/form-data"`) +
-		`<label class="field"><span>签名音源包（.cloudysource）</span><input class="input" type="file" name="pack" accept=".cloudysource" required></label>` +
+		`<label class="field"><span>签名音源包（.cloudysource）</span><input class="input" type="file" name="pack" accept=".cloudysource" required` + invalid + `></label>` + fieldError(msg) +
 		`<div class="note">` + adminIcon("warn") + `所有授权设备可访问，请勿上传个人凭据</div>` +
-		`<div class="acts"><a class="btn" href="#">取消</a><button class="btn p">上传</button></div></form>`
-	return pageView("sources", content, adminDialog("upload", "上传音源包", "#", form))
+		`<div class="acts"><a class="btn" href="` + back + `">取消</a><button class="btn p">上传</button></div></form>`
+	return adminDialog(id, "上传音源包", back, form)
 }
 
 // --- backups ---
@@ -858,7 +910,7 @@ func (a *adminServer) backupsView(csrf string, page int) (adminView, *adminViewE
 		return adminView{}, &adminViewError{http.StatusNotFound, "该备份页不存在或已被清理。", "/admin/backups"}
 	}
 	if len(list) == 0 {
-		return pageView("backups", content+emptyCard("box", "暂无备份", ""), ""), nil
+		return pageView("backups", content+emptyCard("box", "暂无备份", `<p class="sub">点右上角「立即备份」生成第一份</p>`), ""), nil
 	}
 	var b strings.Builder
 	b.WriteString(`<div class="card">`)

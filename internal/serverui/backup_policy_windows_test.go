@@ -83,8 +83,9 @@ func TestBackupRestoreAvailability(t *testing.T) {
 			if !ready && !tt.HasText("停止服务并验证备份后可恢复") {
 				t.Fatal("missing restore instructions", tt.Texts())
 			}
-			if err := tt.Click("恢复"); err != nil {
-				t.Fatal(err)
+			// Nothing can be restored while the service runs, so no button is offered.
+			if err := tt.Click("恢复"); (err == nil) == tc.online {
+				t.Fatalf("restore button offered=%t: %v", err == nil, err)
 			}
 			tt.Frame()
 			if w.busy || tt.HasText("确认恢复") != ready {

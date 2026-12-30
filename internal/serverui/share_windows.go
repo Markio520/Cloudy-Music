@@ -11,6 +11,7 @@ import (
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 const sourceSuffix = ".cloudysource"
@@ -65,34 +66,43 @@ func publishBytes(dir string, raw []byte, confirm func(sourcepack.Preview) bool)
 	return true, nil
 }
 
-func (w *window) share(k *kit) {
-	k.group("添加共享音源", func() {
-		w.newPackRows(k)
-		k.addRow("publish", "导入已有音源包", func() {
-			w.perform(func() (func(), error) {
-				paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w.win, Title: "共享音源", Filters: []mygo.FileFilter{{Name: "签名音源包", Extensions: []string{"cloudysource"}}}})
-				if e != nil || len(paths) == 0 {
-					return nil, e
-				}
-				ok, e := publish(w.dir, paths[0], func(p sourcepack.Preview) bool {
-					answer, e := mygo.Dialog.Message(mygo.MessageOptions{Parent: w.win, Type: mygo.MessageQuestion, Title: "共享音源", Message: "允许所有用户下载此音源包？", Detail: fmt.Sprintf("%s  ·  %s\n签名指纹 %s\n请先确认发布者可信，且包中不含私人配置或凭据。", p.ID, p.Version, p.Fingerprint), Buttons: []string{"取消", "共享"}, DefaultButton: 0, CancelButton: 0})
-					return e == nil && answer.Button == 1
-				})
-				if !ok {
-					return nil, e
-				}
-				invalidateDiskUsageCache(w.dir)
-				return func() { w.setNotice("音源已共享") }, nil
-			})
+// shareActions sit beside the page title.
+func (w *window) shareActions(k *kit) {
+	if k.action("publish", "导入音源包", nil, w.busy, false).Clicked() {
+		w.importPack()
+	}
+	if k.primaryAction("new-pack", "新建音源包", iconPlus, w.busy).Clicked() {
+		w.packDraft = &packDraft{}
+	}
+}
+
+func (w *window) importPack() {
+	w.perform(func() (func(), error) {
+		paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w.win, Title: "共享音源", Filters: []mygo.FileFilter{{Name: "签名音源包", Extensions: []string{"cloudysource"}}}})
+		if e != nil || len(paths) == 0 {
+			return nil, e
+		}
+		ok, e := publish(w.dir, paths[0], func(p sourcepack.Preview) bool {
+			answer, e := mygo.Dialog.Message(mygo.MessageOptions{Parent: w.win, Type: mygo.MessageQuestion, Title: "共享音源", Message: "允许全部成员下载此音源包？", Detail: fmt.Sprintf("%s  ·  %s\n签名指纹 %s\n请先确认发布者可信，且包中不含私人配置或凭据。", p.ID, p.Version, p.Fingerprint), Buttons: []string{"取消", "共享"}, DefaultButton: 0, CancelButton: 0})
+			return e == nil && answer.Button == 1
 		})
-		k.row("共享目录", "在资源管理器中查看已发布的签名音源包", func() {
-			w.folder(k, "packages", "管理共享文件")
-		})
+		if !ok {
+			return nil, e
+		}
+		invalidateDiskUsageCache(w.dir)
+		return func() { w.setNotice("音源已共享") }, nil
 	})
-	k.group("已共享音源包", func() {
+}
+
+func (w *window) share(k *kit) {
+	if w.packDraft != nil {
+		w.newPackView(k)
+		return
+	}
+	ui.Box(k.ctx()).Height(14)
+	k.card(func() {
 		if len(w.files) == 0 {
-			k.detailRow("暂未共享音源包", "可新建或导入签名音源包（.cloudysource）共享给家庭成员。", nil)
-			return
+			k.detailRow("暂未共享音源包", "可新建或导入签名音源包（.cloudysource）共享给全部成员。", nil)
 		}
 		for _, name := range w.files {
 			pkgName := name
@@ -111,6 +121,9 @@ func (w *window) share(k *kit) {
 					})
 				})
 			})
+		}
+		if k.linkRow("foldershared", "管理共享文件", "", "在资源管理器中查看", false, w.busy).Clicked() {
+			w.openFolder("packages")
 		}
 	})
 }

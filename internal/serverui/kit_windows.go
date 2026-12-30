@@ -53,8 +53,8 @@ func paletteFor(dark bool) palette {
 			hairline:   ui.RGBA(255, 255, 255, 0.08),
 			hover:      ui.RGBA(255, 255, 255, 0.06),
 			press:      ui.RGBA(255, 255, 255, 0.11),
-			disabledBg: ui.RGBA(255, 255, 255, 0.08),
-			disabledFg: ui.RGBA(235, 235, 245, 0.38),
+			disabledBg: ui.RGBA(255, 255, 255, 0.13),
+			disabledFg: ui.RGBA(235, 235, 245, 0.56),
 			accent:     ui.Oklch(0.66, 0.2, 22),
 			accentInk:  ui.Oklch(0.76, 0.14, 22),
 			accentFill: ui.Oklch(0.57, 0.2, 22),
@@ -121,6 +121,8 @@ var (
 	iconCopy     = strokeIcon(`<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>`)
 	iconBack     = strokeIcon(`<path d="m15 18-6-6 6-6"/>`)
 	iconCloud    = strokeIcon(`<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>`)
+	iconPause    = strokeIcon(`<path d="M9 5v14M15 5v14"/>`)
+	iconTrash    = strokeIcon(`<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>`)
 	iconExternal = strokeIcon(`<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>`)
 )
 
@@ -139,10 +141,10 @@ type navItem struct {
 
 var navItems = [...]navItem{
 	{"概览", false, iconHome},
-	{"设备与成员", false, iconUsers},
-	{"审批请求", false, iconBell},
+	{"成员", false, iconUsers},
+	{"审批", false, iconBell},
 	{"备份", false, iconArchive},
-	{"共享音源", false, iconWave},
+	{"音源", false, iconWave},
 	{"日志与诊断", false, iconTerminal},
 	{"设置", true, iconSliders},
 	{"外网与部署", true, iconBook},
@@ -478,15 +480,16 @@ func (k *kit) solidDangerAction(key, label string, icon *ui.SVG, disabled bool) 
 	})
 }
 
+// confirm asks in place: cancel on the left, the confirmation on the right.
 func (k *kit) confirm(key, label string, disabled bool, run func()) {
 	if k.w.confirm == key {
-		// A button of its own: a second Enter must not confirm what the first asked.
-		if k.solidDangerAction(key+"-confirm", "确认"+label, iconWarn, disabled).Clicked() {
-			k.w.confirm = ""
-			run()
-		}
 		if k.action(key+"-cancel", "取消", nil, false, false).AutoFocus().Clicked() {
 			k.w.confirm = ""
+		}
+		// A button of its own: a second Enter must not confirm what the first asked.
+		if k.solidDangerAction(key+"-confirm", "确认"+label, nil, disabled).Clicked() {
+			k.w.confirm = ""
+			run()
 		}
 		return
 	}
@@ -545,10 +548,9 @@ func (k *kit) pick(key, name string, selected *int, disabled bool, labels ...str
 		w, _ := c.MeasureText(0, ui.Span{Text: s, Size: 13})
 		width = max(width, w+26)
 	}
-	if key == "invite-mode" {
-		win, _ := c.Size()
-		width = max(width, (min(468, win-32)-50-2*inset)/float32(len(labels)))
-		height = 40
+	if key == "settings-tab" {
+		width = max(width, (k.w.contentWidth(c)-2*inset)/float32(len(labels)))
+		height = 36
 	}
 	track, capsule := ui.RGBA(0, 0, 0, 0.055), white
 	if k.p.dark {
@@ -629,7 +631,7 @@ func (k *kit) input(key, label, placeholder string, val *string, width float32, 
 		}
 		edge := k.p.hairline
 		if in.Focused() {
-			edge = k.p.accent.Alpha(0.72)
+			edge = k.p.text.Alpha(0.85)
 		} else if box.Hovered() {
 			edge = k.p.text.Alpha(0.20)
 		}
@@ -774,7 +776,7 @@ func (k *kit) stepValue(key string, val *int, minVal, maxVal int, disabled bool)
 		k.entered = in.Submitted()
 		edge := k.p.hairline
 		if in.Focused() {
-			edge = k.p.accent.Alpha(0.72)
+			edge = k.p.text.Alpha(0.85)
 		}
 		box.Border(1, edge)
 		ui.Text(c, "台").FontSize(13.5).TextColor(k.p.text).SingleLine()
@@ -828,5 +830,107 @@ func (k *kit) section(title, side string) {
 		if side != "" {
 			ui.Text(c, side).FontSize(12.5).TextColor(k.p.muted).SingleLine()
 		}
+	})
+}
+
+// infoRow is a label with a value that may take a second line. Each value is
+// one line of its own; long ones lose their middle so that the end stays.
+func (k *kit) infoRow(label string, width float32, warn bool, values ...string) {
+	c, p := k.ctx(), k.p
+	first := k.rows == 0
+	k.rows++
+	ui.Row(c).Padding(10, 16).Gap(12).AlignItems(ui.Center).MinHeight(46).Draw(func(pt *ui.Painter, r ui.Rect) {
+		if !first {
+			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, p.hairline, 0)
+		}
+	}).Children(func() {
+		name := ui.Text(c, label).FontSize(14).FontWeight(500).TextColor(p.text).SingleLine().Shrink(0)
+		if warn {
+			name.TextColor(p.warn)
+		}
+		space, _ := c.MeasureText(0, ui.Span{Text: label, Size: 14})
+		space = max(80, width-space-44)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).AlignItems(ui.End).Children(func() {
+			for _, v := range values {
+				text := ui.Text(c, middleEllipsis(c, v, 13, space)).FontSize(13).TextColor(p.muted).SingleLine().MaxWidth(space).Tooltip(v)
+				if warn {
+					text.TextColor(p.warn)
+				}
+			}
+		})
+	})
+}
+
+// middleEllipsis cuts the middle out of s so that it fits width; the end of a
+// path or an address is what tells it apart.
+func middleEllipsis(c *ui.Context, s string, size, width float32) string {
+	fits := func(t string) bool {
+		w, _ := c.MeasureText(0, ui.Span{Text: t, Size: size})
+		return w <= width
+	}
+	if fits(s) {
+		return s
+	}
+	r := []rune(s)
+	for keep := len(r) - 1; keep > 4; keep-- {
+		head := keep * 2 / 5
+		if t := string(r[:head]) + "…" + string(r[len(r)-(keep-head):]); fits(t) {
+			return t
+		}
+	}
+	return s
+}
+
+// linkRow is a whole row that opens or asks something.
+func (k *kit) linkRow(key, label, desc, side string, danger, disabled bool) ui.Element {
+	c, p := k.ctx(), k.p
+	first := k.rows == 0
+	k.rows++
+	b := k.button(c.Key(key)).Padding(10, 16).Gap(10).MinHeight(50).AlignItems(ui.Center).Justify(ui.Start).Label(label).Disabled(disabled)
+	ink := p.text
+	if danger {
+		ink = p.danger
+	}
+	bg := ui.Transparent
+	if disabled {
+		b.Cursor(ui.CursorDefault)
+		ink = p.disabledFg
+	} else if b.Hovered() {
+		bg = p.hover
+	}
+	bg = k.tint(b, "hover", bg)
+	b.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if bg.A > 0 {
+			pt.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 2, W: r.W - 8, H: r.H - 4}, bg, 8)
+		}
+		if !first {
+			pt.Fill(ui.Rect{X: r.X + 16, Y: r.Y, W: r.W - 32, H: 1}, p.hairline, 0)
+		}
+	}).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, label).FontSize(14).FontWeight(500).TextColor(ink)
+			if desc != "" {
+				ui.Text(c, desc).FontSize(12).TextColor(p.muted).LineHeight(1.4)
+			}
+		})
+		if side != "" {
+			ui.Text(c, side).FontSize(13).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+		}
+		ui.Icon(c, iconNext).Size(15, 15).Shrink(0).TextColor(p.faint)
+	})
+	return b
+}
+
+// boxed is a tinted block inside a page or dialog.
+func (k *kit) boxed(fill ui.Color, children func()) {
+	ui.Column(k.ctx()).Padding(12, 14).Gap(8).Radius(14).Background(fill).Children(children)
+}
+
+// fact is one consequence, led by a small icon.
+func (k *kit) fact(icon *ui.SVG, text string) {
+	c, p := k.ctx(), k.p
+	ui.Row(c).Gap(10).AlignItems(ui.Start).Children(func() {
+		ui.Icon(c, icon).Size(14, 14).Shrink(0).Margin(2, 0, 0, 0).TextColor(p.muted)
+		ui.Text(c, text).FontSize(13.5).TextColor(p.text).LineHeight(1.4).Grow(1).Shrink(1).MinWidth(0)
 	})
 }

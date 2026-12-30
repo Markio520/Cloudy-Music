@@ -38,13 +38,13 @@ func TestMemberListNoRegularMemberLabel(t *testing.T) {
 		tt.Frame()
 
 		for _, want := range []string{
-			"Markio", "管理员", "爸爸", "妈妈", "访客", "已停用", "离线", "邀请", "手动创建",
+			"Markio", "管理员", "爸爸", "妈妈", "访客", "已停用", "离线", "邀请", "手动创建成员",
 		} {
 			if !tt.HasText(want) {
 				t.Fatalf("dark=%v missing %q in %v", dark, want, tt.Texts())
 			}
 		}
-		if err := tt.Click("手动创建"); err != nil {
+		if err := tt.Click("手动创建成员"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
@@ -146,7 +146,7 @@ func TestMemberDetailDowngradeProtectionAndPasswordReset(t *testing.T) {
 	}
 	for _, want := range []string{
 		"爸爸", "1 台在线 · baba", "添加设备", "2 / 2",
-		"权限", "设备数量上限", "台", "新设备审批", "管理员审批", "已授权设备", "自主管理",
+		"权限", "设备数量上限", "台", "新设备审批", "管理员审批", "已授权设备", "成员自主",
 		"允许自行移除旧设备", "允许密码登录",
 		"客厅电脑", "Windows 11",
 		"爸爸的手机", "Android · 离线",
@@ -245,7 +245,7 @@ func TestApprovalsPageAndSidebarBadge(t *testing.T) {
 	tt.Frame()
 
 	for _, want := range []string{
-		"审批请求", "小明", "添加设备「小米 15」",
+		"审批", "小明", "添加设备「小米 15」",
 		"爸爸", "设备上限 2 → 3 · 新换了平板", "允许", "拒绝",
 	} {
 		if !tt.HasText(want) {
@@ -275,17 +275,17 @@ func TestSettingsGlobalDefaultsView(t *testing.T) {
 				DefaultAllowPassword:   true,
 			},
 		},
-		page: pageSettings,
+		page: pageSettings, settingsTab: 1,
 	}
 	tt := ui.NewTester(w.view, 880, 720)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
 
 	for _, want := range []string{
-		"新成员默认规则", "公开注册", "仅管理员邀请",
-		"默认设备上限", "台", "默认新设备审批", "管理员审批", "已授权设备", "自主管理",
-		"允许自行移除旧设备", "允许自行设置密码", "保存默认规则",
-		"修改仅对后续新加入成员生效，已有成员保留各自设置。",
+		"新成员规则", "公开注册", "仅管理员邀请",
+		"默认设备上限", "台", "默认新设备审批", "管理员审批", "已授权设备", "成员自主",
+		"允许自行移除旧设备", "允许密码登录", "保存默认规则",
+		"只影响之后加入的成员",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %v", want, tt.Texts())

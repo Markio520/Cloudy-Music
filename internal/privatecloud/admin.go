@@ -203,7 +203,6 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ret := "/admin"
 			msg := "表单不完整或超出大小限制"
 			if r.URL.Path == "/admin/packages/upload" {
-				ret = "/admin#packages"
 				var maxErr *http.MaxBytesError
 				switch {
 				case errors.As(err, &maxErr):
@@ -211,6 +210,12 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				case errors.Is(err, os.ErrDeadlineExceeded):
 					msg = "上传超时，请检查网络后重试"
 				}
+			}
+			if r.URL.Path == "/admin/packages/upload" {
+				// The form could not be read, so nothing was done; say why where
+				// the file was chosen.
+				a.respond(a.page(w, r), sess.csrf, "/admin/sources", 400, uploadDialog(sess.csrf, "", msg))
+				return
 			}
 			adminError(w, 400, msg, ret)
 			return
@@ -263,22 +268,26 @@ func (a *adminServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 	defer a.srv.maybeReleaseMem()
-	ret := adminReturnFor(r, "/admin#packages")
+	// A refused file is reported in the upload form itself.
+	refuse := func(status int, msg string) {
+		csrf := r.PostForm.Get("csrf")
+		a.respond(w, csrf, "/admin/sources", status, uploadDialog(csrf, "", msg))
+	}
 	file, _, err := r.FormFile("pack")
 	if err != nil {
-		a.actionError(w, r, 400, "缺少上传文件", ret)
+		refuse(400, "缺少上传文件，请选择 .cloudysource 文件")
 		return
 	}
 	defer file.Close()
 	message := "已上传共享音源包"
 	raw, err := io.ReadAll(io.LimitReader(file, sourcepack.MaxSize+1))
 	if err != nil || len(raw) > sourcepack.MaxSize {
-		a.actionError(w, r, 400, "音源包超过 1 MiB", ret)
+		refuse(400, "音源包超过 1 MiB")
 		return
 	}
 	p, err := sourcepack.Parse(raw)
 	if err != nil {
-		a.actionError(w, r, 400, "签名或格式校验失败", ret)
+		refuse(400, "签名或格式校验失败，请重新选择文件")
 		return
 	}
 	target := filepath.Join(a.srv.PackageDir(), p.ID+".cloudysource")
@@ -299,7 +308,7 @@ func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		a.actionError(w, r, 500, "写入失败", ret)
+		refuse(500, "写入失败，请稍后重试")
 		return
 	}
 	a.srv.invalidatePkgCache()

@@ -133,6 +133,7 @@ func TestFirstSetupViews(t *testing.T) {
 			w.online = true
 			tt.Frame()
 			click("设置")
+			click("数据与启动")
 			if _, hasAutoButton := tt.Find("自动启动开关"); hasAutoButton || !tt.HasText("保存配置后") {
 				t.Fatal(tt.Texts())
 			}

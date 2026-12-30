@@ -159,7 +159,7 @@ func TestMemberDeleteDialogRequiresExactName(t *testing.T) {
 	u := cloud.User{ID: "u-delete", Name: "小满", DeviceLimit: 2}
 	w := &window{dir: t.TempDir(), page: pagePeople, selected: u.ID, state: state{online: true, users: []cloud.User{u}}}
 	tt := testerFor(w, 1100, 1250)
-	if err := tt.Click("删除成员"); err != nil {
+	if err := tt.Click("删除成员…"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -180,7 +180,7 @@ func TestMemberDeleteDialogRequiresExactName(t *testing.T) {
 	if w.deleteID != "" || w.deleteName != "" || w.selected != u.ID {
 		t.Fatal("dismiss left stale draft")
 	}
-	if err := tt.Click("删除成员"); err != nil {
+	if err := tt.Click("删除成员…"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -219,8 +219,8 @@ func TestInviteFormAndCodeLayout(t *testing.T) {
 	w.code, _ = inviteBitmap(w.invite.Link)
 	tt.Frame()
 	addr, ok := tt.Find("服务器地址")
-	code, found := tt.Find("六位配对码")
-	if !ok || !found || code.Y <= addr.Y || !tt.HasText("邀请二维码") {
+	code, found := tt.Find("配对码")
+	if !ok || !found || code.Y >= addr.Y || !tt.HasText("邀请二维码") {
 		t.Fatal(addr, code, tt.Texts())
 	}
 	shot("invite-external")

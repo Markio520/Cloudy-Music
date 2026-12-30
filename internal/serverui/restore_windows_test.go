@@ -52,6 +52,8 @@ func TestRestoreNamesStoppedDevicesAndUndo(t *testing.T) {
 	if w.preview.Path == "" {
 		t.Fatal("the copy lost its check after a refresh")
 	}
+	// The consequences are asked about in a dialog once the copy is verified.
+	w.confirm = "restore" + w.preview.Path
 	tt := testerFor(w, 1000, 1200)
 	for _, want := range []string{"恢复前副本", "在该备份之后同步过的设备会停止同步", "缺少恢复保护记录 restore-guard-1.json"} {
 		if !strings.Contains(strings.Join(tt.Texts(), "\n"), want) {

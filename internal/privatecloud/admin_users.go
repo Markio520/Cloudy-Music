@@ -27,16 +27,27 @@ func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, 
 	}
 	fmt.Fprintf(&b, `<p class="sub">%s%d 分钟内有效，仅一次</p>`, who, minutes)
 	base, _, _ := strings.Cut(link, "#")
-	if link != "" {
-		fmt.Fprintf(&b, `<p class="center sub">服务器地址<br><bdi>%s</bdi></p>`, html.EscapeString(DisplayBase(base)))
+	local := isLoopbackBase(base)
+	// What to scan or type comes first, then where to use it. A QR code is for
+	// another device, which cannot use this computer's own address.
+	if link != "" && !local {
+		if image, e := qr.Encode(link, qr.M); e == nil {
+			if Pinned(link) {
+				b.WriteString(`<p class="connect-help">连接同一网络，扫码或粘贴完整链接。仅输入地址无法验证服务器证书。六位码不含证书指纹。</p>`)
+			}
+			fmt.Fprintf(&b, `<div class="qr"><img alt="%s" src="data:image/png;base64,%s"></div>`, html.EscapeString(qrAlt), base64.StdEncoding.EncodeToString(image.PNG()))
+		}
 	}
 	switch {
 	case Pinned(link) && len(code) == 6:
 		// A typed address carries no fingerprint, so only the link works.
 	case len(code) == 6:
-		b.WriteString(`<p class="center sub">六位配对码</p>`)
-		// Spaced for reading; copying still yields the six digits.
-		fmt.Fprintf(&b, `<div class="code">%s<i>%s</i></div>`, html.EscapeString(code[:3]), html.EscapeString(code[3:]))
+		// One box per digit; copying still yields the six digits.
+		b.WriteString(`<div class="code six" aria-label="配对码">`)
+		for _, digit := range code {
+			fmt.Fprintf(&b, `<span>%s</span>`, html.EscapeString(string(digit)))
+		}
+		b.WriteString(`</div>`)
 	case code != "":
 		fmt.Fprintf(&b, `<div class="code long">%s</div>`, html.EscapeString(code))
 	}
@@ -44,19 +55,15 @@ func (a *adminServer) renderCodeDialog(w http.ResponseWriter, csrf, ret, title, 
 		fmt.Fprintf(&b, `<p class="center sub">%s</p>`, html.EscapeString(hint))
 	}
 	if link != "" {
-		// A QR code is for another device, which cannot use this computer's own address.
-		if isLoopbackBase(base) {
-			fmt.Fprintf(&b, `<div class="note">%s<strong>当前地址仅限本机访问</strong></div>`, adminIcon("warn"))
+		fmt.Fprintf(&b, `<div class="boxed"><span>服务器地址</span><b><bdi>%s</bdi></b></div>`, html.EscapeString(DisplayBase(base)))
+		if local {
+			b.WriteString(`<div class="alert"><b>当前地址仅限本机访问</b>`)
 			if !strings.Contains(link, "#reset-") {
-				b.WriteString(`<p class="connect-help">添加手机或其他电脑，请先在服务端开启局域网访问或配置外部 HTTPS 地址，再生成新邀请。</p>`)
+				b.WriteString(`<p>手机或其他电脑需先在服务端开启局域网访问或配置外部 HTTPS 地址，再重新生成邀请。</p>`)
 			}
-		} else if image, e := qr.Encode(link, qr.M); e == nil {
-			if Pinned(link) {
-				b.WriteString(`<p class="connect-help">连接同一网络，扫码或粘贴完整链接。仅输入地址无法验证服务器证书。六位码不含证书指纹。</p>`)
-			}
-			fmt.Fprintf(&b, `<div class="qr"><img alt="%s" src="data:image/png;base64,%s"></div>`, html.EscapeString(qrAlt), base64.StdEncoding.EncodeToString(image.PNG()))
+			b.WriteString(`</div>`)
 		}
-		fmt.Fprintf(&b, `<div class="link">%s<span>%s</span></div>`, adminIcon("link"), html.EscapeString(link))
+		fmt.Fprintf(&b, `<div class="link"><span>%s</span></div>`, html.EscapeString(link))
 	}
 	fmt.Fprintf(&b, `<div class="acts"><a class="btn p" href="%s">完成</a></div>`, html.EscapeString(ret))
 	a.respond(w, csrf, ret, 200, adminDialog("", title, ret, b.String()))

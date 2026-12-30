@@ -152,7 +152,7 @@ func TestAdminUserDetails(t *testing.T) {
 				return tail
 			}
 			first, second := detail(u.ID), detail(other.ID)
-			for _, label := range []string{"设备<span class=\"sub\">1 / 2", "收藏与歌单修订 1", "排序修订 1", "附加状态修订 1", "已达到容量上限", "样本 &lt;设备&gt;"} {
+			for _, label := range []string{"设备<span class=\"sub\">1 / 2", "喜欢与歌单修订 1", "排序修订 1", "附加状态修订 1", "已达到容量上限", "样本 &lt;设备&gt;"} {
 				if !strings.Contains(first, label) || strings.Contains(second, label) {
 					t.Error("missing or misattributed status", label)
 				}

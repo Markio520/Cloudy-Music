@@ -332,7 +332,7 @@ func TestAdminErrorContextAndUploadHTML(t *testing.T) {
 	res.Body.Close()
 	uploadErr := string(raw)
 	if res.StatusCode != 400 || !over(uploadErr, "音源", "签名或格式校验失败") {
-		t.Fatalf("upload error not rendered via adminError: status=%d body=%s", res.StatusCode, uploadErr)
+		t.Fatalf("upload error not reported in the upload dialog: status=%d body=%s", res.StatusCode, uploadErr)
 	}
 
 	// Oversized multipart upload (> 1 MiB + 4 KiB) renders HTML adminError with exact size message.
@@ -356,8 +356,8 @@ func TestAdminErrorContextAndUploadHTML(t *testing.T) {
 	bigRaw, _ := io.ReadAll(bigRes.Body)
 	bigRes.Body.Close()
 	bigErr := string(bigRaw)
-	if bigRes.StatusCode != 400 || !strings.Contains(bigErr, "<h3>操作未完成</h3>") || !strings.Contains(bigErr, "音源包超过 1 MiB") || !strings.Contains(bigErr, `href="/admin/sources">返回重试</a>`) {
-		t.Fatalf("oversized multipart upload not rendered via adminError: status=%d body=%s", bigRes.StatusCode, bigErr)
+	if bigRes.StatusCode != 400 || !strings.Contains(openDialog(t, bigErr), "上传音源包") || !strings.Contains(openDialog(t, bigErr), "音源包超过 1 MiB") {
+		t.Fatalf("oversized multipart upload not reported in the upload dialog: status=%d body=%s", bigRes.StatusCode, bigErr)
 	}
 
 	// Uppercase hex device hash is rejected in both /review and /revoke.
@@ -374,7 +374,7 @@ func TestAdminErrorContextAndUploadHTML(t *testing.T) {
 	}
 	oomRaw, _ := io.ReadAll(oomRes.Body)
 	oomRes.Body.Close()
-	if oomRes.StatusCode != 404 || !strings.Contains(string(oomRaw), "<h3>操作未完成</h3>") || !strings.Contains(string(oomRaw), `href="/admin/backups"`) {
+	if oomRes.StatusCode != 404 || !strings.Contains(string(oomRaw), "<h3>页面不存在</h3>") || !strings.Contains(string(oomRaw), `href="/admin/backups"`) {
 		t.Fatalf("out-of-range backup page not HTML 404: status=%d body=%s", oomRes.StatusCode, oomRaw)
 	}
 
@@ -483,10 +483,10 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 	if strings.Contains(invHTML, "data:image/png") {
 		t.Fatal("a QR code was drawn for this computer's own address")
 	}
-	// The six-digit short code is shown in two groups of three.
-	_, codeHTML, ok := strings.Cut(invHTML, `<div class="code">`)
+	// The six-digit short code is shown one digit to a box, in two groups of three.
+	_, codeHTML, ok := strings.Cut(invHTML, `<div class="code six" aria-label="配对码">`)
 	codeHTML, _, _ = strings.Cut(codeHTML, "</div>")
-	shortInviteCode := strings.NewReplacer("<i>", "", "</i>", "").Replace(codeHTML)
+	shortInviteCode := strings.NewReplacer("<span>", "", "</span>", "").Replace(codeHTML)
 	if !ok || len(shortInviteCode) != 6 {
 		t.Fatalf("expected 6-digit short code, got %q", codeHTML)
 	}
@@ -577,7 +577,7 @@ func TestAdminWebFamilyAuthConsole(t *testing.T) {
 		t.Fatalf("unexpected ServerDefaults: %+v err=%v", defs, err)
 	}
 	dashAfterDef, _ := reqHTML(http.MethodGet, "/defaults", nil, 200)
-	if !strings.Contains(dashAfterDef, "已保存新成员默认策略（不影响已有成员）") || !strings.Contains(dashAfterDef, "关闭 · 仅邀请") {
+	if !strings.Contains(dashAfterDef, "已保存新成员默认规则（不影响已有成员）") || !strings.Contains(dashAfterDef, "关闭 · 仅邀请") {
 		t.Fatalf("defaults flash or static closed label missing")
 	}
 	// Tampering public_registration=1 must fail with 400 and leave public_registration false.
@@ -745,7 +745,7 @@ func TestAdminWebLayout(t *testing.T) {
 	(&adminServer{}).renderLogin(w, httptest.NewRequest("GET", "/admin", nil), errBadCredentials.Error())
 	loginHTML := w.Body.String()
 	alertIdx := strings.Index(loginHTML, `role="alert"`)
-	if alertIdx < strings.Index(loginHTML, `type="password"`) || alertIdx > strings.Index(loginHTML, "<button") || !strings.Contains(loginHTML, "口令错误，连续 5 次起锁定，越错越久") {
+	if alertIdx < strings.Index(loginHTML, `type="password"`) || alertIdx > strings.Index(loginHTML, "<button") || !strings.Contains(loginHTML, "密码错误，连续 5 次起锁定，越错越久") {
 		t.Fatalf("login alert misplaced: %s", loginHTML)
 	}
 
@@ -850,7 +850,7 @@ func TestAdminWebLayout(t *testing.T) {
 		return body
 	}
 
-	first := expect("", `id="flash-dismiss"`, `for="flash-dismiss"`, "已保存新成员默认策略", "<span>成员</span>", "<span>在线设备</span>", "<span>同步数据</span>", "<span>上次备份</span><b>—</b>",
+	first := expect("", `id="flash-dismiss"`, `for="flash-dismiss"`, "已保存新成员默认规则", "<span>成员</span>", "<span>在线设备</span>", "<span>同步数据</span>", "<span>上次备份</span><b>—</b>",
 		"<h2>待处理 1</h2>", ">允许</button>", ">拒绝</button>", "设备上限 2 → 4", "新增书房播放器", "版本", "磁盘可用", ">Go 堆内存</div>", ">累计 CPU 时间</div>", `action="/admin/logout"`, `href="/admin/defaults"`, `href="/admin/security"`)
 	if strings.Contains(first, "开始使用") {
 		t.Error("onboarding shown although members exist")

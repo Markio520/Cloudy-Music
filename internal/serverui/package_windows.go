@@ -102,24 +102,25 @@ func (d packDraft) signed(root string) ([]byte, error) {
 	return raw, nil
 }
 
-func (w *window) newPackRows(k *kit) {
-	if w.packDraft == nil {
-		k.addRow("new-pack", "新建音源包", func() { w.packDraft = &packDraft{} })
-		return
-	}
+// newPackView is the form for a new source pack, on a page of its own.
+func (w *window) newPackView(k *kit) {
 	d := w.packDraft
-	k.row("音源名称", "将显示在成员的音源列表中", func() { k.input("pack-name", "音源名称", "例如，家庭音乐库", &d.name, 210, false) })
-	k.row("音源类型", "账号凭据不随包分发", func() { k.pick("pack-type", "音源类型", &d.kind, w.busy, "HTTP 接口", "映射接口") })
-	k.row("接口地址", "填写实际播放解析接口", func() { k.input("pack-endpoint", "接口地址", "https://…/resolve", &d.endpoint, 230, false) })
-	k.row("搜索地址", "可选，与接口地址同源", func() { k.input("pack-search", "搜索地址", "可选，https://…/search", &d.search, 230, false) })
-	if d.kind == 1 {
-		k.row("字段映射", "填写 JSON 字段映射规则，请勿包含任何账号凭据", func() {
-			c := k.ctx()
-			width, _ := c.Size()
-			ui.TextArea(c.Key("pack-map"), &d.mapping).Label("字段映射").Placeholder("映射 JSON").Font("Cascadia Mono, Consolas, monospace").FontSize(13).Width(min(420, max(180, width-460))).Height(142).Disabled(w.busy)
-		})
-	}
-	k.detailRow("共享给全部成员", "仅填写无凭据的公开接口。私人曲库请在播放器中单独连接。", func() {
+	c := k.ctx()
+	ui.Box(c).Height(14)
+	k.card(func() {
+		k.row("音源名称", "显示在成员的音源列表中", func() { k.input("pack-name", "音源名称", "例如，家庭音乐库", &d.name, 210, false) })
+		k.row("音源类型", "账号凭据不随包分发", func() { k.pick("pack-type", "音源类型", &d.kind, w.busy, "HTTP 接口", "映射接口") })
+		k.row("接口地址", "填写实际播放解析接口", func() { k.input("pack-endpoint", "接口地址", "https://…/resolve", &d.endpoint, 230, false) })
+		k.row("搜索地址", "可选，与接口地址同源", func() { k.input("pack-search", "搜索地址", "可选，https://…/search", &d.search, 230, false) })
+		if d.kind == 1 {
+			k.row("字段映射", "JSON 字段映射规则，请勿包含账号凭据", func() {
+				c := k.ctx()
+				ui.TextArea(c.Key("pack-map"), &d.mapping).Label("字段映射").Placeholder("映射 JSON").Font("Cascadia Mono, Consolas, monospace").FontSize(13).Width(min(420, max(160, w.contentWidth(c)-280))).Height(142).Disabled(w.busy)
+			})
+		}
+	})
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Margin(12, 4, 0, 4).Children(func() {
+		ui.Text(c, "保存后共享给全部成员。仅填写无凭据的公开接口；私人曲库请在播放器中单独连接。").FontSize(12.5).TextColor(k.p.muted).LineHeight(1.45).Grow(1).Shrink(1).MinWidth(0)
 		if k.action("cancel-pack", "取消", nil, w.busy, false).Clicked() {
 			w.packDraft = nil
 			return
@@ -136,7 +137,7 @@ func (w *window) newPackRows(k *kit) {
 					return nil, err
 				}
 				ok, err := publishBytes(w.dir, raw, func(p sourcepack.Preview) bool {
-					answer, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: w.win, Type: mygo.MessageQuestion, Title: "确认共享音源", Message: p.Source.Name + " · " + p.Source.Endpoint, Detail: "签名指纹 " + p.Fingerprint + "\n请确认所有成员均可使用此接口，且地址中不包含私人凭据。", Buttons: []string{"取消", "共享"}, DefaultButton: 0, CancelButton: 0})
+					answer, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: w.win, Type: mygo.MessageQuestion, Title: "共享音源", Message: p.Source.Name + " · " + p.Source.Endpoint, Detail: "签名指纹 " + p.Fingerprint + "\n请确认全部成员均可使用此接口，且地址中不包含私人凭据。", Buttons: []string{"取消", "共享"}, DefaultButton: 0, CancelButton: 0})
 					return err == nil && answer.Button == 1
 				})
 				if !ok || err != nil {

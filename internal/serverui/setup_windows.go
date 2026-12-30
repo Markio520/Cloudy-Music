@@ -125,7 +125,7 @@ func (w *window) setupView(k *kit) {
 			if w.freeBytesOK && w.freeBytes < lowDiskSpaceBytes {
 				k.warnRow("磁盘空间不足", fmt.Sprintf("数据目录所在磁盘可用空间不足 100 MB（剩余 %s），建议预留空间或更换目录。", formatBytes(int64(w.freeBytes))), nil)
 			}
-			k.row("每天自动备份", "定期保存所有成员的歌单与收藏", func() {
+			k.row("每天自动备份", "定期保存所有成员的歌单与喜欢", func() {
 				k.toggle("daily-setup", "自动备份开关", &w.Daily, w.busy)
 			})
 			k.row("连接与备份", "可调整端口、备份份数和网页管理密码", func() {

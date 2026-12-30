@@ -21,7 +21,7 @@ func TestNativeViews(t *testing.T) {
 		if !tester.HasText("启动服务") {
 			t.Fatal(tester.Texts())
 		}
-		for j, tab := range []string{"概览", "设备与成员", "审批请求", "备份", "共享音源", "日志与诊断", "设置", "外网与部署"} {
+		for j, tab := range []string{"概览", "成员", "审批", "备份", "音源", "日志与诊断", "设置", "外网与部署"} {
 			if j == 1 {
 				w.online = true
 				w.users = []cloud.User{

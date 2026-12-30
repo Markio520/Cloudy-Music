@@ -242,6 +242,8 @@ func (s *Server) SetUserDisabled(id string, disabled bool) error {
 	return nil
 }
 
+var errNicknameMismatch = errors.New("昵称不匹配，请核对后再删除")
+
 // DeleteUser removes one ordinary member from the live database. Existing
 // backups are immutable. Compare the displayed name again inside the transaction.
 func (s *Server) DeleteUser(id, confirmation string) error {
@@ -266,7 +268,7 @@ func (s *Server) DeleteUser(id, confirmation string) error {
 		return err
 	}
 	if confirmation != strings.TrimSpace(name) {
-		return errors.New("昵称不匹配，请核对后再删除")
+		return errNicknameMismatch
 	}
 	// Device and invitation triggers also clear device names, metadata and self invites.
 	for _, table := range []string{"invite", "devices", "approval_requests", "accounts", "profiles", "changes", "playlist_orders", "order_ops", "extras", "user_policies", "user_storage"} {

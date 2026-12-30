@@ -312,7 +312,7 @@ func TestLANWebInvitationHasQRButNoTypedCode(t *testing.T) {
 	if !strings.Contains(page, "data:image/png") || !strings.Contains(page, ">https://192.168.1.5:") || !strings.Contains(page, "扫码或粘贴完整链接") {
 		t.Fatal("LAN invitation without QR or address")
 	}
-	if strings.Contains(page, `<div class="code">`) {
+	if strings.Contains(page, `<div class="code`) {
 		t.Fatal("a typed code cannot carry the fingerprint")
 	}
 }

@@ -17,12 +17,12 @@ import (
 )
 
 func writeLoginFields(w io.Writer, v loginView) {
-	fmt.Fprint(w, `<label class="field"><span>管理口令</span><input class="input" type="password" name="password" autocomplete="current-password" required autofocus></label>`)
+	fmt.Fprint(w, `<label class="field"><span>网页管理密码</span><input class="input" type="password" name="password" autocomplete="current-password" required autofocus></label>`)
 	if v.NeedCode {
 		fmt.Fprint(w, codeInput)
 	}
 	if v.ShowTrust {
-		fmt.Fprint(w, `<label class="inline"><span>信任此设备 30 天 <span class="sub">期间只需口令</span></span><input class="sw" type="checkbox" role="switch" name="trust" value="1"></label>`)
+		fmt.Fprint(w, `<label class="inline"><span>信任此设备 30 天 <span class="sub">期间只需密码</span></span><input class="sw" type="checkbox" role="switch" name="trust" value="1"></label>`)
 	}
 }
 
@@ -33,10 +33,9 @@ func securityForm(action, csrf, ret, attrs string, fields ...string) string {
 
 // publicWarning is the dismissible banner at the top of the signed-in pages.
 func publicWarning(csrf, ret string) string {
-	return `<div class="banner"><div class="card"><div class="row" role="alert">` + adminIconClass("warn", "warn") +
-		`<div class="t">管理后台可从公网访问且未开启二次验证<span>建议开启二次验证，并使用至少 12 位的强口令</span></div>` +
-		`<div class="banner-acts"><a class="btn s p" href="` + adminSecurityPath + `">前往设置</a>` +
-		securityForm("warning/dismiss", csrf, ret, `class="in"`) + `<button class="btn s">不再提醒</button></form></div></div></div></div>`
+	return `<div class="banner"><div class="alert" role="alert"><div class="t"><b class="full">管理后台可从公网访问且未开启二次验证</b><b class="short">公网访问未开二次验证</b><span>建议开启，并使用至少 12 位的强密码</span></div>` +
+		`<div class="banner-acts"><a class="btn s" href="` + adminSecurityPath + `">前往设置</a>` +
+		securityForm("warning/dismiss", csrf, ret, `class="in"`) + `<button class="btn s">不再提醒</button></form></div></div></div>`
 }
 
 // securityRefused shows the dialog of a refused 2FA change again.
@@ -63,13 +62,13 @@ func totpOffDialog(csrf, id, msg string) string {
 
 func totpOnDialog(csrf, id, msg string) string {
 	back := dialogClose(id, adminSecurityPath)
-	return adminDialog(id, "开启二次验证", back, `<p class="sub">登录时除口令外，再输入验证器 App 的一次性验证码。</p>`+
+	return adminDialog(id, "开启二次验证", back, `<p class="sub">登录时除密码外，再输入验证器 App 的一次性验证码。</p>`+
 		securityForm("totp/begin", csrf, "", "")+passwordInput(id)+fieldError(msg)+
 		`<div class="acts"><a class="btn" href="`+back+`">取消</a><button class="btn p">开始绑定</button></div></form>`)
 }
 
 func passwordInput(dialog string) string {
-	return `<label class="field"><span>当前管理口令</span><input class="input" type="password" name="password" autocomplete="current-password" required` + dialogFocus(dialog) + `></label>`
+	return `<label class="field"><span>当前网页管理密码</span><input class="input" type="password" name="password" autocomplete="current-password" required` + dialogFocus(dialog) + `></label>`
 }
 
 const (
@@ -78,7 +77,13 @@ const (
 	recentLogins = 10
 )
 
-var loginViaLabels = map[string]string{"password": "口令", "totp": "口令 + 验证码", "backup": "口令 + 备用码", "trusted": "口令（信任设备）", "security": "安全设置验证", "code": "口令正确，验证码错误"}
+var loginViaLabels = map[string]string{"password": "密码", "totp": "密码 + 验证码", "backup": "密码 + 备用码", "trusted": "密码（信任设备）", "security": "安全设置验证", "code": "密码正确，验证码错误"}
+
+// trustDialog confirms forgetting one or all trusted browsers.
+func trustDialog(csrf, id, title, label, action string, fields ...string) string {
+	return askDialog(id, "lock", title, "#", "", []fact{{"key", "下次在该浏览器登录需要重新验证"}, {"out", "其他已登录的浏览器会一并退出"}},
+		`<div class="acts"><a class="btn" href="#">取消</a>`+securityForm(action, csrf, "", "", fields...)+`<button class="btn p">`+label+`</button></form></div>`)
+}
 
 func (a *adminServer) securityPage(r *http.Request, csrf string) (adminView, *adminViewError) {
 	v, err := a.securityData(r)
@@ -106,7 +111,8 @@ func (a *adminServer) securityPage(r *http.Request, csrf string) (adminView, *ad
 
 	b.WriteString(`<div class="group-head"><h2>信任设备</h2>`)
 	if len(v.Trusted) > 0 {
-		b.WriteString(securityForm("trusted/clear", csrf, "", `class="in"`) + `<button class="btn s d">全部删除</button></form>`)
+		b.WriteString(`<a class="btn s d" href="#trust-all">全部删除</a>`)
+		dialogs.WriteString(trustDialog(csrf, "trust-all", "删除全部信任设备？", "全部删除", "trusted/clear"))
 	}
 	b.WriteString(`</div>`)
 	if len(v.Trusted) == 0 {
@@ -121,9 +127,9 @@ func (a *adminServer) securityPage(r *http.Request, csrf string) (adminView, *ad
 			if strings.Contains(d.Label, "Android") || strings.Contains(d.Label, "iPhone") {
 				icon = "phone"
 			}
-			fmt.Fprintf(&b, `<div class="row wrap"><span class="ico">%s</span><div class="t"><b>%s%s</b><span>%s · 最近使用 %s · 到期 %s</span></div>%s<button class="btn s d">删除</button></form></div>`,
-				adminIcon(icon), html.EscapeString(d.Label), current, html.EscapeString(d.IP), d.Used.Format("01-02 15:04"), d.Expires.Format("2006-01-02"),
-				securityForm("trusted/delete", csrf, "", `class="in"`, "id", d.ID))
+			fmt.Fprintf(&b, `<div class="row wrap"><span class="ico">%s</span><div class="t"><b>%s%s</b><span>%s · 最近使用 %s · 到期 %s</span></div><a class="btn s d" href="#trust-%s">删除</a></div>`,
+				adminIcon(icon), html.EscapeString(d.Label), current, html.EscapeString(d.IP), d.Used.Format("01-02 15:04"), d.Expires.Format("2006-01-02"), html.EscapeString(d.ID))
+			dialogs.WriteString(trustDialog(csrf, "trust-"+d.ID, "删除信任设备「"+d.Label+"」？", "删除", "trusted/delete", "id", d.ID))
 		}
 		b.WriteString(`</div>`)
 	}

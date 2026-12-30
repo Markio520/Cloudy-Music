@@ -108,7 +108,7 @@ func (w *window) selectPage(i int) {
 	w.returnMember, w.returnQuery, w.returnInviting = "", "", false
 	w.page = i
 	w.resetSelection()
-	w.autoOpened, w.memberQuery = false, ""
+	w.memberQuery = ""
 	if i != pageLogs {
 		w.clearLogs()
 	} else if !w.logLoaded && !w.logLoading {
@@ -149,13 +149,10 @@ func (w *window) returnFromHelp() {
 	}
 }
 
-// Between the compact top navigation and this width, labels give way to icons.
+// Narrow windows give up the labels and keep the icons.
 const railWidth = 60
 
 func sidebarWidth(winWidth float32) float32 {
-	if winWidth < 600 {
-		return 0
-	}
 	if winWidth < 960 {
 		return railWidth
 	}
@@ -283,7 +280,13 @@ func (w *window) rail(k *kit, p palette) {
 				locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
 				selected := active == i
 				b := k.button(c.Key(item.label)).Size(36, 36).Shrink(0).Radius(10).Center().
-					Label(item.label).Selected(selected).Disabled(locked).Tooltip(item.label)
+					Label(item.label).Selected(selected).Disabled(locked)
+				// One tooltip only: a second one on the same button panics.
+				tip := item.label
+				if locked {
+					tip = "请先在概览中完成首次配置"
+				}
+				b.Tooltip(tip)
 				bg, fg := ui.Transparent, p.muted
 				if selected {
 					bg, fg = p.accentFill, white
@@ -299,7 +302,7 @@ func (w *window) rail(k *kit, p palette) {
 					}
 				})
 				if locked {
-					b.Opacity(.48).Tooltip("请先在概览中完成首次配置")
+					b.Opacity(.48)
 				}
 				if b.Clicked() && !locked {
 					w.selectPage(i)
@@ -319,83 +322,19 @@ func (w *window) rail(k *kit, p palette) {
 		})
 }
 
-// compactNav keeps the window responsive below 600px wide with a fixed 2x4 grid.
-func (w *window) compactNav(c *ui.Context, p palette) {
-	active := w.activePage()
-	k := w.newKit(c, p)
-	defer k.release()
-	ui.Column(c.Key("compact-nav")).Gap(8).Padding(10, 12, 10, 12).
-		Draw(func(pt *ui.Painter, r ui.Rect) {
-			pt.Fill(ui.Rect{X: r.X + 12, Y: r.Y + r.H - 1, W: r.W - 24, H: 1}, p.hairline, 0)
-		}).
-		Children(func() {
-			ui.Row(c.Key("compact-header")).Height(28).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(24, 24).Radius(8).Center().Shrink(0).Background(p.hover).Children(func() {
-					ui.Icon(c, iconCloud).Size(15, 15).TextColor(p.muted)
-				})
-				ui.Text(c, "Cloudy Server").Tooltip("v" + cloud.ServerVersion + " · 协议 v1").FontSize(14).FontWeight(700).TextColor(p.text).SingleLine().Grow(1).MinWidth(0)
-				statusText, statusCol := "已停止", p.muted
-				if w.online {
-					statusText, statusCol = "运行中", p.ok
-				}
-				if w.busy {
-					statusText, statusCol = "处理中…", p.muted
-				}
-				ui.Row(c.Key("compact-status")).Height(24).PaddingX(9).Gap(5).Radius(999).Shrink(0).
-					AlignItems(ui.Center).Background(p.hover).Tooltip("关闭窗口后服务继续运行").Children(func() {
-					ui.Box(c).Size(6, 6).Radius(999).Background(statusCol)
-					ui.Text(c, statusText).FontSize(12).FontWeight(600).TextColor(statusCol).SingleLine()
-				})
-			})
-			ui.Grid(c.Key("compact-grid")).Columns(4).Gap(4).Children(func() {
-				for _, i := range navigationOrder {
-					item := navItems[i]
-					locked := w.firstRun && !w.online && w.migration == nil && i != pageOverview
-					selected := active == i
-					b := k.button(c.Key("c-" + item.label)).Height(30).PaddingX(6).Gap(4).Radius(8).
-						AlignItems(ui.Center).Justify(ui.Center).MinWidth(0).
-						Label(item.label).Selected(selected).Disabled(locked)
-					bg, fg, weight := ui.Transparent, p.muted, 400
-					if selected {
-						bg, fg, weight = p.accent.Alpha(0.12), p.accentInk, 600
-					} else if b.Hovered() && !locked {
-						bg, fg = p.hover, p.text
-					}
-					b.Background(k.tint(b, "nav", bg)).TextColor(fg).Children(func() {
-						ui.Icon(c, item.icon).Size(13, 13).Shrink(0)
-						ui.Text(c, item.label).FontSize(12).FontWeight(weight).SingleLine().Shrink(1).MinWidth(0)
-						if i == pageApprovals {
-							if n := w.pendingApprovalCount(); n > 0 {
-								ui.Box(c).MinWidth(16).Height(16).PaddingX(4).Radius(999).Center().Shrink(0).Background(p.dangerFill).Children(func() {
-									ui.Text(c, fmt.Sprint(n)).FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
-								})
-							}
-						}
-					})
-					if locked {
-						b.Opacity(.48)
-					}
-					if b.Clicked() && !locked {
-						w.selectPage(i)
-					}
-				}
-			})
-		})
-}
-
 func (w *window) appearanceView(k *kit) {
 	before := w.appearance
-	k.group("外观与窗口", func() {
-		k.row("主题", "浅色、深色，或跟着系统切换", func() {
+	k.card(func() {
+		k.row("主题", "", func() {
 			k.pick("appearance-theme", "主题", &w.Theme, false, "跟随系统", "浅色", "深色")
 		})
-		k.row("动效", "页面切换与控件过渡动画", func() {
+		k.row("动效", "", func() {
 			k.pick("appearance-motion", "动效", &w.Motion, false, "关闭", "精简", "完整")
 		})
-		k.row("界面玻璃效果", "在支持透明度的系统上显示轻微背景过渡", func() {
+		k.row("界面玻璃效果", "", func() {
 			k.toggle("glass", "玻璃效果", &w.Glass, false)
 		})
-		k.row("关闭窗口时最小化到托盘", "关闭后窗口隐藏到通知区域；无论开启与否，关闭窗口或退出托盘都不会停止后台服务", func() {
+		k.row("关闭窗口时最小化到托盘", "不会停止后台服务", func() {
 			k.toggle("minimize-to-tray", "关闭窗口时最小化到系统托盘", &w.MinimizeToTray, false)
 		})
 	})

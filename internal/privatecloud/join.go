@@ -51,9 +51,9 @@ i svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 <h1>打开 Cloudy 继续</h1>
 <p>请先安装 Cloudy Music，再打开「私人云」（Windows：「私人云与同步」）</p>
 <ol>
-<li><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1"/><path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></svg></i><div>加入私人云或添加设备<span>粘贴收到的链接，或输入管理员给的数字码</span></div></li>
+<li><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1"/><path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></svg></i><div>加入私人云或添加设备<span>粘贴收到的链接，或输入管理员给的配对码</span></div></li>
 <li><i><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/></svg></i><div>重置密码<span>在登录页点「忘记密码」，输入 RST- 开头的重置码</span></div></li>
 </ol>
-<p class="foot">链接和数字码几分钟后失效，失效请向管理员重新要</p>
+<p class="foot">链接和配对码几分钟后失效，失效请向管理员重新要</p>
 </main>
 `
