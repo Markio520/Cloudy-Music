@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.ui.components
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -136,7 +138,7 @@ fun TrackActionBottomSheet(
 }
 
 /** Extra bottom room a list needs while [BatchActionBar] floats over it. */
-internal val BatchActionBarSpace = 140.dp
+internal val BatchActionBarSpace = 200.dp
 
 /**
  * Reusable batch selection action bar (B01).
@@ -192,23 +194,36 @@ fun BatchActionBar(
                 Icon(CloudyIcons.Close, contentDescription = "退出批量选择", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val enabled = selectedCount > 0
-            if (onPlayNext != null) BatchPill("下一首", enabled, onPlayNext)
-            if (onAppendToQueue != null) BatchPill("加队尾", enabled, onAppendToQueue)
-            if (onAddToPlaylist != null) BatchPill("加歌单", enabled, onAddToPlaylist)
-            if (onMoveToPlaylist != null) BatchPill("移动到歌单", enabled, onMoveToPlaylist)
-            if (onFavorite != null) BatchPill(if (allFavorited) "取消喜欢" else "喜欢", enabled, onFavorite)
-            if (onDownload != null) BatchPill("下载", enabled, onDownload)
-            if (onRemove != null) BatchPill(removeLabel, enabled, onRemove, danger = true)
+        val enabled = selectedCount > 0
+        val actions = listOfNotNull(
+            onPlayNext?.let { BatchAction("下一首", CloudyIcons.PlayNext, it) },
+            onAppendToQueue?.let { BatchAction("加队尾", CloudyIcons.QueueEnd, it) },
+            onAddToPlaylist?.let { BatchAction("加歌单", CloudyIcons.Add, it) },
+            onMoveToPlaylist?.let { BatchAction("移动到歌单", CloudyIcons.PlaylistAdd, it) },
+            onFavorite?.let {
+                BatchAction(if (allFavorited) "取消喜欢" else "喜欢", if (allFavorited) CloudyIcons.HeartFilled else CloudyIcons.Heart, it)
+            },
+            onDownload?.let { BatchAction("下载", CloudyIcons.Download, it) },
+            onRemove?.let { BatchAction(removeLabel, CloudyIcons.Trash, it, danger = true) },
+        )
+        // Every action stays visible: one row of equal cells, four to a row when there are more
+        // than six or the screen is too narrow for the labels.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val cell = 50.dp * LocalDensity.current.fontScale
+            val perRow = if (actions.size <= 6 && maxWidth >= cell * actions.size) actions.size.coerceAtLeast(1) else 4
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                actions.chunked(perRow).forEach { row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEach { BatchCell(it, enabled, Modifier.weight(1f)) }
+                        repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
         }
     }
 }
+
+private class BatchAction(val label: String, val icon: ImageVector, val onClick: () -> Unit, val danger: Boolean = false)
 
 @Composable
 internal fun BatchSelectionButton(label: String, enabled: Boolean, onClick: () -> Unit) {
@@ -227,29 +242,24 @@ internal fun BatchSelectionButton(label: String, enabled: Boolean, onClick: () -
 }
 
 @Composable
-private fun BatchPill(label: String, enabled: Boolean, onClick: () -> Unit, danger: Boolean = false) {
+private fun BatchCell(action: BatchAction, enabled: Boolean, modifier: Modifier) {
     val c = CloudyTheme.colors
-    val bg = when {
-        !enabled -> c.segTrack
-        danger -> c.danger.copy(alpha = 0.14f)
-        else -> c.accent.copy(alpha = 0.14f)
-    }
-    val fg = when {
+    val ink = when {
         !enabled -> c.inkMuted
-        danger -> c.dangerInk
-        else -> c.accentInk
+        action.danger -> c.dangerInk
+        else -> c.inkPrimary
     }
-    Box(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
-            .padding(vertical = 4.dp)
-            .clip(CircleShape)
-            .background(bg)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center,
+    Column(
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = action.onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
-        Text(label, fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, color = fg)
+        Icon(action.icon, contentDescription = null, tint = ink, modifier = Modifier.size(20.dp))
+        Text(action.label, fontSize = CloudyType.Small, color = ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2)
     }
 }
 

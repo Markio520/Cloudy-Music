@@ -18,6 +18,8 @@ import android.graphics.drawable.BitmapDrawable
 import android.util.AtomicFile
 import android.content.res.ColorStateList
 import android.os.Build
+import android.os.Bundle
+import android.view.View
 import android.widget.RemoteViews
 import androidx.annotation.LayoutRes
 import androidx.compose.ui.graphics.Color
@@ -65,6 +67,14 @@ abstract class BaseCloudyWidgetProvider : AppWidgetProvider() {
             }
         }
     }
+
+    /** A resized widget may have room for more, or less, than before. */
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) = onUpdate(context, appWidgetManager, intArrayOf(appWidgetId))
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
@@ -176,6 +186,10 @@ object CloudyWidgetUpdater {
 
     private const val MAX_COVER_PX = 192
     private const val COVER_RADIUS_PX = 24f
+    /** Narrower than this the 4×1 widget drops its cover so the title stays readable. */
+    internal const val MEDIUM_COVER_MIN_DP = 300
+    /** Shorter than this the 4×2 widget drops its top line so the buttons are not cut off. */
+    internal const val LARGE_CAPTION_MIN_DP = 140
 
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -376,17 +390,36 @@ object CloudyWidgetUpdater {
                 if (lineChanged) views.setTextViewText(R.id.widget_album, state.caption)
                 manager.partiallyUpdateAppWidget(ids, views)
             } else {
-                val views = buildRemoteViews(context, spec, state, cover)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && colors != null) {
-                    views.setColorStateList(
-                        R.id.widget_progress, "setProgressTintList",
-                        ColorStateList.valueOf(colors.first), ColorStateList.valueOf(colors.second),
-                    )
+                // Each placed widget has its own size.
+                for (id in ids) {
+                    val views = buildRemoteViews(context, spec, state, cover)
+                    fitToSize(views, spec.layoutRes, manager.getAppWidgetOptions(id))
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && colors != null) {
+                        views.setColorStateList(
+                            R.id.widget_progress, "setProgressTintList",
+                            ColorStateList.valueOf(colors.first), ColorStateList.valueOf(colors.second),
+                        )
+                    }
+                    manager.updateAppWidget(id, views)
                 }
-                manager.updateAppWidget(ids, views)
             }
         }
         pushed = state to (cover != null)
+    }
+
+    /**
+     * Hides what does not fit, from the portrait size the launcher reports (narrowest width, tallest height).
+     * A launcher that reports nothing gets the whole layout.
+     */
+    internal fun fitToSize(views: RemoteViews, @LayoutRes layoutRes: Int, options: Bundle?) {
+        val width = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) ?: 0
+        val height = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT) ?: 0
+        if (layoutRes == R.layout.widget_cloudy_medium) {
+            views.setViewVisibility(R.id.widget_cover, if (width in 1 until MEDIUM_COVER_MIN_DP) View.GONE else View.VISIBLE)
+        }
+        if (layoutRes == R.layout.widget_cloudy_large) {
+            views.setViewVisibility(R.id.widget_album, if (height in 1 until LARGE_CAPTION_MIN_DP) View.GONE else View.VISIBLE)
+        }
     }
 
     private fun buildRemoteViews(

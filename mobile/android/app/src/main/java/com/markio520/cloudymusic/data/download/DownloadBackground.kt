@@ -191,7 +191,7 @@ class DownloadService : Service() {
     }
 }
 
-/** 暂停 / 取消 in the notification. */
+/** 全部暂停 / 全部取消 in the notification. */
 class DownloadActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val downloads = (context.applicationContext as CloudyApp).downloadManager
@@ -240,7 +240,7 @@ private fun downloadNotification(context: Context, work: DownloadWork?): Notific
         .setSilent(true)
         .setCategory(NotificationCompat.CATEGORY_PROGRESS)
         .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-        .addAction(0, "暂停", action(DownloadActionReceiver.ACTION_PAUSE))
-        .addAction(0, "取消", action(DownloadActionReceiver.ACTION_CANCEL))
+        .addAction(0, "全部暂停", action(DownloadActionReceiver.ACTION_PAUSE))
+        .addAction(0, "全部取消", action(DownloadActionReceiver.ACTION_CANCEL))
         .build()
 }

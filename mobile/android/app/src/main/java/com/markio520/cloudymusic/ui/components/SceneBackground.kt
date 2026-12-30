@@ -67,7 +67,7 @@ enum class SceneMode { HOME, PLAYER }
 /**
  * Full-screen scene image shared by 首页 and the 沉浸场景 player.
  *
- * - HOME (design HB1/HB2): the top ~40% stays sharp; below it two blurred copies (9dp, then 26dp
+ * - HOME (design HB1/HB2): the top ~28% stays sharp; below it two blurred copies (9dp, then 26dp
  *   with saturation 1.3, muted in light mode) fade in through long smoothstep masks, so there is no seam where the blur
  *   starts. A faint shade sits behind the 每日推荐 line and a frosted light/dark wash covers the
  *   lower part. Dark mode dims every layer evenly ([BlurMath.DARK_DIM]) so the photo keeps its hue.

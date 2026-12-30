@@ -1,6 +1,7 @@
 package com.markio520.cloudymusic.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -339,33 +340,7 @@ fun CloudyMusicTheme(
     val colors = remember(useDark, accentPreset, material, coverAccentLight, coverAccentDark, customAccent) {
         buildCloudyColors(useDark, accentPreset, material, coverAccentLight, coverAccentDark, customAccent)
     }
-    val m3Scheme = if (useDark) {
-        darkColorScheme(
-            primary = colors.accent,
-            onPrimary = colors.accentOnSolid,
-            background = colors.background,
-            onBackground = colors.inkPrimary,
-            surface = colors.surfaceElevated,
-            onSurface = colors.inkPrimary,
-            surfaceVariant = colors.surfaceElevated,
-            onSurfaceVariant = colors.inkSecondary,
-            outline = colors.hairline,
-            error = colors.danger,
-        )
-    } else {
-        lightColorScheme(
-            primary = colors.accent,
-            onPrimary = colors.accentOnSolid,
-            background = colors.background,
-            onBackground = colors.inkPrimary,
-            surface = colors.surfaceElevated,
-            onSurface = colors.inkPrimary,
-            surfaceVariant = colors.surfaceElevated,
-            onSurfaceVariant = colors.inkSecondary,
-            outline = colors.hairline,
-            error = colors.danger,
-        )
-    }
+    val m3Scheme = m3SchemeFor(colors)
 
     CompositionLocalProvider(LocalCloudyColors provides colors) {
         val typography = remember(fontFamily) { if (fontFamily == null) CloudyTypography else CloudyTypography.withFont(fontFamily) }
@@ -377,6 +352,54 @@ fun CloudyMusicTheme(
             }
         }
     }
+}
+
+/**
+ * Material components (snackbar, progress track, date picker, menus) take their colours from here. Every
+ * slot they read is filled, so none of the library's violet defaults shows through.
+ */
+internal fun m3SchemeFor(colors: CloudyColors): ColorScheme {
+    val page = colors.background
+    val panel = colors.surfaceElevated
+    // Opaque greys one step off the page, for tracks and tinted containers.
+    val sunk = colors.inkPrimary.copy(alpha = if (colors.isDark) 0.10f else 0.07f).compositeOver(page)
+    val soft = colors.accentSoft.compositeOver(panel)
+    val base = if (colors.isDark) darkColorScheme() else lightColorScheme()
+    return base.copy(
+        primary = colors.accent,
+        onPrimary = colors.accentOnSolid,
+        primaryContainer = soft,
+        onPrimaryContainer = colors.inkPrimary,
+        inversePrimary = colors.accentInk,
+        secondary = colors.accent,
+        onSecondary = colors.accentOnSolid,
+        secondaryContainer = sunk,
+        onSecondaryContainer = colors.inkPrimary,
+        tertiary = colors.accent,
+        onTertiary = colors.accentOnSolid,
+        tertiaryContainer = soft,
+        onTertiaryContainer = colors.inkPrimary,
+        background = page,
+        onBackground = colors.inkPrimary,
+        surface = panel,
+        onSurface = colors.inkPrimary,
+        surfaceVariant = panel,
+        onSurfaceVariant = colors.inkSecondary,
+        surfaceTint = panel,
+        // The snackbar follows the light or dark theme instead of inverting it.
+        inverseSurface = panel,
+        inverseOnSurface = colors.inkPrimary,
+        surfaceBright = panel,
+        surfaceDim = page,
+        surfaceContainerLowest = panel,
+        surfaceContainerLow = panel,
+        surfaceContainer = panel,
+        surfaceContainerHigh = panel,
+        surfaceContainerHighest = sunk,
+        outline = colors.hairline,
+        outlineVariant = colors.hairline,
+        error = colors.danger,
+    )
 }
 
 private fun Typography.withFont(family: FontFamily): Typography {

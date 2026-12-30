@@ -89,6 +89,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1051,6 +1052,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                         onOpenQrScanner = openQrScanner,
                         onPair = viewModel::pairWithCloud,
                         onLogin = viewModel::loginWithPassword,
+                        onClearLoginError = viewModel::clearLoginError,
                         onResetPassword = viewModel::resetPasswordWithCode,
                         onSyncNow = viewModel::syncNow,
                         onRefreshProfile = viewModel::refreshCloudProfile,
@@ -1704,7 +1706,12 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
             if (slow) CloudyDialog(
                 title = "正在读取歌单", onDismissRequest = viewModel::cancelImportTask,
                 confirmLabel = "取消", dismissLabel = null, onConfirm = viewModel::cancelImportTask,
-            ) {}
+                quietConfirm = true,
+            ) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    Modifier.size(28.dp).align(Alignment.CenterHorizontally), color = c.accent, strokeWidth = 3.dp,
+                )
+            }
         }
 
         // Global Playlist Import Preview Dialog
@@ -1722,8 +1729,15 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
             ) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     CloudyTextField(value = title, onValueChange = { title = it }, placeholder = "歌单名称")
-                    Text("跳过重复 ${plan.duplicates} 条 · 缺标题 ${plan.missing} 条 · 待匹配 ${plan.pending} 首",
-                        style = MaterialTheme.typography.bodyMedium, color = c.warn)
+                    // Only what actually happened: a count of zero says nothing.
+                    val notes = listOfNotNull(
+                        "跳过重复 ${plan.duplicates} 条".takeIf { plan.duplicates > 0 },
+                        "缺标题 ${plan.missing} 条".takeIf { plan.missing > 0 },
+                        "待匹配 ${plan.pending} 首".takeIf { plan.pending > 0 },
+                    )
+                    if (notes.isNotEmpty()) {
+                        Text(notes.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = c.warn)
+                    }
                     if (plan.tracks.isEmpty()) Text("没有有效歌曲，请重新选择文件")
                     preview.entries.take(4).forEach { e ->
                         Text(

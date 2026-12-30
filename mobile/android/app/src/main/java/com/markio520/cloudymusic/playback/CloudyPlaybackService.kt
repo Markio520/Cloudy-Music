@@ -504,7 +504,7 @@ class CloudyPlaybackService : MediaLibraryService() {
     private fun updateNotificationCustomLayout(isFavorite: Boolean) {
         val session = mediaLibrarySession ?: return
         val icon = if (isFavorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED
-        val label = if (isFavorite) "取消收藏" else "收藏"
+        val label = if (isFavorite) "取消喜欢" else "喜欢"
         val button = CommandButton.Builder(icon)
             .setDisplayName(label)
             .setSessionCommand(SessionCommand(CUSTOM_COMMAND_TOGGLE_FAVORITE, Bundle.EMPTY))

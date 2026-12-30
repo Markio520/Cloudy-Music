@@ -1,15 +1,21 @@
 package com.markio520.cloudymusic.ui.components
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarVisuals
-import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -21,7 +27,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -101,40 +111,53 @@ internal fun SheetMessages() {
 internal fun messageOffset(sheetTop: Int, windowWidth: Int, message: IntSize, gap: Int): IntOffset =
     IntOffset((windowWidth - message.width) / 2, (sheetTop - gap - message.height).coerceAtLeast(gap))
 
+/** One capsule for every message, with or without actions; it follows the light or dark theme. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CloudyMessage(data: SnackbarData) {
     val c = CloudyTheme.colors
     val label = data.visuals.actionLabel
     val second = (data.visuals as? ActionNotice)?.secondAction
-    if (second != null) {
-        Snackbar(
-            action = {
-                Row {
-                    TextButton(onClick = { second.second(); data.dismiss() }) {
-                        Text(second.first, color = SnackbarDefaults.actionColor)
-                    }
-                    TextButton(onClick = data::performAction) {
-                        Text(label.orEmpty(), color = SnackbarDefaults.actionColor)
-                    }
-                }
-            },
-            actionOnNewLine = true,
-        ) { Text(data.visuals.message) }
-    } else if (label != null) {
-        Snackbar(snackbarData = data)
-    } else {
-        Surface(
-            shape = CircleShape,
-            color = if (c.isDark) Color(0xF025252C) else Color(0xF5FFFFFF),
-            shadowElevation = 12.dp,
-            modifier = Modifier.border(1.dp, c.hairline, CircleShape),
-        ) {
+    val shape = if (second != null) RoundedCornerShape(CloudyCorners.Dialog) else CircleShape
+    Surface(
+        shape = shape,
+        color = c.surfaceElevated,
+        shadowElevation = 12.dp,
+        modifier = Modifier
+            .padding(horizontal = if (label != null) 12.dp else 0.dp, vertical = if (label != null) 6.dp else 0.dp)
+            .border(1.dp, c.hairline, shape)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        val text: @Composable (Modifier) -> Unit = {
             Text(
                 text = data.visuals.message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = c.inkPrimary,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                modifier = it,
             )
+        }
+        val action: @Composable (String, () -> Unit) -> Unit = { name, run ->
+            TextButton(onClick = run, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(name, color = c.accentInk, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        when {
+            // Two actions take their own line.
+            second != null -> Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp)) {
+                text(Modifier.padding(end = 12.dp))
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    action(second.first) { second.second(); data.dismiss() }
+                    action(label.orEmpty(), data::performAction)
+                }
+            }
+            label != null -> Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 20.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                text(Modifier.weight(1f).padding(vertical = 8.dp))
+                action(label, data::performAction)
+            }
+            else -> text(Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
         }
     }
 }

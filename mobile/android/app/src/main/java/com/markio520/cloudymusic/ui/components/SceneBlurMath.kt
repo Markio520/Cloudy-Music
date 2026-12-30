@@ -95,28 +95,28 @@ object SceneGradients {
             SceneStop(from + (to - from) * t, c(a0 + (a1 - a0) * smoothstep(t), rgb))
         }
 
-    /** Light blur layer ([BlurMath.HOME_BLUR_NEAR_DP]) mask (DstIn): starts at 30%, full from 50%. */
+    /** Light blur layer ([BlurMath.HOME_BLUR_NEAR_DP]) mask (DstIn): starts at 20%, full from 40%. */
     val homeBlurMaskNear: List<SceneStop> =
-        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.30f, 0.50f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
+        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.20f, 0.40f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
 
-    /** Strong blur layer ([BlurMath.HOME_BLUR_DP]) mask, drawn above the light one: 40% → 66%. */
+    /** Strong blur layer ([BlurMath.HOME_BLUR_DP]) mask, drawn above the light one: 30% → 56%. */
     val homeBlurMaskFar: List<SceneStop> =
-        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.40f, 0.66f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
+        listOf(SceneStop(0f, c(0f, BLACK))) + eased(0.30f, 0.56f, 0f, 1f) + SceneStop(1f, c(1f, BLACK))
 
-    /** Soft shade behind the 每日推荐 line (≈32% of the height) so white text stays legible. */
+    /** Soft shade behind the 每日推荐 line (≈20% of the height) so white text stays legible. */
     val homeShadeBand: List<SceneStop> =
-        eased(0.18f, 0.31f, 0f, 0.16f) + eased(0.31f, 0.50f, 0.16f, 0f).drop(1)
+        eased(0.06f, 0.19f, 0f, 0.16f) + eased(0.19f, 0.38f, 0.16f, 0f).drop(1)
 
     /** Status-bar darkening at the top, clear middle, then the light (#F8F5F6) / dark (#161416) frosted wash. */
     fun homeTint(dark: Boolean): List<SceneStop> {
         val tint = if (dark) TINT_DARK else TINT_LIGHT
         val top = if (dark) 0.26f else 0.22f
         val wash = if (dark) floatArrayOf(0.30f, 0.44f, 0.54f) else floatArrayOf(0.62f, 0.78f, 0.86f)
-        // Light mode follows mock 01: the wash is already in from 47% and near-opaque below, so a blue photo
+        // Light mode follows mock 01: the wash is already in from 35% and near-opaque below, so a blue photo
         // doesn't leave the frosted area tinted.
-        val start = if (dark) 0.36f else 0.34f
-        val mid = if (dark) 0.56f else 0.47f
-        val low = if (dark) 0.76f else 0.70f
+        val start = if (dark) 0.24f else 0.22f
+        val mid = if (dark) 0.44f else 0.35f
+        val low = if (dark) 0.64f else 0.58f
         return eased(0f, 0.16f, top, 0f) +
             eased(start, mid, 0f, wash[0], tint) +
             eased(mid, low, wash[0], wash[1], tint).drop(1) +
@@ -246,7 +246,7 @@ object SceneShade {
     private class Band(val from: Float, val to: Float, val contrast: Float)
 
     /** Status bar and greeting; 每日推荐. */
-    private val home = listOf(Band(0f, 0.09f, LARGE_TEXT_CONTRAST), Band(0.34f, 0.42f, TEXT_CONTRAST))
+    private val home = listOf(Band(0f, 0.09f, LARGE_TEXT_CONTRAST), Band(0.22f, 0.30f, TEXT_CONTRAST))
 
     /** Title and artist; the lyric; the controls. */
     private val player = listOf(
@@ -265,7 +265,7 @@ object SceneShade {
                 val shade = if (mode == SceneMode.HOME) SceneGradients.alphaAt(SceneGradients.homeShadeBand, at) else SceneGradients.alphaAt(SceneGradients.playerShade, at)
                 val top = if (mode == SceneMode.HOME && at < 0.16f) SceneGradients.alphaAt(tint, at) else 0f
                 // The light wash over the lower part comes on top and lightens what is behind the text further.
-                val wash = if (mode == SceneMode.HOME && at > 0.3f && !dark) SceneGradients.alphaAt(tint, at) else 0f
+                val wash = if (mode == SceneMode.HOME && at > 0.18f && !dark) SceneGradients.alphaAt(tint, at) else 0f
                 val through = (1 - shade) * (1 - top)
                 if (needed(picture, through, band.contrast) == 0f) 0f
                 else needed(picture * through * (1 - wash) + wash, 1f, band.contrast)

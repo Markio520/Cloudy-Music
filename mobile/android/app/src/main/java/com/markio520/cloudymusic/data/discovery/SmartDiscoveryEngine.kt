@@ -108,7 +108,7 @@ enum class AutoSmartPlaylistType(
     RECENT_ADDED("auto:recent_added", "最近添加", "按入库时间从新到旧", "新入库"),
     RECENT_PLAYED("auto:recent_played", "最近播放", "按最近聆听时间排序", "常回听"),
     MOST_PLAYED("auto:most_played", "最常播放", "按累计播放次数排序", "高频"),
-    RECENT_FAVORITED("auto:recent_favorited", "最近收藏", "按最近收藏时间排序", "红心"),
+    RECENT_FAVORITED("auto:recent_favorited", "最近喜欢", "按最近喜欢时间排序", "红心"),
     LONG_UNPLAYED("auto:long_unplayed", "长期未听", "超过 30 天未播放的老朋友", "拾遗"),
     NEVER_PLAYED("auto:never_played", "从未播放", "尚未播放过的曲库珍藏", "待发现"),
     LOSSLESS("auto:lossless", "无损音乐", "FLAC / WAV / ALAC 等无损品质", "SQ+"),
@@ -135,7 +135,7 @@ enum class SmartRuleField(
     PLAY_COUNT_MIN("最少播放次数", "例如 5"),
     PLAY_COUNT_MAX("最多播放次数", "例如 2"),
     LAST_PLAYED_DAYS("未播放天数至少", "例如 30（超过 30 天未播）"),
-    FAVORITE("是否收藏", "true 或 false"),
+    FAVORITE("是否喜欢", "true 或 false"),
     DURATION_MIN_SEC("最小时长(秒)", "例如 180"),
     DURATION_MAX_SEC("最大时长(秒)", "例如 300"),
     KEYWORD_INCLUDE("包含关键词", "歌名/歌手/专辑/歌词包含"),
@@ -1285,7 +1285,7 @@ object SmartDiscoveryEngine {
                 val wantFav = rawVal.equals("true", ignoreCase = true) ||
                     rawVal == "1" ||
                     rawVal == "是" ||
-                    rawVal == "已收藏"
+                    rawVal == "已收藏" || rawVal == "已喜欢"
                 context.isFavorite(track) == wantFav
             }
 

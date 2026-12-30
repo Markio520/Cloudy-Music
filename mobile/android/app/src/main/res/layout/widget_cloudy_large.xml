@@ -21,8 +21,8 @@
 
         <ImageView
             android:id="@+id/widget_cover"
-            android:layout_width="86dp"
-            android:layout_height="86dp"
+            android:layout_width="72dp"
+            android:layout_height="72dp"
             android:contentDescription="@string/app_name"
             android:scaleType="centerCrop"
             android:src="@drawable/widget_cloudy_cover" />
@@ -78,7 +78,8 @@
 
                 <ImageButton
                     android:id="@+id/widget_btn_prev"
-                    android:layout_width="34dp"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
                     android:layout_height="34dp"
                     android:background="@android:color/transparent"
                     android:contentDescription="@string/widget_previous"
@@ -90,8 +91,8 @@
                     android:id="@+id/widget_btn_play_pause"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_marginEnd="8dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
                     android:background="@drawable/widget_cloudy_btn_bg"
                     android:contentDescription="@string/widget_toggle"
                     android:padding="9dp"
@@ -100,7 +101,8 @@
 
                 <ImageButton
                     android:id="@+id/widget_btn_next"
-                    android:layout_width="34dp"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
                     android:layout_height="34dp"
                     android:background="@android:color/transparent"
                     android:contentDescription="@string/widget_next"
@@ -110,9 +112,9 @@
 
                 <ImageButton
                     android:id="@+id/widget_btn_fav"
-                    android:layout_width="36dp"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
                     android:layout_height="34dp"
-                    android:layout_marginStart="10dp"
                     android:contentDescription="@string/widget_like"
                     android:background="@android:color/transparent"
                     android:padding="6dp"

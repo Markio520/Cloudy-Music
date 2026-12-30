@@ -56,6 +56,7 @@ import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.ui.components.withSwitchFeedback
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import com.markio520.cloudymusic.ui.theme.CloudyType
 
 /** One of 歌手 / 专辑 / 歌曲信息 under the song in ⋯. */
 @Composable
@@ -77,24 +78,25 @@ internal fun SongChip(icon: ImageVector, label: String, modifier: Modifier = Mod
 }
 
 @Composable
-internal fun SwitchLine(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchLine(title: String, checked: Boolean, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
     val c = CloudyTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = withSwitchFeedback(onChange)),
+            .toggleable(value = checked, role = Role.Switch, onValueChange = withSwitchFeedback(onChange))
+            .then(modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
+        Text(title, fontSize = CloudyType.Body, color = c.inkPrimary, modifier = Modifier.weight(1f))
         CloudySwitch(checked = checked, onCheckedChange = null)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun LyricColorLine(selected: LyricColor, onSelect: (LyricColor) -> Unit) {
+internal fun LyricColorLine(selected: LyricColor, modifier: Modifier = Modifier, onSelect: (LyricColor) -> Unit) {
     val c = CloudyTheme.colors
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("当前行颜色", fontSize = 13.5.sp, color = c.inkPrimary, modifier = Modifier.align(Alignment.CenterVertically))
+    FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("当前行颜色", fontSize = CloudyType.Body, color = c.inkPrimary, modifier = Modifier.align(Alignment.CenterVertically))
         Row {
             LyricColor.entries.forEach { color ->
                 Box(
@@ -118,10 +120,11 @@ internal fun LyricColorLine(selected: LyricColor, onSelect: (LyricColor) -> Unit
 }
 
 @Composable
-internal fun LinkLine(title: String, subtitle: String = "", checked: Boolean = false, onClick: () -> Unit) {
+internal fun LinkLine(title: String, subtitle: String = "", checked: Boolean = false, inCard: Boolean = false, onClick: () -> Unit) {
     val c = CloudyTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick).padding(vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick)
+            .padding(horizontal = if (inCard) 16.dp else 0.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {

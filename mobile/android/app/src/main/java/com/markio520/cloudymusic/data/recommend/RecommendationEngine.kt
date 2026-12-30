@@ -225,7 +225,7 @@ object RecommendationEngine {
         // 1. Favorite signal
         if (isFavorite) {
             score += 26.0
-            reasons.add(26.0 to "你收藏的歌曲")
+            reasons.add(26.0 to "你喜欢的歌曲")
         }
 
         // 2. Effective play count

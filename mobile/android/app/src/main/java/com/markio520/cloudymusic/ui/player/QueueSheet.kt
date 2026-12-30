@@ -1,5 +1,7 @@
 package com.markio520.cloudymusic.ui.player
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
@@ -12,7 +14,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -171,6 +172,27 @@ private fun PlayModeChip(mode: PlayMode, onClick: () -> Unit) {
 }
 
 @Composable
+private fun LocateChip(onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Row(
+        modifier = Modifier
+            .clickable(onClickLabel = "定位当前播放", onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(vertical = 6.dp)
+            .clip(CircleShape)
+            .background(c.hoverVeil)
+            .padding(horizontal = 10.dp)
+            .semantics(mergeDescendants = true) { contentDescription = "定位当前播放" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(CloudyIcons.Locate, contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(5.dp))
+        Text("定位当前", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, maxLines = 1)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun EnhancedQueueSheet(
     playback: PlaybackUiState,
     onDismiss: () -> Unit,
@@ -235,65 +257,44 @@ fun EnhancedQueueSheet(
         },
     ) {
         val canLocate = mode == QueueMode.LIST && playback.currentIndex in playback.queue.indices
-        val headerButtons: @Composable () -> Unit = {
-            if (mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
-                PlayModeChip(playback.playMode, onCyclePlayMode)
+        // Title, search and … on the first line; the play mode and 定位当前 below them.
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("播放队列", Modifier.alignByBaseline(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1)
                 Text(
-                    "停止并清空",
-                    modifier = Modifier.padding(start = 6.dp).clickable { confirmClearAction = "all" }
-                        .heightIn(min = 48.dp).padding(vertical = 6.dp)
-                        .clip(CircleShape).background(c.hoverVeil).padding(horizontal = 7.dp).wrapContentHeight(),
-                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, maxLines = 1,
+                    if (q.isEmpty()) queueSummary(playback.queue.size, playback.queueTotalDurationMs)
+                    else "匹配 ${rows.size} 首 · 共 ${playback.queue.size} 首",
+                    modifier = Modifier.alignByBaseline(),
+                    fontSize = 12.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // Two 48dp actions, icons, spacing and padding, plus the title and six action characters.
-            val separateActions = maxWidth < (206 + 150 * LocalDensity.current.fontScale).dp
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        Modifier.weight(1f).then(
-                            if (canLocate) Modifier.clickable(onClickLabel = "定位当前播放") {
-                                toList()
-                                queueState.requestScrollToItem(playback.currentIndex)
-                            } else Modifier,
-                        ).heightIn(min = 48.dp),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("播放队列", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1)
-                            if (canLocate) {
-                                Spacer(Modifier.width(4.dp))
-                                Icon(CloudyIcons.Locate, "定位当前播放", tint = c.accentInk, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        Text(
-                            if (q.isEmpty()) queueSummary(playback.queue.size, playback.queueTotalDurationMs)
-                            else "匹配 ${rows.size} 首 · 共 ${playback.queue.size} 首",
-                            fontSize = 12.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (!separateActions) headerButtons()
-                    if (mode != QueueMode.LIST) {
-                        TextButton(onClick = toList, modifier = Modifier.heightIn(min = 48.dp)) { Text("完成", color = c.accentInk) }
-                    } else if (playback.queue.isNotEmpty()) {
-                        if (!searching) {
-                            IconButton(onClick = { searching = true }, modifier = Modifier.size(48.dp)) {
-                                Icon(CloudyIcons.Search, contentDescription = "搜索队列", tint = c.inkSecondary, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(CloudyIcons.More, contentDescription = "队列操作", tint = c.inkSecondary, modifier = Modifier.size(22.dp))
-                        }
+            if (mode != QueueMode.LIST) {
+                TextButton(onClick = toList, modifier = Modifier.heightIn(min = 48.dp)) { Text("完成", color = c.accentInk) }
+            } else if (playback.queue.isNotEmpty()) {
+                if (!searching) {
+                    IconButton(onClick = { searching = true }, modifier = Modifier.size(48.dp)) {
+                        Icon(CloudyIcons.Search, contentDescription = "搜索队列", tint = c.inkSecondary, modifier = Modifier.size(20.dp))
                     }
                 }
-
-                if (separateActions && mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 24.dp, bottom = 4.dp), Arrangement.End) { headerButtons() }
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
+                    Icon(CloudyIcons.More, contentDescription = "队列操作", tint = c.inkSecondary, modifier = Modifier.size(22.dp))
+                }
+            }
+        }
+        if (mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PlayModeChip(playback.playMode, onCyclePlayMode)
+                if (canLocate) {
+                    LocateChip {
+                        toList()
+                        queueState.requestScrollToItem(playback.currentIndex)
+                    }
                 }
             }
         }
@@ -427,6 +428,7 @@ fun EnhancedQueueSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 58.dp)
+                                .background(if (active) c.accentSoft else Color.Transparent)
                                 .semantics {
                                     if (active) stateDescription = "当前曲目"
                                     if (mode == QueueMode.BATCH) selected = checked

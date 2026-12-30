@@ -105,7 +105,7 @@ fun AddMusicSheet(
             AddMusicRow("选择文件夹…", "只添加指定文件夹", CloudyIcons.Folder) { choose(onFolder) }
             AddMusicRow("选择歌曲…", "挑选单个文件", CloudyIcons.Note) { choose(onAudio) }
             AddMusicRow("导入歌单…", "M3U8 / CSV / JSON / TXT", CloudyIcons.PlaylistAdd) { choose(onPlaylist) }
-            AddMusicRow("连接私人云…", "同步电脑上的收藏和歌单", CloudyIcons.Cloud) { choose(onCloud) }
+            AddMusicRow("连接私人云…", "同步电脑上的喜欢和歌单", CloudyIcons.Cloud) { choose(onCloud) }
         }
     }
 }

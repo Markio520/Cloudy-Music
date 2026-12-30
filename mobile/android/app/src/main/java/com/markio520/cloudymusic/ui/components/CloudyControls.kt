@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.components
 
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.LocalTextStyle
@@ -91,6 +92,16 @@ import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measured
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.VerticalAlignmentLine
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.IntRect
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.inkOnAccent
@@ -107,7 +118,8 @@ import com.markio520.cloudymusic.ui.theme.buildCloudyColors
 import kotlinx.coroutines.launch
 
 /**
- * Menu as a [CloudySheet] of [CloudyMenuItem] rows; every former popover menu uses this.
+ * Menu as a [CloudySheet] of [CloudyMenuItem] rows; every former popover menu uses this. Neighbouring rows
+ * share one card; [CloudyMenuDivider] starts the next card, and so does the first dangerous row.
  */
 @Composable
 fun CloudyMenuSheet(
@@ -118,13 +130,94 @@ fun CloudyMenuSheet(
 ) {
     if (!expanded) return
     CloudySheet(onDismiss = onDismissRequest) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
             Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CloudyTheme.colors.inkPrimary,
-                modifier = Modifier.padding(bottom = 6.dp))
-            content()
+                modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
+            MenuCards(content)
         }
     }
+}
+
+/** How a child of [MenuCards] takes part in grouping. Anything else stands alone outside the cards. */
+private enum class MenuSlot { ROW, DANGER, BREAK }
+
+private class MenuRows(val rows: List<IntRect>)
+
+/** Lays the rows out as grouped cards with hairlines between them. */
+@Composable
+private fun MenuCards(content: @Composable ColumnScope.() -> Unit) {
+    val c = CloudyTheme.colors
+    var cards by remember { mutableStateOf(emptyList<MenuRows>()) }
+    val fill = c.surfaceElevated
+    val line = c.hairline
+    Layout(
+        content = { MenuColumnScope.content() },
+        modifier = Modifier.fillMaxWidth().drawWithContent {
+            val radius = CornerRadius(CloudyCorners.Card.toPx())
+            cards.forEach { card ->
+                val top = card.rows.first().top.toFloat()
+                val height = card.rows.last().bottom - top
+                drawRoundRect(fill, Offset(0f, top), Size(size.width, height), radius)
+            }
+            drawContent()
+            cards.forEach { card ->
+                val top = card.rows.first().top.toFloat()
+                val height = card.rows.last().bottom - top
+                drawRoundRect(line, Offset(0f, top), Size(size.width, height), radius, style = Stroke(1.dp.toPx()))
+                card.rows.drop(1).forEach { row ->
+                    drawLine(line, Offset(0f, row.top.toFloat()), Offset(size.width, row.top.toFloat()), 1.dp.toPx())
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val gap = 12.dp.roundToPx()
+        val loose = constraints.copy(minHeight = 0)
+        val groups = mutableListOf<MutableList<Pair<Placeable, Boolean>>>()
+        var last: MenuSlot? = null
+        measurables.forEach { child ->
+            val slot = child.layoutId as? MenuSlot
+            if (slot == MenuSlot.BREAK) {
+                last = null
+                return@forEach
+            }
+            val placeable = child.measure(loose)
+            val joins = slot != null && (last == slot || last == MenuSlot.DANGER && slot == MenuSlot.ROW)
+            if (joins) groups.last().add(placeable to true) else groups.add(mutableListOf(placeable to (slot != null)))
+            last = slot
+        }
+        var y = 0
+        val placed = mutableListOf<Triple<Placeable, Int, Shape>>()
+        val found = mutableListOf<MenuRows>()
+        groups.forEachIndexed { index, group ->
+            if (index > 0) y += gap
+            val rows = mutableListOf<IntRect>()
+            group.forEachIndexed { at, (placeable, row) ->
+                val top = if (at == 0) CloudyCorners.Card else 0.dp
+                val bottom = if (at == group.lastIndex) CloudyCorners.Card else 0.dp
+                placed += Triple(placeable, y, if (row) RoundedCornerShape(top, top, bottom, bottom) else RectangleShape)
+                if (row) rows += IntRect(0, y, placeable.width, y + placeable.height)
+                y += placeable.height
+            }
+            if (rows.isNotEmpty()) found += MenuRows(rows)
+        }
+        if (found.map { it.rows } != cards.map { it.rows }) cards = found
+        layout(constraints.maxWidth, y) {
+            placed.forEach { (placeable, top, outline) ->
+                placeable.placeRelativeWithLayer(0, top) {
+                    shape = outline
+                    clip = true
+                }
+            }
+        }
+    }
+}
+
+/** Menu content is written like a column; [MenuCards] does the placing. */
+private object MenuColumnScope : ColumnScope {
+    override fun Modifier.weight(weight: Float, fill: Boolean): Modifier = this
+    override fun Modifier.align(alignment: Alignment.Horizontal): Modifier = this
+    override fun Modifier.alignBy(alignmentLineBlock: (Measured) -> Int): Modifier = this
+    override fun Modifier.alignBy(alignmentLine: VerticalAlignmentLine): Modifier = this
 }
 
 @Composable
@@ -135,6 +228,10 @@ fun CloudyMenuItem(
     isDanger: Boolean = false,
     selected: Boolean = false,
     enabled: Boolean = true,
+    /** The current choice, shown on the right. */
+    value: String? = null,
+    /** A chevron for a row that opens a further step. */
+    opensMore: Boolean = false,
 ) {
     val c = CloudyTheme.colors
     val tint = when {
@@ -145,10 +242,10 @@ fun CloudyMenuItem(
     }
     Row(
         modifier = Modifier
+            .layoutId(if (isDanger) MenuSlot.DANGER else MenuSlot.ROW)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) c.accentSoft else c.pillSurface)
-            .heightIn(min = 50.dp)
+            .background(if (selected) c.accentSoft else Color.Transparent)
+            .heightIn(min = 52.dp)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -168,18 +265,29 @@ fun CloudyMenuItem(
             color = tint,
             lineHeight = 21.sp,
         )
+        if (value != null) Text(value, fontSize = CloudyType.Value, color = c.inkSecondary)
+        if (opensMore) Icon(CloudyIcons.ChevronRight, null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
         if (selected && icon != CloudyIcons.Check) Icon(CloudyIcons.Check, null, tint = tint, modifier = Modifier.size(19.dp))
     }
 }
 
+/** Starts the next card. */
 @Composable
 fun CloudyMenuDivider() {
+    Spacer(Modifier.layoutId(MenuSlot.BREAK))
+}
+
+/** A card of rows with hairlines between them, for sheets (the card the menus use). */
+@Composable
+internal fun SheetCard(rows: List<@Composable () -> Unit>, modifier: Modifier = Modifier) {
     val c = CloudyTheme.colors
-    HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        thickness = 0.75.dp,
-        color = c.hairline,
-    )
+    val shape = RoundedCornerShape(CloudyCorners.Card)
+    Column(modifier.fillMaxWidth().clip(shape).background(c.surfaceElevated).border(1.dp, c.hairline, shape)) {
+        rows.forEachIndexed { index, row ->
+            if (index > 0) HorizontalDivider(thickness = 0.75.dp, color = c.hairline)
+            row()
+        }
+    }
 }
 
 /**
@@ -383,6 +491,25 @@ fun CloudyTrackActionSheet(
     }
 }
 
+/** Title of a filter / sort sheet with its text actions on the right (重置 · 完成). */
+@Composable
+internal fun SheetTitleRow(title: String, onDone: () -> Unit, onReset: (() -> Unit)? = null) {
+    val c = CloudyTheme.colors
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), fontSize = CloudyType.DialogTitle, fontWeight = FontWeight.Bold, color = c.inkPrimary)
+        @Composable
+        fun action(label: String, color: Color, onClick: () -> Unit) {
+            Box(
+                Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(label, fontSize = CloudyType.Action, fontWeight = FontWeight.SemiBold, color = color) }
+        }
+        if (onReset != null) action("重置", c.inkSecondary, onReset)
+        action("完成", c.accentInk, onDone)
+    }
+}
+
 /**
  * Confirmation / short form, shown in the shared [CloudySheet]: 18sp title, 12.5sp explanation of the
  * impact, capsule buttons (plain cancel + accent or red confirm). The content scrolls its own lists;
@@ -404,11 +531,13 @@ fun CloudyDialog(
     onBack: () -> Boolean = { false },
     onSecondary: () -> Unit = onDismissRequest,
     docked: Boolean = false,
+    /** The only button stops something (取消等待…): draw it as a secondary one. */
+    quietConfirm: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
     val body: @Composable ColumnScope.() -> Unit = {
-        DialogBody(title, subtitle, confirmLabel, onConfirm, confirmEnabled, isDanger, dismissLabel, onSecondary, content)
+        DialogBody(title, subtitle, confirmLabel, onConfirm, confirmEnabled, isDanger, dismissLabel, onSecondary, quietConfirm, content)
     }
     if (docked) {
         CloudySheet(onDismissRequest, canDismiss, onBack) {
@@ -437,6 +566,7 @@ fun CloudyDialog(
 private fun ColumnScope.DialogBody(
     title: String, subtitle: String?, confirmLabel: String, onConfirm: () -> Unit,
     confirmEnabled: Boolean, isDanger: Boolean, dismissLabel: String?, onSecondary: () -> Unit,
+    quietConfirm: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
@@ -491,7 +621,12 @@ private fun ColumnScope.DialogBody(
                 onClick = onSecondary,
             )
         }
-        CloudyPrimaryButton(
+        if (quietConfirm) CloudySecondaryButton(
+            label = confirmLabel,
+            modifier = Modifier.heightIn(min = 48.dp),
+            onClick = onConfirm,
+            enabled = confirmEnabled,
+        ) else CloudyPrimaryButton(
             label = confirmLabel,
             modifier = Modifier.heightIn(min = 48.dp),
             onClick = onConfirm,
@@ -514,6 +649,8 @@ fun CloudyTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     leadingIcon: ImageVector? = null,
+    /** What a screen reader calls the field, when the placeholder is too short for that. */
+    label: String = placeholder,
 ) {
     val c = CloudyTheme.colors
     var focused by remember { mutableStateOf(false) }
@@ -568,7 +705,7 @@ fun CloudyTextField(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .semantics { if (placeholder.isNotBlank()) contentDescription = placeholder }
+                    .semantics { if (label.isNotBlank()) contentDescription = label }
                     .onFocusChanged { focused = it.isFocused },
             )
         }

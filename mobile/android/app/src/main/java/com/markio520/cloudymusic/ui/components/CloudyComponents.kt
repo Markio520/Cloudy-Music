@@ -502,7 +502,7 @@ fun CoverArt(
 internal fun recommendationLabel(reason: String): String? = when {
     reason == "近期新加入曲库" -> "新入库"
     reason == "曲库精选发现" -> "精选"
-    reason == "你收藏的歌曲" -> "已收藏"
+    reason == "你喜欢的歌曲" || reason == "你收藏的歌曲" -> "已喜欢"
     reason == "经常完整听完" -> "常听全曲"
     reason.startsWith("曲库中尚未听过") -> "未听过"
     reason.startsWith("曲库中较少播放") -> "少播放"
@@ -1219,6 +1219,8 @@ fun AlbumGalleryCard(
     }
 }
 
+/** Grey glyph and one line; the actions, when there are any, are 48dp text buttons. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun EmptyStateView(
     title: String,
@@ -1236,61 +1238,37 @@ fun EmptyStateView(
             .padding(horizontal = 28.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(c.accentSoft),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = c.accent,
-                modifier = Modifier.size(30.dp),
-            )
-        }
+        Icon(icon, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(32.dp))
         Spacer(Modifier.height(14.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge,
-            color = c.inkPrimary,
+            fontSize = CloudyType.Body,
+            color = c.inkSecondary,
             textAlign = TextAlign.Center,
         )
         if (actionLabel != null && onAction != null) {
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onAction),
-                    color = c.accent,
-                ) {
-                    Text(
-                        text = actionLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.accentOnSolid,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                    )
-                }
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                EmptyStateAction(actionLabel, onAction)
                 if (secondaryActionLabel != null && onSecondaryAction != null) {
-                    Surface(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .border(1.dp, c.hairline, CircleShape)
-                            .clickable(onClick = onSecondaryAction),
-                        color = c.surface,
-                    ) {
-                        Text(
-                            text = secondaryActionLabel,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.inkPrimary,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        )
-                    }
+                    EmptyStateAction(secondaryActionLabel, onSecondaryAction)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun EmptyStateAction(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, color = CloudyTheme.colors.accentInk)
     }
 }
 
@@ -1299,15 +1277,16 @@ fun TrackRowSkeleton(modifier: Modifier = Modifier) {
     val c = CloudyTheme.colors
     val infinite = rememberInfiniteTransition(label = "shimmer")
     val alpha by infinite.animateFloat(
-        initialValue = 0.24f,
-        targetValue = 0.56f,
+        initialValue = 0.6f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 900, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "shimmerAlpha",
     )
-    val fill = c.surfaceElevated.copy(alpha = alpha)
+    // One step darker than the page (lighter in the dark theme), so the bars read while loading.
+    val fill = c.inkPrimary.copy(alpha = (if (c.isDark) 0.14f else 0.10f) * alpha)
     Row(
         modifier = modifier
             .fillMaxWidth()
