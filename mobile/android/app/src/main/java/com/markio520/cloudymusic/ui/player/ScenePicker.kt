@@ -113,7 +113,7 @@ fun ScenePickerSheet(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("换场景", fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = c.inkPrimary, modifier = Modifier.weight(1f))
+                Text("换场景", fontSize = CloudyType.DialogTitle, fontWeight = FontWeight.Bold, color = c.inkPrimary, modifier = Modifier.weight(1f))
                 Text("动态效果", fontSize = CloudyType.Control, color = c.inkSecondary)
                 Spacer(Modifier.width(8.dp))
                 CloudySwitch(checked = selection.dynamic, onCheckedChange = onToggleDynamic)
@@ -133,7 +133,7 @@ fun ScenePickerSheet(
                         Modifier
                             .heightIn(min = 30.dp)
                             .clip(CircleShape)
-                            .background(if (on) c.inkPrimary else c.segTrack)
+                            .background(if (on) c.accent else c.segTrack)
                             .combinedClickable(onClick = { chip = key })
                             .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center,
@@ -142,7 +142,7 @@ fun ScenePickerSheet(
                             label,
                             fontSize = CloudyType.Control,
                             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (on) c.background else c.inkPrimary,
+                            color = if (on) c.accentOnSolid else c.inkPrimary,
                         )
                     }
                 }

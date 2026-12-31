@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.player
 
+import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.semantics.contentDescription
@@ -24,10 +25,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -50,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -71,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.playback.PlaybackUiState
+import com.markio520.cloudymusic.playback.playedRows as computePlayedRows
 import com.markio520.cloudymusic.ui.components.AnimatedEqBars
 import com.markio520.cloudymusic.ui.components.CloudyDialog
 import com.markio520.cloudymusic.ui.components.CloudyIcons
@@ -86,6 +86,13 @@ import com.markio520.cloudymusic.ui.components.Motion
 import com.markio520.cloudymusic.ui.components.rememberReorderState
 import com.markio520.cloudymusic.ui.components.reorderRow
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import com.markio520.cloudymusic.ui.theme.inkOnAccent
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -142,52 +149,161 @@ internal fun shouldRemoveOnSwipe(offset: Float, width: Float, velocity: Float, f
     else -> -offset >= width * 0.4f
 }
 
-/** The play order in the queue header; a tap goes to the next one, like the button of the player. */
+/** The frame of every bottom bar (mock `.bar`): a hairline, then a 63dp row. */
 @Composable
-private fun PlayModeChip(mode: PlayMode, onClick: () -> Unit) {
+private fun QueueBarFrame(horizontal: Dp, gap: Dp = 0.dp, content: @Composable RowScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 1.dp, color = CloudyTheme.colors.hairline)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 63.dp)
+                .padding(start = horizontal, end = horizontal, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+    }
+}
+
+/** One of the four equal bottom-bar buttons: icon above label. */
+@Composable
+private fun RowScope.QueueBarButton(
+    label: String,
+    icon: ImageVector,
+    description: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val c = CloudyTheme.colors
-    Row(
+    Column(
         modifier = Modifier
-            .clickable(onClickLabel = "切换播放模式", onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(vertical = 6.dp)
-            .clip(CircleShape)
-            .background(c.hoverVeil)
-            .padding(horizontal = 7.dp)
-            .semantics(mergeDescendants = true) { contentDescription = "播放模式：${mode.label}" },
-        verticalAlignment = Alignment.CenterVertically,
+            .weight(1f)
+            .clickable(enabled = enabled, onClickLabel = description, onClick = onClick)
+            .heightIn(min = 56.dp)
+            .semantics(mergeDescendants = true) { contentDescription = description },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
     ) {
-        Icon(playModeIcon(mode), contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(5.dp))
+        Icon(icon, contentDescription = null, tint = if (enabled) c.inkSecondary else c.inkMuted, modifier = Modifier.size(22.dp))
         Text(
-            when (mode) {
+            label, fontSize = 11.5.sp, lineHeight = 16.sp, textAlign = TextAlign.Center, maxLines = 2,
+            color = if (enabled) c.inkPrimary else c.inkMuted,
+        )
+    }
+}
+
+/**
+ * Bottom bar for 顺序播放/随机播放 (queue-1normal, queue-2shuffle): the four direct, 1-tap actions
+ * that used to take two taps through the ⋯ menu or live up in the header. The first one is the play
+ * order; a tap goes to the next one, like the button of the player.
+ */
+@Composable
+private fun QueueBottomBar(
+    playMode: PlayMode,
+    canLocate: Boolean,
+    onCyclePlayMode: () -> Unit,
+    onLocate: () -> Unit,
+    onReorder: () -> Unit,
+    onBatch: () -> Unit,
+) {
+    QueueBarFrame(horizontal = 8.dp) {
+        QueueBarButton(
+            label = when (playMode) {
                 PlayMode.SEQUENTIAL -> "顺序"
                 PlayMode.SHUFFLE -> "随机"
                 PlayMode.REPEAT_ALL -> "循环"
                 PlayMode.REPEAT_ONE -> "单曲"
             },
-            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, maxLines = 1,
+            icon = playModeIcon(playMode),
+            description = "播放模式：${playMode.label}，点按切换",
+            onClick = onCyclePlayMode,
+        )
+        QueueBarButton("定位当前", CloudyIcons.Locate, "定位当前播放", enabled = canLocate, onClick = onLocate)
+        QueueBarButton("调整顺序", CloudyIcons.Sort, "调整顺序", onClick = onReorder)
+        QueueBarButton("批量管理", CloudyIcons.Select, "批量管理", onClick = onBatch)
+    }
+}
+
+/** A 48dp capsule button of the 批量管理 / 调整顺序 bars (mock `.pill`). */
+@Composable
+private fun QueuePill(
+    label: String,
+    modifier: Modifier,
+    primary: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val c = CloudyTheme.colors
+    val solid = if (c.isDark) c.accent else c.accentInk
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .background(if (primary && enabled) solid else c.hoverVeil)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            color = when {
+                !enabled -> c.inkMuted
+                primary -> inkOnAccent(solid)
+                else -> c.inkPrimary
+            },
         )
     }
 }
 
+/** Bottom bar while QueueMode.REORDER: a full-width 完成. */
 @Composable
-private fun LocateChip(onClick: () -> Unit) {
+private fun ReorderBottomBar(onDone: () -> Unit) {
+    QueueBarFrame(horizontal = 16.dp) {
+        QueuePill("完成", Modifier.weight(1f), primary = true, onClick = onDone)
+    }
+}
+
+/** Bottom bar while QueueMode.BATCH: gray 完成 and the large red 移除 N 首 (grayed at 0). */
+@Composable
+private fun BatchBottomBar(selectedCount: Int, onRemove: () -> Unit, onDone: () -> Unit) {
+    QueueBarFrame(horizontal = 16.dp, gap = 12.dp) {
+        QueuePill("完成", Modifier.width(112.dp), primary = false, onClick = onDone)
+        QueuePill("移除 $selectedCount 首", Modifier.weight(1f), primary = true, enabled = selectedCount > 0, onClick = onRemove)
+    }
+}
+
+/**
+ * Option C's one-line control (queue-2shuffle): "按随机顺序排列" / right-aligned "看原顺序" link with a
+ * sort icon, in a slim ~36dp bar — replacing the old segmented tabs/pills. It is a toggle, not a
+ * one-way link: once viewing the original order the label and link swap meaning so tapping again
+ * returns to the shuffle order.
+ */
+@Composable
+private fun ShuffleOrderBar(viewingOriginal: Boolean, onToggle: () -> Unit) {
     val c = CloudyTheme.colors
     Row(
-        modifier = Modifier
-            .clickable(onClickLabel = "定位当前播放", onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(vertical = 6.dp)
-            .clip(CircleShape)
-            .background(c.hoverVeil)
-            .padding(horizontal = 10.dp)
-            .semantics(mergeDescendants = true) { contentDescription = "定位当前播放" },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(CloudyIcons.Locate, contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(5.dp))
-        Text("定位当前", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.inkPrimary, maxLines = 1)
+        Text(
+            if (viewingOriginal) "按原顺序排列" else "按随机顺序排列",
+            modifier = Modifier.weight(1f),
+            fontSize = 13.sp, color = c.inkSecondary,
+        )
+        val label = if (viewingOriginal) "看随机顺序" else "看原顺序"
+        Row(
+            modifier = Modifier
+                .clickable(onClickLabel = label, onClick = onToggle)
+                .heightIn(min = 36.dp)
+                .padding(start = 4.dp)
+                .semantics(mergeDescendants = true) { contentDescription = label },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(CloudyIcons.Sort, contentDescription = null, tint = c.accentInk, modifier = Modifier.size(15.dp))
+            Text(label, color = c.accentInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -208,7 +324,6 @@ fun EnhancedQueueSheet(
     onCyclePlayMode: () -> Unit = {},
 ) {
     val c = CloudyTheme.colors
-    val queueState = rememberLazyListState(initialFirstVisibleItemIndex = queueInitialIndex(playback.currentIndex))
     var mode by rememberSaveable { mutableStateOf(QueueMode.LIST) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -217,6 +332,9 @@ fun EnhancedQueueSheet(
     var confirmClearAction by remember(playback.queue, playback.currentIndex) { mutableStateOf<String?>(null) } // "all" | "others" | "played"
     var showSaveDialog by rememberSaveable { mutableStateOf(false) }
     var saveName by rememberSaveable { mutableStateOf("当前队列") }
+    // "随机顺序" is selected by default on entering shuffle; resets whenever play mode changes so the
+    // next time shuffle turns on it again starts on the shuffle order, not a stale 原顺序 choice.
+    var shuffleViewOriginal by rememberSaveable(playback.playMode) { mutableStateOf(false) }
 
     // Keep the full queue and its scroll position while narrowing the visible results.
     val allRows = remember(playback.queue) {
@@ -224,12 +342,26 @@ fun EnhancedQueueSheet(
         playback.queue.mapIndexed { i, item -> QueueRow(keys[i], i, item) }
     }
     val revision = remember(allRows) { Any() }
+    // The shuffle order is only trustworthy once it has been recomputed for this exact queue; until
+    // then (just after a reshuffle) fall back to showing the original order, per the edge case called
+    // out in notes/queue.md. 调整顺序 always drags the original order, never the derived shuffle one.
+    val shuffleReady = playback.playMode == PlayMode.SHUFFLE && playback.shuffleOrder.size == allRows.size
+    val showShuffleOrder = mode != QueueMode.REORDER && shuffleReady && !shuffleViewOriginal
+    val orderedRows = remember(allRows, showShuffleOrder, playback.shuffleOrder) {
+        if (showShuffleOrder) playback.shuffleOrder.mapNotNull { allRows.getOrNull(it) } else allRows
+    }
     val q = query.trim()
-    val rows = remember(allRows, q) {
-        if (q.isEmpty()) allRows else allRows.filter {
+    val rows = remember(orderedRows, q) {
+        if (q.isEmpty()) orderedRows else orderedRows.filter {
             it.track.title.contains(q, true) || it.track.artist.contains(q, true)
         }
     }
+    val initialDisplayIndex = remember {
+        if (playback.playMode == PlayMode.SHUFFLE && playback.shuffleOrder.size == playback.queue.size) {
+            playback.shuffleOrder.indexOf(playback.currentIndex).takeIf { it >= 0 } ?: playback.currentIndex
+        } else playback.currentIndex
+    }
+    val queueState = rememberLazyListState(initialFirstVisibleItemIndex = queueInitialIndex(initialDisplayIndex))
     val listState = if (q.isEmpty()) queueState else key(q) { rememberLazyListState() }
     val reorder = rememberReorderState(rows, listState, key = { it.key }) { from, to -> onMoveItem(rows[from].index, rows[to].index) }
     val seenUndo = remember { playback.queueUndo?.id }
@@ -247,6 +379,12 @@ fun EnhancedQueueSheet(
         searching = false
         query = ""
     }
+    // Which rows 清除已播放 would remove: shuffle-order "already played" in shuffle mode (the real
+    // fix — it used to just take everything before currentIndex in queue order, which in shuffle
+    // mode clears unplayed songs and misses played ones), original order otherwise.
+    val playedRows = remember(playback.queue.size, playback.currentIndex, playback.playMode, playback.shuffleOrder) {
+        computePlayedRows(playback.queue.size, playback.currentIndex, playback.playMode, playback.shuffleOrder)
+    }
 
     CloudySheet(
         onDismiss = onDismiss,
@@ -257,23 +395,46 @@ fun EnhancedQueueSheet(
         },
     ) {
         val canLocate = mode == QueueMode.LIST && playback.currentIndex in playback.queue.indices
-        // Title, search and … on the first line; the play mode and 定位当前 below them.
+        val hiddenCount = remember(rows, selectedKeys, q) {
+            if (q.isEmpty()) 0 else selectedKeys.size - rows.count { it.key in selectedKeys }
+        }
+        // Title, search and … on the first line; everything else (play mode, 定位当前, 调整顺序,
+        // 批量管理, 完成) now lives in the bottom bar below the list. 全选 sits where search and … were.
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("播放队列", Modifier.alignByBaseline(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1)
+                val title = when (mode) {
+                    QueueMode.LIST -> "播放队列"
+                    QueueMode.BATCH -> "批量管理"
+                    QueueMode.REORDER -> "调整顺序"
+                }
+                Text(title, Modifier.alignByBaseline(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1)
                 Text(
-                    if (q.isEmpty()) queueSummary(playback.queue.size, playback.queueTotalDurationMs)
-                    else "匹配 ${rows.size} 首 · 共 ${playback.queue.size} 首",
+                    when {
+                        mode == QueueMode.BATCH -> "已选 ${selectedKeys.size} 首"
+                        q.isEmpty() -> queueSummary(playback.queue.size, playback.queueTotalDurationMs)
+                        else -> "匹配 ${rows.size} 首 · 共 ${playback.queue.size} 首"
+                    },
                     modifier = Modifier.alignByBaseline(),
                     fontSize = 12.sp, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
+                if (mode == QueueMode.BATCH && hiddenCount > 0) {
+                    Text("含筛选外 $hiddenCount 首", Modifier.alignByBaseline(), fontSize = 12.sp, color = c.inkSecondary)
+                }
             }
-            if (mode != QueueMode.LIST) {
-                TextButton(onClick = toList, modifier = Modifier.heightIn(min = 48.dp)) { Text("完成", color = c.accentInk) }
-            } else if (playback.queue.isNotEmpty()) {
+            if (mode == QueueMode.BATCH && rows.isNotEmpty()) {
+                val allSelected = rows.all { it.key in selectedKeys }
+                TextButton(
+                    onClick = {
+                        selectedKeys = if (allSelected) selectedKeys - rows.map { it.key }.toSet()
+                        else selectedKeys + rows.map { it.key }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(if (allSelected) "取消全选" else "全选", color = c.accentInk) }
+            }
+            if (mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
                 if (!searching) {
                     IconButton(onClick = { searching = true }, modifier = Modifier.size(48.dp)) {
                         Icon(CloudyIcons.Search, contentDescription = "搜索队列", tint = c.inkSecondary, modifier = Modifier.size(20.dp))
@@ -284,43 +445,9 @@ fun EnhancedQueueSheet(
                 }
             }
         }
-        if (mode == QueueMode.LIST && playback.queue.isNotEmpty()) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PlayModeChip(playback.playMode, onCyclePlayMode)
-                if (canLocate) {
-                    LocateChip {
-                        toList()
-                        queueState.requestScrollToItem(playback.currentIndex)
-                    }
-                }
-            }
-        }
 
-        if (canLocate && !searching && playback.playMode == PlayMode.SHUFFLE &&
-            playback.queue.size > 1 && playback.shuffleOrder.size == playback.queue.size
-        ) {
-            val order = playback.shuffleOrder
-            val current = remember(order, playback.currentIndex) { order.indexOf(playback.currentIndex) }
-            if (current >= 0) key(order, current) {
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("接下来", color = c.inkSecondary, fontSize = 12.sp)
-                    LazyRow(Modifier.weight(1f)) {
-                        items(order.size - 1) { offset ->
-                            val index = order[(current + 1 + offset) % order.size]
-                            val track = playback.queue.getOrNull(index) ?: return@items
-                            Text(
-                                "${offset + 1} · ${track.title}",
-                                modifier = Modifier.clickable { onSelectIndex(index) }.widthIn(min = 48.dp, max = 180.dp)
-                                    .heightIn(min = 48.dp).padding(horizontal = 10.dp).wrapContentHeight(),
-                                color = c.accentInk, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
+        if (mode != QueueMode.REORDER && !searching && shuffleReady && playback.queue.size > 1) {
+            ShuffleOrderBar(viewingOriginal = shuffleViewOriginal) { shuffleViewOriginal = !shuffleViewOriginal }
         }
 
         if (searching && playback.queue.isNotEmpty()) {
@@ -367,34 +494,6 @@ fun EnhancedQueueSheet(
             }
         }
 
-        if (mode == QueueMode.BATCH) {
-            val hiddenCount = remember(rows, selectedKeys) {
-                if (q.isEmpty()) 0 else selectedKeys.size - rows.count { it.key in selectedKeys }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("已选 ${selectedKeys.size} 首", fontSize = 13.sp, color = c.inkSecondary)
-                    if (hiddenCount > 0) {
-                        Text("含筛选外 $hiddenCount 首", fontSize = 12.sp, color = c.inkSecondary)
-                    }
-                }
-                TextButton(
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    enabled = selectedKeys.isNotEmpty(),
-                    onClick = {
-                        onRemoveRows(allRows.filter { it.key in selectedKeys }.mapTo(HashSet()) { it.index })
-                        toList()
-                    },
-                ) {
-                    Text("批量移除", color = if (selectedKeys.isEmpty()) c.inkMuted else c.accentInk)
-                }
-            }
-        }
-
         if (rows.isEmpty()) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
@@ -422,7 +521,10 @@ fun EnhancedQueueSheet(
                         enabled = mode == QueueMode.LIST,
                         revision = revision,
                         onRemove = { onRemoveIndex(realIdx) },
-                        modifier = reorderRow(reorder, key, enabled = mode == QueueMode.REORDER),
+                        // The row being dragged lifts off the list (queue-4reorder), so its neighbours never show through.
+                        modifier = reorderRow(reorder, key, enabled = mode == QueueMode.REORDER, draggedAlpha = 1f).then(
+                            if (reorder.draggedKey == key) Modifier.shadow(8.dp).background(c.surfaceElevated) else Modifier,
+                        ),
                     ) {
                         Row(
                             modifier = Modifier
@@ -441,17 +543,16 @@ fun EnhancedQueueSheet(
                                         QueueMode.REORDER -> Unit
                                     }
                                 }
-                                .padding(start = 16.dp, end = if (mode == QueueMode.LIST) 6.dp else 14.dp),
+                                .padding(start = 16.dp, end = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (mode == QueueMode.BATCH) {
-                                Icon(
-                                    imageVector = if (checked) CloudyIcons.Select else CloudyIcons.Square,
-                                    contentDescription = if (checked) "已选" else "未选",
-                                    tint = if (checked) c.accent else c.inkMuted,
-                                    modifier = Modifier.size(20.dp),
+                                // The row takes the tap; the box is the same one every multi-select list uses.
+                                Checkbox(
+                                    checked = checked, onCheckedChange = null,
+                                    modifier = Modifier.semantics { contentDescription = if (checked) "已选" else "未选" },
                                 )
-                                Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(10.dp))
                             }
                             CoverArt(item.coverUri, 40.dp, cornerRadius = 8.dp, seed = item.title + item.artist)
                             Spacer(Modifier.width(12.dp))
@@ -478,11 +579,8 @@ fun EnhancedQueueSheet(
                                 Spacer(Modifier.width(8.dp))
                                 AnimatedEqBars(isPlaying = playback.isPlaying, color = c.accent)
                             }
-                            if (mode == QueueMode.LIST) {
-                                IconButton(onClick = { onRemoveIndex(realIdx) }, modifier = Modifier.size(48.dp)) {
-                                    Icon(CloudyIcons.Close, "移除第 ${realIdx + 1} 首：${item.title}", tint = c.inkSecondary, modifier = Modifier.size(18.dp))
-                                }
-                            }
+                            // The trailing × was removed: swipe-to-remove (still on this row) and 批量管理
+                            // are the only ways to remove a song now — fewer accidental taps while scrolling.
                         }
                     }
                 }
@@ -507,48 +605,79 @@ fun EnhancedQueueSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                 )
-                TextButton(onClick = onUndo, modifier = Modifier.heightIn(min = 48.dp)) { Text("撤销", color = c.accentInk) }
+                TextButton(onClick = onUndo, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("撤销", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.accentInk)
+                }
+            }
+        }
+
+        if (playback.queue.isNotEmpty()) {
+            when (mode) {
+                QueueMode.LIST -> QueueBottomBar(
+                    playMode = playback.playMode,
+                    canLocate = canLocate,
+                    onCyclePlayMode = onCyclePlayMode,
+                    onLocate = {
+                        searching = false
+                        query = ""
+                        val target = orderedRows.indexOfFirst { it.index == playback.currentIndex }.takeIf { it >= 0 }
+                            ?: playback.currentIndex
+                        queueState.requestScrollToItem(target)
+                    },
+                    onReorder = {
+                        mode = QueueMode.REORDER
+                        searching = false
+                        query = ""
+                    },
+                    onBatch = { mode = QueueMode.BATCH },
+                )
+                QueueMode.REORDER -> ReorderBottomBar(onDone = toList)
+                QueueMode.BATCH -> BatchBottomBar(
+                    selectedCount = selectedKeys.size,
+                    onRemove = {
+                        onRemoveRows(allRows.filter { it.key in selectedKeys }.mapTo(HashSet()) { it.index })
+                        toList()
+                    },
+                    onDone = toList,
+                )
             }
         }
     }
 
+    // 搜索队列/调整顺序/批量管理 are now direct 1-tap bottom-bar entries; keep them out of this menu
+    // so they are not offered twice.
     CloudyMenuSheet(expanded = menuOpen, onDismissRequest = { menuOpen = false }, title = "队列操作") {
         fun pick(action: () -> Unit): () -> Unit = {
             menuOpen = false
             action()
         }
-        CloudyMenuItem("搜索队列", CloudyIcons.Search, pick { searching = true })
-        CloudyMenuItem("调整顺序", CloudyIcons.Sort, pick {
-            mode = QueueMode.REORDER
-            searching = false
-            query = ""
-        })
-        CloudyMenuItem("批量管理", CloudyIcons.Select, pick { mode = QueueMode.BATCH })
         CloudyMenuItem("存为歌单…", CloudyIcons.PlaylistAdd, pick { showSaveDialog = true })
         CloudyMenuDivider()
         if (playback.queueUndo != null) {
             CloudyMenuItem("撤销上次改动", CloudyIcons.Undo, pick(onUndo))
         }
-        if (playback.currentIndex > 0) {
+        if (playedRows.isNotEmpty()) {
             CloudyMenuItem("清除已播放…", CloudyIcons.DoneAll, pick { confirmClearAction = "played" })
         }
         if (playback.queue.size > 1) {
-            CloudyMenuItem("清除当前以外…", CloudyIcons.Funnel, pick { confirmClearAction = "others" })
+            // 漏斗（筛选）图标看不懂，换成「列表＋叉」（设计稿 queue-6menu）。
+            CloudyMenuItem("清除当前以外…", CloudyIcons.ClearOthers, pick { confirmClearAction = "others" })
         }
         CloudyMenuItem("停止并清空队列…", CloudyIcons.Trash, pick { confirmClearAction = "all" }, isDanger = true)
     }
 
     confirmClearAction?.let { action ->
         val (title, msg) = when (action) {
-            "all" -> "停止并清空队列" to "可以撤销。"
-            "others" -> "清除当前以外的歌曲" to "将移除 ${playback.queue.size - 1} 首，可以撤销。"
-            else -> "清除已播放歌曲" to "将移除 ${playback.currentIndex} 首，可以撤销。"
+            "all" -> "停止并清空队列？" to "可以撤销。"
+            "others" -> "清除当前以外的歌曲？" to "将移除 ${playback.queue.size - 1} 首，可以撤销。"
+            else -> "清除已播放歌曲？" to "将移除 ${playedRows.size} 首，可以撤销。"
         }
         CloudyDialog(
             title = title,
             subtitle = msg,
             onDismissRequest = { confirmClearAction = null },
-            confirmLabel = "确认",
+            confirmLabel = if (action == "all") "清空" else "清除",
+            isDanger = action == "all",
             onConfirm = {
                 when (action) {
                     "all" -> {

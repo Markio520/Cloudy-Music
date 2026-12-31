@@ -239,7 +239,7 @@ fun <T : Any> rememberReorderState(
 }
 
 /** Goes on the row: lifts it while dragged, slides the others aside and offers 上移 / 下移 to screen readers. */
-fun LazyItemScope.reorderRow(state: ReorderState<*>, key: Any, enabled: Boolean = true): Modifier {
+fun LazyItemScope.reorderRow(state: ReorderState<*>, key: Any, enabled: Boolean = true, draggedAlpha: Float = 0.92f): Modifier {
     if (!enabled) return Modifier
     val dragged = state.draggedKey == key
     return Modifier
@@ -247,7 +247,7 @@ fun LazyItemScope.reorderRow(state: ReorderState<*>, key: Any, enabled: Boolean 
         .zIndex(if (dragged) 1f else 0f)
         .graphicsLayer {
             translationY = state.translation(key)
-            alpha = if (dragged) 0.92f else 1f
+            alpha = if (dragged) draggedAlpha else 1f
         }
         .semantics {
             customActions = listOf(

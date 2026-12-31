@@ -106,6 +106,9 @@ object CloudyIcons {
     val MoreV: ImageVector by lazy {
         fillIcon("MoreV", "M12 4a1.6 1.6 0 1 0 0 3.2A1.6 1.6 0 0 0 12 4zM12 10.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM12 16.8a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z")
     }
+    val Reorder: ImageVector by lazy { strokeIcon("Reorder", "M3.5 7h9M3.5 12h9M3.5 17h9M18 4.5v15M15.5 7 18 4.5 20.5 7M15.5 17 18 19.5 20.5 17") }
+    val TextLines: ImageVector by lazy { strokeIcon("TextLines", "M4 6h16M4 11h16M4 16h9") }
+    val Dedup: ImageVector by lazy { strokeIcon("Dedup", "M4 5h11v11H4zM9 20h11V9M7 10.5h5") }
     val Edit: ImageVector by lazy { strokeIcon("Edit", "M4 20h4L19.5 8.5l-4-4L4 16zM13.5 6.5l4 4") }
     val Locate: ImageVector by lazy { strokeIcon("Locate", "M12 6.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M12 3v3.5M12 17.5V21M3 12h3.5M17.5 12H21") }
     val Grid: ImageVector by lazy { strokeIcon("Grid", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z") }
@@ -129,6 +132,7 @@ object CloudyIcons {
     val Square: ImageVector by lazy { strokeIcon("Square", "M4.5 4.5h15v15h-15z") }
     val CheckCircle: ImageVector by lazy { strokeIcon("CheckCircle", "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM8 12l3 3 5-6") }
     val Checklist: ImageVector by lazy { strokeIcon("Checklist", "M4 7l1.5 1.5L9 5M4 16l1.5 1.5L9 14M12 7h8M12 16h8") }
+    val ClearOthers: ImageVector by lazy { strokeIcon("ClearOthers", "M3.5 6h13M3.5 11.5h13M3.5 17h7M15 15l5 5M20 15l-5 5") }
     val Clean: ImageVector by lazy { strokeIcon("Clean", "M14 10l6-7M4 17l6-8 6 5-3 7H3l1-4zM7 14l7 5M8 18l-1 3") }
     val Bluetooth: ImageVector by lazy { strokeIcon("Bluetooth", "M5 6l14 11-7 5V2l7 5L5 18") }
     val Devices: ImageVector by lazy { strokeIcon("Devices", "M11 17H3V5h16v3M8 17v3M5 20h6M15 11h6v10h-6z") }
@@ -155,6 +159,9 @@ object CloudyIcons {
     val Cube: ImageVector by lazy { strokeIcon("Cube", "M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10") }
     val Warning: ImageVector by lazy { strokeIcon("Warning", "M12 3L2 20h20zM12 9v5M12 17h.1") }
     val Wifi: ImageVector by lazy { strokeIcon("Wifi", "M3 9a14 14 0 0 1 18 0M6 12.5a9 9 0 0 1 12 0M9 16a4.5 4.5 0 0 1 6 0M12 19h.1") }
+    val Camera: ImageVector by lazy {
+        strokeIcon("Camera", "M4 8h3l1.8-2.5h6.4L17 8h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 8zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z")
+    }
 
     private fun strokeIcon(name: String, path: String): ImageVector =
         ImageVector.Builder(name = "Cloudy.$name", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

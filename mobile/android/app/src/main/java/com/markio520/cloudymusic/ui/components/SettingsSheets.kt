@@ -6,21 +6,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -28,7 +24,7 @@ import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
 
 /*
- * Small pieces of the settings-type pages: a bottom sheet with one grouped card, single-choice rows
+ * Small pieces of the settings-type pages: a bottom sheet with grouped cards, the single-choice sheet
  * (only the current item carries a check), switch rows and labelled form fields.
  */
 
@@ -58,23 +54,7 @@ internal fun GroupSheet(
     }
 }
 
-@Composable
-internal fun ChoiceItemRow(label: String, selected: Boolean, divider: Boolean, onClick: () -> Unit) {
-    val c = CloudyTheme.colors
-    GroupRow(
-        title = label,
-        modifier = Modifier.semantics { this.selected = selected },
-        titleColor = if (selected) c.accentInk else c.inkPrimary,
-        divider = divider,
-        chevron = false,
-        onClick = onClick,
-        trailing = if (selected) {
-            { Icon(CloudyIcons.Check, contentDescription = null, tint = c.accentInk, modifier = Modifier.size(18.dp)) }
-        } else null,
-    )
-}
-
-/** Single choice: tapping a row picks it and closes the sheet. */
+/** Single choice: tapping a row picks it and closes the sheet. Looks like every other menu. */
 @Composable
 internal fun <T> ChoiceSheet(
     title: String,
@@ -83,14 +63,12 @@ internal fun <T> ChoiceSheet(
     onPick: (T) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    GroupSheet(title, onDismiss) {
-        GroupCard {
-            options.forEachIndexed { index, (value, label) ->
-                ChoiceItemRow(label, value == selected, divider = index > 0) {
-                    onDismiss()
-                    onPick(value)
-                }
-            }
+    CloudyMenuSheet(expanded = true, onDismissRequest = onDismiss, title = title) {
+        options.forEach { (value, label) ->
+            CloudyMenuItem(label, icon = null, selected = value == selected, checkable = true, onClick = {
+                onDismiss()
+                onPick(value)
+            })
         }
     }
 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -18,7 +19,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -49,6 +50,8 @@ import com.markio520.cloudymusic.model.LyricMotionConfig
 import com.markio520.cloudymusic.model.LyricMotionStyle
 import com.markio520.cloudymusic.model.LyricsUserPrefs
 import com.markio520.cloudymusic.model.lyricIndexAt
+import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
+import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.components.LocalCalmMotion
 import com.markio520.cloudymusic.ui.components.LocalReduceMotion
@@ -120,20 +123,20 @@ internal fun LyricStylePanel(
             ) { Text(style.label, fontSize = 13.sp, color = if (active) c.accentOnSolid else c.inkPrimary) }
         }
     }
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        @Composable
-        fun action(label: String, enabled: Boolean = true, strong: Boolean = false, onClick: () -> Unit) =
-            TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(
-                    label, fontWeight = if (strong) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (!enabled) c.inkMuted else if (strong) c.accentInk else c.inkSecondary,
-                )
-            }
-        action("恢复默认", enabled = picked != LyricMotionStyle.CLASSIC) { pick(LyricMotionStyle.CLASSIC) }
-        action("取消", onClick = onClose)
-        action("保存", enabled = picked != saved, strong = true) {
-            onSave(picked.id)
-            onClose()
+    // The same capsules as the dialogs; 取消 and 保存 stay together when the row has to wrap.
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val height = Modifier.heightIn(min = 48.dp)
+        CloudySecondaryButton("恢复默认", { pick(LyricMotionStyle.CLASSIC) }, height, enabled = picked != LyricMotionStyle.CLASSIC)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CloudySecondaryButton("取消", onClose, height)
+            CloudyPrimaryButton("保存", {
+                onSave(picked.id)
+                onClose()
+            }, height, enabled = picked != saved)
         }
     }
 }

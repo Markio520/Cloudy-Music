@@ -92,20 +92,22 @@ fun AddMusicSheet(
         action()
     }
     CloudySheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
             Text(
                 "添加音乐",
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 14.dp, bottom = 8.dp),
+                modifier = Modifier.padding(start = 4.dp, bottom = 12.dp),
                 fontSize = CloudyType.DialogTitle,
                 fontWeight = FontWeight.Bold,
                 color = c.inkPrimary,
             )
-            AddMusicRow("扫描本机音乐", "自动查找手机里的歌曲", CloudyIcons.Scan) { choose(onScan) }
-            AddMusicRow("扫描与排除管理", "选择扫描目录，过滤短音频和小文件", CloudyIcons.Sliders) { choose(onManageScan) }
-            AddMusicRow("选择文件夹…", "只添加指定文件夹", CloudyIcons.Folder) { choose(onFolder) }
-            AddMusicRow("选择歌曲…", "挑选单个文件", CloudyIcons.Note) { choose(onAudio) }
-            AddMusicRow("导入歌单…", "M3U8 / CSV / JSON / TXT", CloudyIcons.PlaylistAdd) { choose(onPlaylist) }
-            AddMusicRow("连接私人云…", "同步电脑上的喜欢和歌单", CloudyIcons.Cloud) { choose(onCloud) }
+            SheetCard(listOf(
+                { AddMusicRow("扫描本机音乐", "自动查找手机里的歌曲", CloudyIcons.Scan) { choose(onScan) } },
+                { AddMusicRow("扫描与排除管理", "选择扫描目录，过滤短音频和小文件", CloudyIcons.Sliders) { choose(onManageScan) } },
+                { AddMusicRow("选择文件夹…", "只添加指定文件夹", CloudyIcons.Folder) { choose(onFolder) } },
+                { AddMusicRow("选择歌曲…", "挑选单个文件", CloudyIcons.Note) { choose(onAudio) } },
+                { AddMusicRow("导入歌单…", "M3U8 / CSV / JSON / TXT", CloudyIcons.PlaylistAdd) { choose(onPlaylist) } },
+                { AddMusicRow("连接私人云…", "同步电脑上的喜欢和歌单", CloudyIcons.Cloud) { choose(onCloud) } },
+            ))
         }
     }
 }
@@ -114,16 +116,11 @@ fun AddMusicSheet(
 private fun AddMusicRow(title: String, detail: String, icon: ImageVector, onClick: () -> Unit) {
     val c = CloudyTheme.colors
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Box(
-            Modifier.size(36.dp).clip(CircleShape).background(c.hoverVeil.copy(alpha = if (c.isDark) 0.08f else 0.055f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(18.dp))
-        }
+        Icon(icon, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(22.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = CloudyType.Body, color = c.inkPrimary)
             Text(detail, style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)

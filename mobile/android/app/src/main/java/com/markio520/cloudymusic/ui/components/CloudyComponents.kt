@@ -54,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.offset
 import kotlin.math.roundToInt
@@ -308,7 +309,8 @@ fun <T> DesktopSegmentedControl(
                             onClick = { onSelect(value) },
                         )
                         // Equal-width tabs already share all available space. Keep it for their labels.
-                        .padding(horizontal = if (fill) 1.dp else if (icons[value] != null) 9.dp else 12.dp),
+                        // Large type on a narrow phone needs the room for the labels, or the last one is cut.
+                        .padding(horizontal = if (fill) 1.dp else if (icons[value] != null) 9.dp else if (density.fontScale > 1.15f) 8.dp else 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     val icon = icons[value]
@@ -531,7 +533,7 @@ fun TrackItem.listBadge(installedSources: Set<String>? = null): String? =
 val LocalInstalledSources = androidx.compose.runtime.staticCompositionLocalOf<Set<String>?> { null }
 
 /** A light tint behind the row of the playing song. */
-private fun Modifier.playingTint(playing: Boolean, accent: Color): Modifier =
+internal fun Modifier.playingTint(playing: Boolean, accent: Color): Modifier =
     if (playing) background(accent.copy(alpha = 0.07f)) else this
 
 private fun TrackItem.rowSubtitle(withAlbum: Boolean): String = buildList {
@@ -616,7 +618,7 @@ private fun trackTitleStyle(current: Boolean): TextStyle = LocalTextStyle.curren
 )
 
 @Composable
-private fun TrackSubtitle(text: String, modifier: Modifier = Modifier) {
+private fun TrackSubtitle(text: AnnotatedString, modifier: Modifier = Modifier) {
     val c = CloudyTheme.colors
     Text(
         text = text,
@@ -647,10 +649,16 @@ fun TrackRow(
     /** In place of the menu, for example to select a range. */
     onLongClickLabel: String = "选到这里",
     onLongClick: (() -> Unit)? = null,
+    /** False collapses the ♡/⋮ actions (multi-select: avoids mis-taps next to the checkbox). */
+    showRowActions: Boolean = true,
+    /** 音乐库 uses 3dp for the 54dp rows of its design. */
+    verticalPadding: Dp = 6.dp,
+    /** Search results mark the matched words in title and subtitle. */
+    highlight: (String) -> AnnotatedString = ::AnnotatedString,
 ) {
     val c = CloudyTheme.colors
     var showActionSheet by remember { mutableStateOf(false) }
-    val hasMenu = onMoreClick != null || onPlayNext != null || onAddToPlaylist != null || onRemove != null
+    val hasMenu = showRowActions && (onMoreClick != null || onPlayNext != null || onAddToPlaylist != null || onRemove != null)
     val openMenu = { if (onMoreClick != null) onMoreClick() else showActionSheet = true }
     val reasonLabel = recommendationReason.takeIf { it.isNotBlank() }?.let(::recommendationLabel)
 
@@ -665,7 +673,7 @@ fun TrackRow(
                 onLongClick = onLongClick ?: openMenu.takeIf { hasMenu },
             )
             .padding(contentPadding)
-            .padding(vertical = 6.dp),
+            .padding(vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(modifier = Modifier.size(42.dp)) {
@@ -688,35 +696,37 @@ fun TrackRow(
             val badge = track.listBadge(LocalInstalledSources.current)
             val titleStyle = trackTitleStyle(isPlaying)
             BadgePlacement(track.title, titleStyle, badge ?: reasonLabel) { titleBadge, artistBadge ->
-                SongTitleLine(AnnotatedString(track.title), titleStyle, titleBadge)
+                SongTitleLine(highlight(track.title), titleStyle, titleBadge)
                 val secondReason = reasonLabel.takeIf { badge != null }
                 val fallbackReason = recommendationReason.takeIf { reasonLabel == null && it.isNotBlank() }
                 // A badge moved down here takes the album's place.
                 val subtitle = listOfNotNull(track.rowSubtitle(withAlbum = artistBadge == null), fallbackReason)
                     .filter { it.isNotBlank() }.joinToString(" · ")
-                ArtistLine(artistBadge ?: secondReason) { TrackSubtitle(subtitle, it) }
+                ArtistLine(artistBadge ?: secondReason) { TrackSubtitle(highlight(subtitle), it) }
                 if (artistBadge != null && secondReason != null) QualityBadge(secondReason)
             }
         }
-        IconButton(onClick = withTapFeedback(onToggleFavorite), modifier = Modifier.size(40.dp)) {
-            Icon(
-                imageVector = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
-                contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
-                tint = if (isFavorite) c.heart else c.inkMuted,
-                modifier = Modifier.heartBounce(isFavorite).size(20.dp),
-            )
-        }
-        if (hasMenu) {
-            IconButton(
-                onClick = openMenu,
-                modifier = Modifier.size(40.dp),
-            ) {
+        if (showRowActions) {
+            IconButton(onClick = withTapFeedback(onToggleFavorite), modifier = Modifier.size(48.dp)) {
                 Icon(
-                    imageVector = CloudyIcons.MoreV,
-                    contentDescription = "更多操作",
-                    tint = c.inkMuted,
-                    modifier = Modifier.size(20.dp),
+                    imageVector = if (isFavorite) CloudyIcons.HeartFilled else CloudyIcons.Heart,
+                    contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
+                    tint = if (isFavorite) c.heart else c.inkMuted,
+                    modifier = Modifier.heartBounce(isFavorite).size(20.dp),
                 )
+            }
+            if (hasMenu) {
+                IconButton(
+                    onClick = openMenu,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = CloudyIcons.MoreV,
+                        contentDescription = "更多操作",
+                        tint = c.inkMuted,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
@@ -769,6 +779,8 @@ fun IndexedTrackRow(
     contentPadding: PaddingValues = TrackRowPadding,
     onLongClickLabel: String = "选到这里",
     onLongClick: (() -> Unit)? = null,
+    /** False when the caller tints a wider row itself. */
+    tinted: Boolean = true,
 ) {
     val c = CloudyTheme.colors
     var showActionSheet by remember { mutableStateOf(false) }
@@ -779,7 +791,7 @@ fun IndexedTrackRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
-            .playingTint(isPlaying, c.accent)
+            .playingTint(isPlaying && tinted, c.accent)
             .combinedClickable(
                 enabled = enabled,
                 onClick = onClick,
@@ -807,7 +819,8 @@ fun IndexedTrackRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        if (showCover) {
+        // Large type on a narrow phone: the cover gives its room to the title, which would keep three letters.
+        if (showCover && LocalConfiguration.current.screenWidthDp >= 270 * LocalDensity.current.fontScale) {
             CoverArt(coverUri = track.coverUri, size = 42.dp, cornerRadius = CloudyCorners.Small, seed = track.title + track.artist)
             Spacer(Modifier.width(12.dp))
         }
@@ -817,7 +830,7 @@ fun IndexedTrackRow(
                 SongTitleLine(AnnotatedString(track.title), titleStyle, titleBadge)
                 if (showArtist || track.unsupported || artistBadge != null) {
                     ArtistLine(artistBadge) {
-                        TrackSubtitle(if (showArtist) track.rowSubtitle(withAlbum = false) else if (track.unsupported) "这台手机放不了" else "", it)
+                        TrackSubtitle(AnnotatedString(if (showArtist) track.rowSubtitle(withAlbum = false) else if (track.unsupported) "这台手机放不了" else ""), it)
                     }
                 }
             }

@@ -36,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.markio520.cloudymusic.ui.rememberLoaded
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,7 +110,7 @@ internal fun LyricCardSheet(
     }
     CloudySheet(onDismiss = onDismiss) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("歌词卡片", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary, modifier = Modifier.weight(1f))
+            Text("歌词卡片", fontSize = CloudyType.DialogTitle, fontWeight = FontWeight.Bold, color = c.inkPrimary, modifier = Modifier.weight(1f))
             TextButton(
                 modifier = Modifier.heightIn(min = 48.dp),
                 enabled = card != null && !sharing,

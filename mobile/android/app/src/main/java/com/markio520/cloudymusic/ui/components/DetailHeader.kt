@@ -294,22 +294,46 @@ fun DetailHeader(
                 .then(if (onCoverClick != null) Modifier
                     .clickable(onClickLabel = "更换歌单封面", onClick = onCoverClick)
                     .semantics { contentDescription = "更换歌单封面" } else Modifier),
-        ) { cover(coverSize) }
+        ) {
+            cover(coverSize)
+            if (onCoverClick != null) {
+                // Says the cover can be changed; the whole cover takes the tap.
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .size(28.dp)
+                        .background(Color(0x80141418), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(CloudyIcons.Picture, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                }
+            }
+        }
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f).padding(bottom = 2.dp)) {
-            Text(
-                text = title,
+            Row(
                 modifier = if (onTitleClick != null) Modifier
                     .clickable(onClickLabel = "重命名歌单", onClick = onTitleClick)
-                    .heightIn(min = 48.dp).wrapContentHeight() else Modifier,
-                fontSize = CloudyType.DetailTitle,
-                lineHeight = 27.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.3).sp,
-                color = c.inkPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+                    .heightIn(min = 48.dp) else Modifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    fontSize = CloudyType.DetailTitle,
+                    lineHeight = 27.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
+                    color = c.inkPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (onTitleClick != null) {
+                    Icon(CloudyIcons.Edit, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(15.dp))
+                }
+            }
             if (!accentLine.isNullOrBlank()) {
                 Text(
                     text = accentLine,
@@ -384,6 +408,7 @@ fun PlayAllBar(
     enabled: Boolean = true,
     /** A round 随机播放 button after play-all. */
     onShuffle: (() -> Unit)? = null,
+    endPadding: Dp = 10.dp,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val c = CloudyTheme.colors
@@ -393,7 +418,7 @@ fun PlayAllBar(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = height)
-            .padding(start = 20.dp, end = 10.dp),
+            .padding(start = 20.dp, end = endPadding),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -456,14 +481,16 @@ fun PlayAllBar(
 /** 1284 → "1,284" (design 03). */
 fun formatCount(n: Int): String = "%,d".format(n)
 
-/** Muted 「↕ 添加时间」 sort label used next to play-all / count rows (mock `.row.t13.mut`). */
+/** Muted 「↕ 添加时间」 sort label used next to play-all / count rows (mock `.row.t13.mut`). [active] (a
+ * filter or non-default sort is applied) turns it accent-red, so the single sort/filter entry still shows state. */
 @Composable
-fun SortLabel(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun SortLabel(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, active: Boolean = false) {
     val c = CloudyTheme.colors
+    val tint = if (active) c.accentInk else c.inkSecondary
     Row(
         modifier = modifier
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
             .heightIn(min = 48.dp)
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -472,10 +499,10 @@ fun SortLabel(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) 
         Icon(
             CloudyIcons.Sort,
             contentDescription = null,
-            tint = c.inkSecondary,
+            tint = tint,
             modifier = Modifier.size(16.dp),
         )
-        Text(text, fontSize = CloudyType.Control, color = c.inkSecondary, maxLines = 1)
+        Text(text, fontSize = CloudyType.Control, color = tint, maxLines = 1)
     }
 }
 

@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -108,6 +109,7 @@ import com.markio520.cloudymusic.ui.theme.inkOnAccent
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.runtime.SideEffect
 import com.markio520.cloudymusic.ui.theme.applySheetBars
@@ -126,13 +128,27 @@ fun CloudyMenuSheet(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
     title: String = "更多操作",
+    /** Replaces the plain [title] text, e.g. a playlist's cover + name. */
+    header: (@Composable () -> Unit)? = null,
+    /** An optional line under the title. */
+    subtitle: String? = null,
+    /** Raise for a long menu that should still fit a phone screen without scrolling. */
+    maxHeight: androidx.compose.ui.unit.Dp = 580.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!expanded) return
-    CloudySheet(onDismiss = onDismissRequest) {
+    CloudySheet(onDismiss = onDismissRequest, maxHeight = maxHeight) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
-            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CloudyTheme.colors.inkPrimary,
-                modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
+            if (header != null) {
+                Box(Modifier.padding(start = 4.dp, bottom = 12.dp)) { header() }
+            } else {
+                Column(Modifier.padding(start = 4.dp, bottom = 12.dp)) {
+                    Text(title, fontSize = CloudyType.DialogTitle, fontWeight = FontWeight.Bold, color = CloudyTheme.colors.inkPrimary)
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(subtitle, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = CloudyTheme.colors.inkSecondary)
+                    }
+                }
+            }
             MenuCards(content)
         }
     }
@@ -145,7 +161,7 @@ private class MenuRows(val rows: List<IntRect>)
 
 /** Lays the rows out as grouped cards with hairlines between them. */
 @Composable
-private fun MenuCards(content: @Composable ColumnScope.() -> Unit) {
+internal fun MenuCards(content: @Composable ColumnScope.() -> Unit) {
     val c = CloudyTheme.colors
     var cards by remember { mutableStateOf(emptyList<MenuRows>()) }
     val fill = c.surfaceElevated
@@ -223,7 +239,8 @@ private object MenuColumnScope : ColumnScope {
 @Composable
 fun CloudyMenuItem(
     label: String,
-    icon: ImageVector,
+    /** Null in a plain single-choice list, where the options have no picture of their own. */
+    icon: ImageVector?,
     onClick: () -> Unit,
     isDanger: Boolean = false,
     selected: Boolean = false,
@@ -232,6 +249,10 @@ fun CloudyMenuItem(
     value: String? = null,
     /** A chevron for a row that opens a further step. */
     opensMore: Boolean = false,
+    /** A secondary, independently clickable bit of content at the row's end (e.g. a second action next to the main one). */
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    /** One of the options of a single choice: says whether it is the current one. */
+    checkable: Boolean = false,
 ) {
     val c = CloudyTheme.colors
     val tint = when {
@@ -247,11 +268,12 @@ fun CloudyMenuItem(
             .background(if (selected) c.accentSoft else Color.Transparent)
             .heightIn(min = 52.dp)
             .clickable(enabled = enabled, onClick = onClick)
+            .then(if (checkable) Modifier.semantics { this.selected = selected } else Modifier)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Icon(
+        if (icon != null) Icon(
             imageVector = icon,
             contentDescription = null,
             tint = if (!enabled) c.inkMuted else if (isDanger) c.danger else if (selected) c.accent else c.inkSecondary,
@@ -268,6 +290,7 @@ fun CloudyMenuItem(
         if (value != null) Text(value, fontSize = CloudyType.Value, color = c.inkSecondary)
         if (opensMore) Icon(CloudyIcons.ChevronRight, null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
         if (selected && icon != CloudyIcons.Check) Icon(CloudyIcons.Check, null, tint = tint, modifier = Modifier.size(19.dp))
+        if (trailing != null) trailing()
     }
 }
 
@@ -303,6 +326,7 @@ fun CloudySheet(
     canDismiss: () -> Boolean = { true },
     /** System back asks this first and closes the sheet only on false (e.g. a sub-panel returning to its menu). */
     onBack: () -> Boolean = { false },
+    maxHeight: androidx.compose.ui.unit.Dp = 580.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = CloudyTheme.colors
@@ -350,7 +374,7 @@ fun CloudySheet(
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(top = 10.dp)
-                .heightIn(max = 580.dp),
+                .heightIn(max = maxHeight),
             content = content,
         )
     }
@@ -407,52 +431,9 @@ fun SheetTrackHeader(
     }
 }
 
-/** Hairline between action groups, with 8dp of air on both sides (mock 27). */
-@Composable
-fun SheetGroupDivider(first: Boolean = false) {
-    val c = CloudyTheme.colors
-    if (!first) Spacer(Modifier.height(8.dp))
-    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 0.5.dp, color = c.hairline)
-    Spacer(Modifier.height(8.dp))
-}
-
-/** 48dp action row: 22dp muted line icon, 16dp gap, 15sp label. Danger rows are red. */
-@Composable
-fun SheetActionRow(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    danger: Boolean = false,
-    tint: Color? = null,
-) {
-    val c = CloudyTheme.colors
-    val fg = when {
-        danger -> c.danger
-        tint != null -> tint
-        else -> c.inkPrimary
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = if (danger) c.danger else tint ?: c.inkSecondary, modifier = Modifier.size(22.dp))
-        Text(
-            text = label,
-            fontSize = CloudyType.Body,
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
 /**
- * Compact track `...` sheet used by the shared track rows (same frame and rows as mock 27).
+ * Compact track `...` sheet used by the shared track rows: the track header over the grouped cards
+ * every action menu uses.
  */
 @Composable
 fun CloudyTrackActionSheet(
@@ -472,21 +453,14 @@ fun CloudyTrackActionSheet(
                 isFavorite = isFavorite,
                 onToggleFavorite = onToggleFavorite?.let { toggle -> { onDismiss(); toggle() } },
             )
-            SheetGroupDivider(first = true)
-            if (onPlayNow != null) {
-                SheetActionRow(CloudyIcons.Play, "立即播放", onClick = { onDismiss(); onPlayNow() })
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+                MenuCards {
+                    if (onPlayNow != null) CloudyMenuItem("立即播放", CloudyIcons.Play, onClick = { onDismiss(); onPlayNow() })
+                    if (onPlayNext != null) CloudyMenuItem("下一首播放", CloudyIcons.PlayNext, onClick = { onDismiss(); onPlayNext() })
+                    if (onAddToPlaylist != null) CloudyMenuItem("添加到歌单…", CloudyIcons.PlaylistAdd, onClick = { onDismiss(); onAddToPlaylist() })
+                    if (onRemove != null) CloudyMenuItem("从当前列表移除", CloudyIcons.Trash, isDanger = true, onClick = { onDismiss(); onRemove() })
+                }
             }
-            if (onPlayNext != null) {
-                SheetActionRow(CloudyIcons.PlayNext, "下一首播放", onClick = { onDismiss(); onPlayNext() })
-            }
-            if (onAddToPlaylist != null) {
-                SheetActionRow(CloudyIcons.PlaylistAdd, "添加到歌单…", onClick = { onDismiss(); onAddToPlaylist() })
-            }
-            if (onRemove != null) {
-                SheetGroupDivider()
-                SheetActionRow(CloudyIcons.Trash, "从当前列表移除", danger = true, onClick = { onDismiss(); onRemove() })
-            }
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
