@@ -45,6 +45,13 @@ var (
 		"$PLUGINSDIR/System.dll":        true,
 	}
 
+	// Newer 7-Zip versions extract the NSIS-generated uninstaller stub as
+	// Uninstall.exe; allow it when present without requiring older extractors
+	// to emit it.
+	nsisOptionalExtras = map[string]bool{
+		"Uninstall.exe": true,
+	}
+
 	sha256LinePattern = regexp.MustCompile(`^([0-9a-fA-F]{64})  ([ -~]+)$`)
 )
 
@@ -417,7 +424,7 @@ func verifyCandidatePayload(root string, opts payloadVerifyOptions) error {
 		}
 	}
 	for rel := range installerHashes {
-		if !reqSet[rel] && !nsisAllowedExtras[rel] {
+		if !reqSet[rel] && !nsisAllowedExtras[rel] && !nsisOptionalExtras[rel] {
 			return fmt.Errorf("installer contains unexpected file: %s", rel)
 		}
 	}

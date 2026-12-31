@@ -615,20 +615,52 @@ func TestAdminUploadReplacedVersionAndTimeout(t *testing.T) {
 	}
 
 	// The upload has its own limit instead of the server's.
-	b.srv.admin.httpSrv.ReadTimeout = 300 * time.Millisecond
+	// Configure ReadTimeout before starting a fresh admin server so no live
+	// keep-alive connection concurrently reads httpSrv.ReadTimeout under -race.
+	prevReadTimeout := adminReadTimeout
+	adminReadTimeout = 300 * time.Millisecond
+	b2 := newWebBrowser(t)
+	adminReadTimeout = prevReadTimeout
+	csrf2 := b2.form(b2.get("/admin/sources"), "/admin/packages/upload", "").Get("csrf")
+	uploadTo := func(br *webBrowser, token, version string, body func(io.Writer, []byte)) (*http.Response, string) {
+		pack, err := sourcepack.Sign([]byte(`{"format":1,"id":"demo","version":"`+version+`","minClient":"1.0.0","origin":"https://lib.example","permissions":["network"],"source":{"type":"http","name":"Demo","endpoint":"https://lib.example/resolve"}}`), priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		go func() {
+			_ = mw.WriteField("csrf", token)
+			part, _ := mw.CreateFormFile("pack", "demo.cloudysource")
+			body(part, pack)
+			_ = mw.Close()
+			_ = pw.Close()
+		}()
+		req, _ := http.NewRequest(http.MethodPost, "http://"+br.srv.admin.addr+"/admin/packages/upload", pr)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		for _, c := range br.cookie {
+			req.AddCookie(c)
+		}
+		res, err := br.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		return res, string(raw)
+	}
 	slow := func(w io.Writer, p []byte) {
 		_, _ = w.Write(p[:10])
 		time.Sleep(900 * time.Millisecond)
 		_, _ = w.Write(p[10:])
 	}
-	b.client.CloseIdleConnections()
-	if res, body := upload("1.1.0", slow); res.StatusCode != 303 {
+	if res, body := uploadTo(b2, csrf2, "1.1.0", slow); res.StatusCode != 303 {
 		t.Fatal("slow upload was cut off", res.StatusCode, body)
 	}
 	was := uploadTimeout
 	uploadTimeout = 300 * time.Millisecond
 	defer func() { uploadTimeout = was }()
-	if res, body := upload("1.2.0", slow); res.StatusCode != 400 || !strings.Contains(body, "上传超时，请检查网络后重试") {
+	if res, body := uploadTo(b2, csrf2, "1.2.0", slow); res.StatusCode != 400 || !strings.Contains(body, "上传超时，请检查网络后重试") {
 		t.Fatal("timeout not named", res.StatusCode, body)
 	}
 }

@@ -155,14 +155,17 @@ func TestPlaylistImportSyncWriterNotBlockedByExtras(t *testing.T) {
 func TestPlaylistImportSyncExtrasTimeoutDoesNotBlockWrites(t *testing.T) {
 	_, dev, g := gateExtras(t)
 	h := newAsyncLibHarness(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
+	// Cancel once /v1/extras is actually in flight so slow CI runners cannot
+	// expire the context before the core /v1/sync phase finishes.
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	h.commands <- libraryCommand{kind: "sync", ctx: ctx, device: dev}
 	select {
 	case <-g.entered:
-	case <-time.After(3 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("sync never entered extras gate")
 	}
+	cancel(context.DeadlineExceeded)
 	// 超时后 sync 应交付（err nil），并且本地写不卡。
 	var gotSync bool
 	deadline := time.After(5 * time.Second)

@@ -46,9 +46,9 @@ func TestAccentCoversWindow(t *testing.T) {
 	}
 	plain, blue := frame(""), frame("#3D7BD9")
 	// A point of the content, and one of the sidebar, clear of what sits on
-	// them.
+	// them (bottom-left of the sidebar stays below playlist labels across fonts).
 	cPlain, cBlue := plain.RGBAAt(900, 620), blue.RGBAAt(900, 620)
-	sPlain, sBlue := plain.RGBAAt(80, 620), blue.RGBAAt(80, 620)
+	sPlain, sBlue := plain.RGBAAt(16, 760), blue.RGBAAt(16, 760)
 	if cPlain == cBlue {
 		t.Error("the content kept its color")
 	}

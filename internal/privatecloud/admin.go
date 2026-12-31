@@ -20,6 +20,8 @@ import (
 	"github.com/Markio520/Cloudy-Music/internal/sourcepack"
 )
 
+var adminReadTimeout = 10 * time.Second
+
 type adminSession struct {
 	csrf    string
 	expires time.Time
@@ -78,7 +80,7 @@ func startAdmin(srv *Server, addr, passHash string, configs ...*tls.Config) (*ad
 		Handler:           a,
 		ErrorLog:          log.New(io.Discard, "", 0),
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
+		ReadTimeout:       adminReadTimeout,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       20 * time.Second,
 		MaxHeaderBytes:    8192,

@@ -15,6 +15,7 @@ import (
 type testCandidateSpec struct {
 	omitFromInstaller      map[string]bool
 	overrideInstallerBytes map[string][]byte
+	extraInstallerFiles    map[string][]byte
 	overrideServerZipBytes map[string][]byte
 	corruptServerSums      bool
 	overrideAliasBytes     []byte
@@ -117,6 +118,9 @@ func buildTestCandidate(t *testing.T, spec testCandidateSpec) string {
 		if ov, ok := spec.overrideInstallerBytes[rel]; ok {
 			data = ov
 		}
+		installerMap[rel] = data
+	}
+	for rel, data := range spec.extraInstallerFiles {
 		installerMap[rel] = data
 	}
 	writeZipFile(t, filepath.Join(root, "Installer", "Cloudy-Music-Setup.exe"), installerMap)
@@ -254,6 +258,33 @@ func TestVerifyCandidatePayload_StaleServerVersionMismatch(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "Cloudy-Server.exe hash mismatch") {
 			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("optional Uninstall.exe extracted by 7z is allowed", func(t *testing.T) {
+		root := buildTestCandidate(t, testCandidateSpec{
+			extraInstallerFiles: map[string][]byte{
+				"Uninstall.exe": []byte("nsis-uninstaller-stub"),
+			},
+		})
+		if err := verifyCandidatePayload(root, payloadVerifyOptions{
+			ExtractInstaller: extractZipArchive,
+		}); err != nil {
+			t.Fatalf("expected Uninstall.exe to be allowed, got: %v", err)
+		}
+	})
+
+	t.Run("unexpected extra file inside installer is rejected", func(t *testing.T) {
+		root := buildTestCandidate(t, testCandidateSpec{
+			extraInstallerFiles: map[string][]byte{
+				"unexpected.exe": []byte("unexpected"),
+			},
+		})
+		err := verifyCandidatePayload(root, payloadVerifyOptions{
+			ExtractInstaller: extractZipArchive,
+		})
+		if err == nil || !strings.Contains(err.Error(), "installer contains unexpected file: unexpected.exe") {
+			t.Fatalf("expected unexpected file rejection, got: %v", err)
 		}
 	})
 }
