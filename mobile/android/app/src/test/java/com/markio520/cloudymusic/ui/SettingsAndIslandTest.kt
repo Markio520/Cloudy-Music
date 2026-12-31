@@ -142,9 +142,8 @@ class SettingsAndIslandTest {
     fun darkAndLargeType() {
         compose.setContent { Settings(ThemePreference.DARK, MainUiState(accentPreset = AccentPreset.CUSTOM, accentCustom = 0xFF7A2FD0)) }
         screen.shot("设置-深色-自定义色")
-        scrollTo("高级与诊断")
-        compose.onNodeWithText("高级与诊断").performClick()
-        screen.settle()
+        scrollTo("导出诊断")
+        compose.onNodeWithText("高级与诊断").assertDoesNotExist()
         compose.onNodeWithText("悬浮岛").assertIsDisplayed()
         screen.shot("设置-深色-播放")
     }
@@ -157,7 +156,8 @@ class SettingsAndIslandTest {
             "私人云" to SettingsRow.CLOUD, "下载与缓存" to SettingsRow.CACHE, "在线音质" to SettingsRow.QUALITY,
             "悬浮岛" to SettingsRow.ISLAND, "导出诊断" to SettingsRow.DIAGNOSTICS,
         )) {
-            assertFalse(row in SettingsRow.visible("  "))
+            // Only these two have no place of their own on a settings page.
+            assertEquals(row != SettingsRow.CLOUD && row != SettingsRow.CACHE, row in SettingsRow.visible("  "))
             assertEquals(setOf(row), SettingsRow.visible(query))
         }
     }
@@ -390,7 +390,7 @@ class SettingsAndIslandTest {
         screen.settle()
         compose.onNodeWithText("停止并清空队列…").performClick()
         screen.settle()
-        compose.onNodeWithText("确认").performClick()
+        compose.onNodeWithText("清空").performClick()
         assertTrue(cleared)
     }
 
@@ -440,7 +440,7 @@ class SettingsAndIslandTest {
         compose.onNodeWithText("星光").performClick()
         compose.onNodeWithText("已选 2 首").assertIsDisplayed()
         compose.onNodeWithText("含筛选外 1 首").assertIsDisplayed()
-        compose.onNodeWithText("批量移除").performClick()
+        compose.onNodeWithText("移除 2 首").performClick()
         assertEquals(setOf(1, 2), removed)
     }
 

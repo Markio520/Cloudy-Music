@@ -119,10 +119,9 @@ class ShellPagesTest {
         assertEquals("淡入淡出 false", opened)
         compose.onNodeWithContentDescription("返回").performClick()
         screen.settle()
-        scrollTo("高级与诊断")
-        compose.onNodeWithText("导出诊断").assertDoesNotExist()
-        compose.onNodeWithText("高级与诊断").performClick()
-        screen.settle()
+        // Both checks sit on the home page itself, one tap each.
+        scrollTo("关于")
+        compose.onNodeWithText("高级与诊断").assertDoesNotExist()
         compose.onNodeWithText("悬浮岛").assertIsDisplayed()
         compose.onNodeWithText("导出诊断").assertIsDisplayed()
         screen.shot("设置-下")

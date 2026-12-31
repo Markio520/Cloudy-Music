@@ -81,7 +81,9 @@ class LibraryAndAddSheetTest {
         val order = listOf("歌单", "歌曲", "专辑", "歌手", "文件夹").map(::left)
         assertEquals(order.sorted(), order)
         compose.onNodeWithText("通勤路上").assertIsDisplayed()
-        compose.onNodeWithContentDescription("新建或导入歌单").assertIsDisplayed()
+        // 稿：右上 ＋ 直接导入，新建用「我创建的」旁的小 ＋；两个入口都要在。
+        compose.onNodeWithContentDescription("导入歌单").assertIsDisplayed()
+        compose.onNodeWithContentDescription("新建歌单").assertIsDisplayed()
         screen.shot(shot)
     }
 

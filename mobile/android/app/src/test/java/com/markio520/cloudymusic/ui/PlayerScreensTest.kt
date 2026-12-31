@@ -3,6 +3,11 @@ package com.markio520.cloudymusic.ui
 import android.app.Application
 import com.markio520.cloudymusic.ui.components.FloatingMiniPlayer
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsEnabled
 import com.markio520.cloudymusic.ui.player.LyricCardSheet
@@ -250,12 +255,12 @@ class PlayerScreensTest {
             }
         }
         screen.settle()
-        compose.onNodeWithContentDescription("播放模式：顺序播放").performClick()
+        compose.onNodeWithContentDescription("播放模式：顺序播放", substring = true).performClick()
         screen.settle()
-        compose.onNodeWithContentDescription("播放模式：列表循环").performClick()
-        compose.onNodeWithContentDescription("播放模式：单曲循环").assertExists()
+        compose.onNodeWithContentDescription("播放模式：列表循环", substring = true).performClick()
+        compose.onNodeWithContentDescription("播放模式：单曲循环", substring = true).assertExists()
         screen.shot("play-queue-mode", ShadowDialog.getLatestDialog().window!!.decorView)
-        compose.onNodeWithContentDescription("播放模式：单曲循环").performClick()
+        compose.onNodeWithContentDescription("播放模式：单曲循环", substring = true).performClick()
         compose.onNodeWithText("随机").assertExists()
         compose.onNodeWithText("接下来").assertDoesNotExist()
     }
@@ -273,11 +278,22 @@ class PlayerScreensTest {
             }
         }
         screen.settle()
-        compose.onNodeWithText("1 · 晴天").assertIsDisplayed().performClick()
-        compose.onNodeWithText("2 · 夜曲").assertIsDisplayed().performClick()
+        // 稿（方案 C）：随机时列表本身按随机顺序排，不再有「接下来」横条。
+        compose.onNodeWithText("按随机顺序排列").assertIsDisplayed()
+        val long = tracks[1].title
+        fun top(node: androidx.compose.ui.test.SemanticsNodeInteraction) = node.fetchSemanticsNode().boundsInRoot.top
+        val sunny = compose.onAllNodesWithText("晴天").assertCountEquals(2)
+        // shuffleOrder 2,1,0,3：夜曲、长名、晴天、重复的晴天。
+        val ys = listOf(top(compose.onNodeWithText("夜曲")), top(compose.onNodeWithText(long)), top(sunny[0]), top(sunny[1]))
+        assertEquals(ys.sorted(), ys)
+        sunny[1].performClick()
+        compose.onNodeWithText("夜曲").performClick()
         assertEquals(listOf(3, 2), selected)
         compose.runOnIdle { state = state.copy(shuffleOrder = listOf(0, 1)) }
-        compose.onNodeWithText("接下来").assertDoesNotExist()
+        screen.settle()
+        // 过期的随机顺序不可用：退回原顺序，不显示切换行。
+        compose.onNodeWithText("按随机顺序排列").assertDoesNotExist()
+        assertTrue(top(compose.onAllNodesWithText("晴天")[0]) < top(compose.onNodeWithText("夜曲")))
     }
 
     @Test
@@ -298,7 +314,13 @@ class PlayerScreensTest {
         compose.onNodeWithContentDescription("定位当前播放").performClick()
         screen.settle()
         compose.onNodeWithContentDescription("关闭搜索").assertDoesNotExist()
-        compose.onNodeWithContentDescription("移除第 32 首：晴天").assertIsDisplayed().performClick()
+        // 行尾 × 已按稿去掉：定位到的当前行要可见，移除走左滑（这里用同一个无障碍动作）。
+        val current = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "当前曲目")
+        compose.onNode(current).assertIsDisplayed()
+        val actions = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions) and hasAnyDescendant(current), useUnmergedTree = true)
+            .fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        compose.runOnIdle { actions.single { it.label == "从队列移除" }.action() }
+        screen.settle()
         assertEquals(listOf(queue.lastIndex), removed)
     }
 

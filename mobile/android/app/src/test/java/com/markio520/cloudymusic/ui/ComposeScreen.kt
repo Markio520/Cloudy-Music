@@ -58,3 +58,18 @@ class ComposeScreen {
         }
     }
 }
+
+/**
+ * For the generators of the "before" pictures: they write only into $CLOUDY_NOW (nothing without it),
+ * and put cloudy.shots back afterwards, so a full test run cannot overwrite them or the current shots.
+ */
+class BeforeShotsDir : org.junit.rules.ExternalResource() {
+    private var previous: String? = null
+    override fun before() {
+        previous = System.getProperty("cloudy.shots")
+        System.setProperty("cloudy.shots", System.getenv("CLOUDY_NOW").orEmpty())
+    }
+    override fun after() {
+        previous?.let { System.setProperty("cloudy.shots", it) } ?: System.clearProperty("cloudy.shots")
+    }
+}

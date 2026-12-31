@@ -211,12 +211,15 @@ class PolishDailyPagesTest {
         }
         screen.settle()
         screen.shot("A-mine-320-light-140")
-        intact("仅在本机使用")
-        intact("连接私人云")
+        // 稿：账号卡第二行是私人云入口（未连接 + 扫码），不再有「仅在本机使用」和大按钮。
+        intact("本地听众")
+        intact("私人云")
+        intact("未连接")
+        target("扫码配对私人云")
         compose.onNodeWithText("我").performClick()
         assertEquals(1, avatar)
         assertEquals(0, cloud)
-        compose.onNodeWithText("连接私人云").assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("私人云").assertHasClickAction().assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(1, cloud)
     }
 

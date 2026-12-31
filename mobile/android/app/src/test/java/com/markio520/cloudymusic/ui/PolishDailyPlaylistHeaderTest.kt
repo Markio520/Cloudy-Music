@@ -78,13 +78,16 @@ class PolishDailyPlaylistHeaderTest {
             val control = ui.onNodeWithContentDescription(label)
             val bounds = control.fetchSemanticsNode().boundsInRoot
             println("$label $bounds")
-            ui.onNodeWithContentDescription(label, useUnmergedTree = true)
+            // 稿：排序按钮带文字（最近更新/名称/手动），只有新建还是 18dp 纯图标。
+            if (label == "新建歌单") ui.onNodeWithContentDescription(label, useUnmergedTree = true)
                 .assertWidthIsEqualTo(18.dp).assertHeightIsEqualTo(18.dp)
             button(control)
             bounds
         }
-        assertTrue(text.fetchSemanticsNode().boundsInRoot.right <= rects.first().left)
-        assertTrue(rects.first().right <= rects.last().left)
+        // 稿：排序在「N 个歌单」行，小 ＋ 在「我创建的」行；仍要求三者互不重叠。
+        val titleBounds = text.fetchSemanticsNode().boundsInRoot
+        assertTrue(rects.toString(), rects.first().bottom <= titleBounds.top && rects.first().bottom <= rects.last().top)
+        assertTrue(rects.toString(), titleBounds.right <= rects.last().left)
     }
 
     @Test

@@ -85,13 +85,16 @@ class PolishMainQueueSearchTest {
         ui.onNode(hasSetTextAction()).performTextInput("风")
         ui.onNodeWithText("风铃").performClick()
         assertEquals("风铃", state.searchQuery)
-        ui.onNodeWithContentDescription("搜索范围与筛选：全部").performClick()
-        listOf("Hi-Res", "无损 SQ+", "本地", "已下载").forEach {
-            ui.onNodeWithText(it).performScrollTo().performClick()
-        }
-        listOf("Hi-Res", "无损 SQ+", "本地", "已下载").forEach { ui.onNodeWithText(it).assertIsSelected() }
+        // 稿：范围在标题行，漏斗只管排序/音质/来源；音质单选，来源仍可多选。
+        ui.onNodeWithContentDescription("搜索范围：全部").assertIsDisplayed()
+        ui.onNodeWithContentDescription("筛选：排序与音质").performClick()
+        // 「本地」在标题行和面板里各有一个，面板在后面的窗口。
+        fun option(name: String) = ui.onAllNodesWithText(name).onLast()
+        listOf("Hi-Res", "无损 SQ+", "本地", "已下载").forEach { option(it).performScrollTo().performClick() }
+        listOf("无损 SQ+", "本地", "已下载").forEach { option(it).assertIsSelected() }
+        option("Hi-Res").assertIsNotSelected()
         ui.onNodeWithText("完成").performClick()
-        ui.onNodeWithText("音质 · 可多选").assertDoesNotExist()
+        ui.onNodeWithText("来源 · 可多选").assertDoesNotExist()
         assertEquals(0, submits)
     }
 
@@ -141,15 +144,22 @@ class PolishMainQueueSearchTest {
         screen.settle()
     }
 
-    @Test fun localSearchExplainsWhereTheQueryGoesWithoutEllipsis() {
+    // 稿去掉了「不会向在线音源发送」横幅：本地范围靠标题行的选中项表明，且没有「搜在线」。
+    @Test fun localScopeIsShownOnTheTitleRowWithoutEllipsisOrOnlineAction() {
         showSearch()
-        val label = "4 个结果 · 不会向在线音源发送"
-        val result = layout(label)
-        val last = result.lineCount - 1
-        println("local scope lines=${result.lineCount} lastStart=${result.getLineStart(last)}")
-        assertFalse(result.isLineEllipsized(last))
-        assertEquals(label.length, result.getLineEnd(last, visibleEnd = true))
-        assertTrue(label.length - result.getLineStart(last) >= 2)
+        ui.onNodeWithText("搜在线").assertDoesNotExist()
+        ui.onNodeWithText("不会向在线音源发送", substring = true).assertDoesNotExist()
+        listOf("搜索", "全部", "本地", "在线").forEach { label ->
+            val result = layout(label)
+            assertEquals(label, 1, result.lineCount)
+            assertFalse(label, result.isLineEllipsized(0))
+            assertEquals(label, label.length, result.getLineEnd(0, visibleEnd = true))
+        }
+        val parts = listOf(ui.onNodeWithText("搜索"), ui.onNodeWithContentDescription("搜索范围：全部"),
+            ui.onNodeWithContentDescription("搜索范围：本地"), ui.onNodeWithContentDescription("搜索范围：在线"),
+            ui.onNodeWithContentDescription("筛选：排序与音质")).map { it.assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+        assertTrue(parts.toString(), parts.zipWithNext().all { (a, b) -> a.right <= b.left })
+        assertTrue(parts.toString(), parts.last().right <= ui.onRoot().fetchSemanticsNode().boundsInRoot.right)
     }
 
     @Test fun historyClearDoesNotTriggerTheFirstQuery() {
@@ -162,6 +172,10 @@ class PolishMainQueueSearchTest {
                     discoveryContext = DiscoveryContext(emptyList()))
             }
         }
+        screen.settle()
+        // 稿：单条删除要先点「编辑」。
+        ui.onNodeWithContentDescription("删除搜索记录「风」").assertDoesNotExist()
+        ui.onNodeWithText("编辑").performClick()
         screen.settle()
         screen.shot("M-search-history-320-light-140")
         val clear = ui.onNodeWithText("清空")
@@ -180,7 +194,7 @@ class PolishMainQueueSearchTest {
         val hit = layout(current.title).layoutInput
         val span = hit.text.spanStyles.single { it.start == 1 && it.end == 2 }
         val ratios = listOf(
-            ratio(layout("仅本地").layoutInput.style.color, c.accentSoft.compositeOver(c.background)),
+            ratio(layout("本地").layoutInput.style.color, c.background),
             ratio(hit.style.color, c.background),
             ratio(span.item.color, c.background),
             ratio(layout("歌词：风向标 01").layoutInput.style.color, c.background),
@@ -192,14 +206,14 @@ class PolishMainQueueSearchTest {
     @Test fun expandingResultsAndUsingASuggestionHaveSeparateTouchAreas() {
         val changes = mutableListOf<String>()
         showSearch { changes += it }
-        val more = ui.onNodeWithText("全部 4")
+        val more = ui.onNodeWithText("展开")
         val suggestion = ui.onAllNodesWithText(current.title).onFirst()
         val first = suggestion.fetchSemanticsNode().boundsInRoot
         val second = more.fetchSemanticsNode().boundsInRoot
         println("suggestion=$first expand=$second")
         assertTrue(first.bottom <= second.top)
         more.assertHeightIsAtLeast(48.dp).performTouchInput { click() }
-        ui.onNodeWithText("全部 4").assertDoesNotExist()
+        ui.onNodeWithText("展开").assertDoesNotExist()
         assertTrue(changes.isEmpty())
         suggestion.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performTouchInput { click() }
         assertEquals(listOf(current.title), changes)

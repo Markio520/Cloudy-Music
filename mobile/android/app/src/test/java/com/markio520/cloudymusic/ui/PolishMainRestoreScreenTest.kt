@@ -116,7 +116,8 @@ class PolishMainRestoreScreenTest {
         page()
         screen.shot("M-backup-320-light-140")
         for (label in listOf("手动备份 · v1", "立即备份", "同步配置到云端", "预览云端恢复")) {
-            ui.onNodeWithText(label).performScrollTo()
+            // 立即备份 sits in the top bar, outside the scrolling list.
+            if (label != "立即备份") ui.onNodeWithText(label).performScrollTo()
             buttonFits(label)
         }
     }
@@ -287,7 +288,7 @@ class PolishMainRestoreScreenTest {
         assertTrue(callbacks.isEmpty())
     }
 
-    @Test fun aBackupRowPreviewsFromTheRowOrItsMenuAndBlocksInputWhenBusy() {
+    @Test fun aBackupRowPreviewsOnTapAndBlocksInputWhenBusy() {
         page()
         val row = ui.onNode(hasText("手动备份 · v1") and hasClickAction())
         row.performScrollTo().assertIsEnabled().performClick()
@@ -296,9 +297,10 @@ class PolishMainRestoreScreenTest {
         row.assertIsNotEnabled()
         ui.runOnIdle { working = false }
         openBackupMenu()
-        ui.onNodeWithText("预览恢复").performClick()
-        screen.settle()
-        assertEquals(listOf(file, file), chosenFiles)
+        // The row itself previews, so the menu only keeps what a tap cannot do.
+        ui.onNodeWithText("导出备份").assertIsDisplayed()
+        ui.onNodeWithText("预览恢复").assertDoesNotExist()
+        assertEquals(listOf(file), chosenFiles)
     }
 
     @Test fun aResultFromTheLastBackupDoesNotStayOffscreen() {

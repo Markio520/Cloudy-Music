@@ -59,12 +59,10 @@ class RecentPlaylistActionsTest {
         assertEquals(listOf("cover:p", "夜色"), actions)
     }
 
-    @Test fun deletingRequiresManagementThenConfirmation() {
+    @Test fun deletingFromTheMenuStillNeedsConfirmation() {
         playlist()
         ui.onNodeWithContentDescription("更多").performClick()
         screen.settle()
-        ui.onNodeWithText("删除歌单").assertDoesNotExist()
-        ui.onNodeWithText("管理歌单").performClick()
         ui.onNodeWithText("删除歌单").performClick()
         screen.settle()
         assertEquals(emptyList<String>(), actions)

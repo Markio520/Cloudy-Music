@@ -98,37 +98,28 @@ class PolishDailyConnectedCloudTest {
     private fun identity(size: String) {
         var account by mutableStateOf(false)
         show(ThemePreference.LIGHT) {
-            ConnectedCloudIdentity(state, true, false, 0L) { events.add("sync") }
-            if (account) ConnectedCloudAccount(state, false, {}, {}, {
-                events.add("switch")
-                null
-            }, {})
+            ConnectedCloudIdentity(state, true, 0L)
+            if (account) ConnectedCloudAccount(state, {}, {}, { events.add("logout") })
         }
         screen.shot("A-connected-identity-$size")
         readable(member.nickname, single = false)
         readable("管理员")
         readable("https://example.invalid", single = false)
-        button("立即双向同步").performClick()
+        // Syncing lives in the page's top bar now; the card only says who is signed in.
+        ui.onNodeWithText("立即双向同步").assertDoesNotExist()
+        ui.onNode(hasClickAction()).assertDoesNotExist()
         // The account group repeats the nickname, so it joins after the identity is checked.
         account = true
         screen.settle()
-        button("切换服务器").performClick()
-        ui.onNodeWithText("切换服务器？").assertIsDisplayed()
-        ui.onNodeWithText("取消").performClick()
-        assertEquals(listOf("sync"), events)
-        button("切换服务器").performClick()
-        ui.onNodeWithText("退出并切换").performClick()
-        screen.settle()
-        state = state.copy(isSyncing = true)
-        button("处理中…").assertIsNotEnabled()
-        button("切换服务器").assertIsNotEnabled()
-        assertEquals(listOf("sync", "switch"), events)
+        ui.onNodeWithText("切换服务器").assertDoesNotExist()
+        button("退出私人云").performClick()
+        assertEquals(listOf("logout"), events)
     }
 
     private fun actions(size: String) {
         show(ThemePreference.DARK) {
-            ConnectedCloudAccount(state, false, { events.add("name") }, { events.add("password") }, { null }, { events.add("logout") })
-            ConnectedCloudDevices(state, { _, _ -> }, {}, { events.add("invite") }, { events.add("quota") })
+            ConnectedCloudAccount(state, { events.add("name") }, { events.add("password") }, { events.add("logout") })
+            ConnectedCloudDevices(state, { _, _ -> }, {}, { events.add("invite") }, { events.add("quota") }, {})
             ConnectedCloudCopies(listOf(copy), { events.add("restore:" + it.id) }, { events.add("discard:" + it.id) }) {
                 events.add("preview:" + it.id)
             }
@@ -165,8 +156,8 @@ class PolishDailyConnectedCloudTest {
 
     private fun deviceCard() {
         show(ThemePreference.LIGHT) {
-            ConnectedCloudDevices(state, { hash, _ -> events.add("rename:$hash") }, { events.add("remove:$it") }, {}, {})
-            ConnectedCloudAccount(state, false, {}, {}, { null }, { events.add("logout") })
+            ConnectedCloudDevices(state, { hash, _ -> events.add("rename:$hash") }, { events.add("remove:$it") }, {}, {}, { events.add("refresh") })
+            ConnectedCloudAccount(state, {}, {}, { events.add("logout") })
         }
     }
 
@@ -187,6 +178,10 @@ class PolishDailyConnectedCloudTest {
     private fun devices(size: String) {
         deviceCard()
         readable(remote.name, single = false)
+        // Refresh moved here from the top bar.
+        ui.onNodeWithContentDescription("刷新状态").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(listOf("refresh"), events)
+        events.clear()
         askToRemove()
         screen.shot("A-connected-devices-$size", ShadowDialog.getLatestDialog().window!!.decorView)
         ui.onNodeWithText(question).assertIsDisplayed()

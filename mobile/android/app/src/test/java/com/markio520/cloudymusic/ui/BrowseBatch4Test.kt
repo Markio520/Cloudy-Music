@@ -1,5 +1,10 @@
 package com.markio520.cloudymusic.ui
 
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
 import android.app.Application
 import androidx.activity.ComponentDialog
 import androidx.compose.foundation.background
@@ -135,24 +140,50 @@ class BrowseBatch4Test {
         org.junit.Assert.assertTrue(like.right <= bar.left)
     }
 
+    private fun direction(now: String) = compose.onNodeWithText(now)
+        .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "当前$now，点按切换"))
+
     @Test
     fun theLibrarySortSheetHasADirection() {
-        var saved: CategorySortFilterPrefs? = null
+        var prefs by mutableStateOf(CategorySortFilterPrefs())
         show {
             LibraryScreen(
-                MainUiState(libraryReady = true, localTracks = songs), null, false, 0.dp, {}, {}, {}, { _, _ -> },
-                onOpenAlbum = {}, onOpenArtistCollection = { _, _ -> }, onOpenSourceCollection = { _, _ -> }, onToggleFavorite = {},
-                onPlayNext = {}, onBatchPlayNext = {}, onRequestAddToPlaylist = {}, onUpdateCategoryPrefs = { _, p -> saved = p },
+                MainUiState(libraryReady = true, localTracks = songs, categorySortFilter = mapOf("songs" to prefs)), null, false, 0.dp,
+                {}, {}, {}, { _, _ -> }, onOpenAlbum = {}, onOpenArtistCollection = { _, _ -> }, onOpenSourceCollection = { _, _ -> },
+                onToggleFavorite = {}, onPlayNext = {}, onBatchPlayNext = {}, onRequestAddToPlaylist = {},
+                onUpdateCategoryPrefs = { _, p -> prefs = p },
             )
         }
         compose.onNodeWithText("歌曲").performClick()
         compose.onNodeWithText("歌曲").assertIsSelected()
-        compose.onNodeWithContentDescription("排序与筛选").performClick()
-        screen.settle()
+        // 漏斗按钮已按稿去掉，工具条上的排序文字是唯一入口。
+        fun open(label: String) {
+            compose.onNodeWithText(label, substring = true).performClick()
+            screen.settle()
+        }
+        open("添加时间")
         sheetShot("曲库-排序")
         compose.onNodeWithText("年份").assertIsDisplayed()
-        compose.onNodeWithText("正序").performClick()
-        assertEquals(true, saved?.ascending)
+        compose.onNodeWithText("完成").assertDoesNotExist()
+        // 添加时间默认倒序；方向按钮立即生效，面板不收起。
+        direction("倒序").performClick()
+        assertEquals(true, prefs.ascending)
+        direction("正序")
+        // 筛选也不收起。
+        compose.onNode(hasText("无损") and isSelectable()).performClick().assertIsSelected()
+        assertEquals(com.markio520.cloudymusic.data.local.LibraryQualityFilter.LOSSLESS, prefs.qualityFilter)
+        // 点当前项只收起，不换方向。
+        compose.onNode(hasText("添加时间") and isSelectable()).assertIsSelected().performClick()
+        screen.settle()
+        compose.onNodeWithText("年份").assertDoesNotExist()
+        assertEquals(true, prefs.ascending)
+        // 点别的项生效并收起，按该项的默认方向。
+        open("添加时间")
+        compose.onNodeWithText("播放次数").performClick()
+        screen.settle()
+        compose.onNodeWithText("年份").assertDoesNotExist()
+        assertEquals(com.markio520.cloudymusic.data.local.LibrarySortField.PLAY_COUNT, prefs.sortField)
+        assertEquals(false, prefs.ascending)
     }
 
     @Test
@@ -166,23 +197,62 @@ class BrowseBatch4Test {
                 { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, playStats = stats,
             )
         }
-        compose.onNodeWithContentDescription("更多").performClick()
-        compose.onNodeWithText("排序").performClick()
-        compose.onNodeWithText("播放次数").performClick()
+        fun open() {
+            compose.onNodeWithContentDescription("更多").performClick()
+            compose.onNodeWithText("排序").performClick()
+        }
+        open()
         sheetShot("歌单-排序")
-        compose.onNodeWithText("完成").performClick()
+        compose.onNodeWithText("播放次数").performClick()
         screen.settle()
+        compose.onNodeWithText("默认顺序").assertDoesNotExist()
         screen.shot("歌单-按播放次数")
         compose.onNodeWithText("播放全部").performClick()
         assertEquals(listOf("2", "3", "1"), played)
 
-        compose.onNodeWithContentDescription("更多").performClick()
-        compose.onNodeWithText("排序").performClick()
-        compose.onNodeWithText("正序").performClick()
-        compose.onNodeWithText("完成").performClick()
+        open()
+        // 播放次数默认倒序；方向按钮切回正序，面板还在；点当前项只收起。
+        direction("倒序").performClick()
+        direction("正序")
+        compose.onNode(hasText("播放次数") and isSelectable()).assertIsSelected().performClick()
         screen.settle()
+        compose.onNodeWithText("默认顺序").assertDoesNotExist()
         compose.onNodeWithText("播放全部").performClick()
         assertEquals(listOf("1", "3", "2"), played)
+    }
+
+    @Test
+    fun theOrderCanBeSavedOnlyOnceItChanged() {
+        var saved: List<String>? = null
+        show {
+            PlaylistDetailScreen(
+                PlaylistItem("p", "通勤", trackCount = 3), null, songs, emptySet(), false, null, false, 0.dp, {}, songs,
+                { _, _ -> }, { _, _ -> }, { _, _ -> }, {}, {}, {}, {}, { _, _ -> },
+                { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, onSaveOrder = { list -> saved = list.map { it.identityKey } },
+            )
+        }
+        fun open() {
+            compose.onNodeWithContentDescription("更多").performClick()
+            compose.onNodeWithText("排序").performClick()
+        }
+        open()
+        compose.onNodeWithText("按此顺序保存").assertDoesNotExist()
+        // 默认顺序也能倒序；倒过来就算改过。
+        direction("正序").performClick()
+        compose.onNodeWithText("按此顺序保存").assertIsDisplayed()
+        direction("倒序").performClick()
+        compose.onNodeWithText("按此顺序保存").assertDoesNotExist()
+        // 换排序项时方向回到正序。
+        direction("正序").performClick()
+        compose.onNodeWithText("时长").performClick()
+        screen.settle()
+        open()
+        direction("正序")
+        sheetShot("歌单-排序-可保存")
+        compose.onNodeWithText("按此顺序保存").performClick()
+        screen.settle()
+        assertEquals(3, saved?.size)
+        compose.onNodeWithText("默认顺序").assertDoesNotExist()
     }
 
     @Test

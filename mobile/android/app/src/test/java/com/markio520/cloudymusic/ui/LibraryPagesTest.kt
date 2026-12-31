@@ -204,7 +204,7 @@ class LibraryPagesTest {
             compose.onNodeWithText("专辑").performClick()
             compose.waitUntil(5_000) { compose.onAllNodesWithText("4 张专辑").fetchSemanticsNodes().isNotEmpty() }
             screen.shot("曲库-同名专辑网格")
-            compose.onNodeWithContentDescription("列表").assertIsDisplayed().performClick()
+            compose.onNodeWithContentDescription("切换到列表视图").assertIsDisplayed().performClick()
             screen.settle()
             assertEquals(4, compose.onAllNodesWithText("演唱者 · 1 首").fetchSemanticsNodes().size)
             screen.shot("曲库-同名专辑列表")

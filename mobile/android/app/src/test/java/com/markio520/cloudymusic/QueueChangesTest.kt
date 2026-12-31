@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.playback
 
+import com.markio520.cloudymusic.model.PlayMode
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.player.QueueBack
 import com.markio520.cloudymusic.ui.player.QueueMode
@@ -93,6 +94,23 @@ class QueueChangesTest {
         assertEquals(QueueBack.TO_LIST, queueBack(QueueMode.REORDER, searching = false))
         assertEquals(QueueBack.TO_LIST, queueBack(QueueMode.LIST, searching = true))
         assertEquals(QueueBack.CLOSE, queueBack(QueueMode.LIST, searching = false))
+    }
+
+    @Test
+    fun clearPlayedUsesShuffleOrderNotQueueOrderWhileShuffling() {
+        // Queue order 0..5, but true playback order is 3,0,4,1,5,2; currently on queue index 4 (3rd
+        // played). Only 3 and 0 have actually played — 1,5,2 are still to come despite sitting before
+        // index 4 in the plain queue order, so the old "0 until currentIndex" rule would wrongly
+        // clear song 1 too and miss nothing already played after it.
+        val order = listOf(3, 0, 4, 1, 5, 2)
+        assertEquals(listOf(3, 0), playedRows(6, 4, PlayMode.SHUFFLE, order))
+        // Already on the first song of the shuffle order: nothing played yet.
+        assertEquals(emptyList<Int>(), playedRows(6, 3, PlayMode.SHUFFLE, order))
+        // Sequential play still clears everything before currentIndex in queue order.
+        assertEquals(listOf(0, 1, 2, 3), playedRows(6, 4, PlayMode.SEQUENTIAL, order))
+        // Shuffle order hasn't been recomputed for this queue size yet: fall back to original order.
+        assertEquals(listOf(0, 1, 2, 3), playedRows(6, 4, PlayMode.SHUFFLE, listOf(1, 0)))
+        assertEquals(emptyList<Int>(), playedRows(6, 0, PlayMode.SHUFFLE, order))
     }
 
     @Test

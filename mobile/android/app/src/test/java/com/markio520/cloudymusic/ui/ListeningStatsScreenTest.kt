@@ -87,7 +87,7 @@ class ListeningStatsScreenTest {
         compose.onNodeWithText("开始日期").performClick()
         compose.onNodeWithText("确定").performClick()
         compose.onNodeWithText("删除记录").performClick()
-        compose.onNodeWithText("确认删除听歌记录？").assertIsDisplayed()
+        compose.onNodeWithText("删除听歌记录？").assertIsDisplayed()
         assertTrue(actions.isEmpty())
         compose.onNodeWithText("删除").performClick()
         assertEquals(listOf("删除"), actions)
