@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.ui.components.CloudyBrandIcon
 import androidx.compose.ui.unit.sp
@@ -217,10 +218,20 @@ fun UpdateAvailableDialog(
         if (m.notes.isNotEmpty()) {
             Column(Modifier.padding(top = 2.dp).verticalScroll(rememberScrollState())) {
                 m.notes.forEach { note ->
-                    Text("· $note", fontSize = CloudyType.Value, lineHeight = 22.sp, color = c.inkPrimary)
+                    NoteLine(note)
                 }
             }
         }
+    }
+}
+
+/** One release-note bullet; wrapped lines line up with the text, not under the dot. */
+@Composable
+private fun NoteLine(text: String) {
+    val c = CloudyTheme.colors
+    Row(Modifier.semantics(mergeDescendants = true) {}) {
+        Text("· ", Modifier.alignByBaseline(), fontSize = CloudyType.Value, lineHeight = 22.sp, color = c.inkPrimary)
+        Text(text, Modifier.alignByBaseline(), fontSize = CloudyType.Value, lineHeight = 22.sp, color = c.inkPrimary)
     }
 }
 
@@ -252,7 +263,7 @@ fun UpdateProgressDialog(progress: UpdateInstallProgress, onClose: () -> Unit) {
                     .fillMaxWidth()
                     .height(4.dp)
                     .clip(CircleShape)
-                    .background(c.hoverVeil)
+                    .background(c.hoverVeil.copy(alpha = if (c.isDark) 0.08f else 0.055f))
                     .progressSemantics(done),
             ) {
                 Box(Modifier.fillMaxWidth(done).height(4.dp).clip(CircleShape).background(c.accent))
@@ -308,21 +319,27 @@ fun LicensesScreen(licenseText: String?, creditsText: String?, onBack: () -> Uni
                     val (text, weight, color) = when (b) {
                         is DocBlock.Heading -> Triple(b.text, FontWeight.SemiBold, c.inkPrimary)
                         is DocBlock.Paragraph -> Triple(b.text, FontWeight.Normal, c.inkSecondary)
-                        is DocBlock.ListItem -> Triple("${b.marker} ${b.text}", FontWeight.Normal, c.inkSecondary)
+                        is DocBlock.ListItem -> Triple(b.text, FontWeight.Normal, c.inkSecondary)
                         is DocBlock.Table -> Triple(
                             (listOf(b.header) + b.rows).joinToString("\n") { it.joinToString("  ") },
                             FontWeight.Normal,
                             c.inkSecondary,
                         )
                     }
-                    Text(
-                        rich(text),
-                        modifier = Modifier.padding(bottom = 10.dp),
-                        fontSize = CloudyType.Secondary,
-                        lineHeight = 20.sp,
-                        fontWeight = weight,
-                        color = color,
-                    )
+                    // List items hang-indent like those of 隐私政策 / 用户协议.
+                    Row(Modifier.padding(bottom = 10.dp).semantics(mergeDescendants = true) {}) {
+                        if (b is DocBlock.ListItem) {
+                            Text("${b.marker} ", Modifier.alignByBaseline(), fontSize = CloudyType.Secondary, lineHeight = 20.sp, color = color)
+                        }
+                        Text(
+                            rich(text),
+                            modifier = Modifier.alignByBaseline(),
+                            fontSize = CloudyType.Secondary,
+                            lineHeight = 20.sp,
+                            fontWeight = weight,
+                            color = color,
+                        )
+                    }
                 }
                 item { Spacer(Modifier.navigationBarsPadding()) }
             }
@@ -372,12 +389,12 @@ fun LegalDocScreen(title: String, markdown: String?, onBack: () -> Unit) {
                         is DocBlock.ListItem -> Row(mod.padding(vertical = 3.dp)) {
                             Text(
                                 b.marker,
-                                modifier = Modifier.width(20.dp),
+                                modifier = Modifier.width(20.dp).alignByBaseline(),
                                 fontSize = CloudyType.Value,
                                 lineHeight = 22.sp,
                                 color = c.inkSecondary,
                             )
-                            Text(rich(b.text), fontSize = CloudyType.Value, lineHeight = 22.sp, color = c.inkSecondary)
+                            Text(rich(b.text), Modifier.alignByBaseline(), fontSize = CloudyType.Value, lineHeight = 22.sp, color = c.inkSecondary)
                         }
                         is DocBlock.Table -> DocTable(b, mod.padding(vertical = 8.dp))
                     }
@@ -438,25 +455,26 @@ fun withUpdateNotes(bundled: List<ChangelogEntry>, found: UpdateCheckResult.Avai
 fun ChangelogScreen(entries: List<ChangelogEntry>, onBack: () -> Unit) {
     val c = CloudyTheme.colors
     AboutFrame {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 36.dp),
-        ) {
-            item {
-                PageTopBar(onBack = onBack)
-                PageTitle("更新日志")
-            }
-            items(entries, key = { it.version }) { e ->
-                GroupHeader("版本 ${e.version}", topSpacing = 20.dp)
-                GroupCard {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        e.items.forEach { item ->
-                            Text("· $item", fontSize = CloudyType.Value, lineHeight = 22.sp, color = c.inkPrimary)
+        // The back button stays put while the notes scroll, as on 隐私政策.
+        Column(Modifier.fillMaxSize()) {
+            PageTopBar(onBack = onBack)
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 36.dp),
+            ) {
+                item { PageTitle("更新日志") }
+                items(entries, key = { it.version }) { e ->
+                    GroupHeader("版本 ${e.version}", topSpacing = 20.dp)
+                    GroupCard {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            e.items.forEach { item ->
+                                NoteLine(item)
+                            }
                         }
                     }
                 }
+                item { Spacer(Modifier.navigationBarsPadding()) }
             }
-            item { Spacer(Modifier.navigationBarsPadding()) }
         }
     }
 }

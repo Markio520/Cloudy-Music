@@ -29,6 +29,7 @@ import com.markio520.cloudymusic.ui.components.CloudyPrimaryButton
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
+import androidx.compose.ui.text.font.FontWeight
 
 /**
  * The island is drawn by the system from the media notification; the app can only say where to look.
@@ -56,7 +57,7 @@ fun IslandHelpSheet(onDismiss: () -> Unit, onUnavailable: () -> Unit) {
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("悬浮岛没出现？", modifier = Modifier.semantics { heading() }, fontSize = CloudyType.DialogTitle, color = c.inkPrimary)
+            Text("悬浮岛没出现？", modifier = Modifier.semantics { heading() }, fontSize = CloudyType.DialogTitle, fontWeight = FontWeight.Bold, color = c.inkPrimary)
             islandSteps.forEachIndexed { index, step ->
                 Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.sizeIn(minWidth = 24.dp, minHeight = 24.dp).clip(CircleShape).background(c.segTrack), Alignment.Center) {
@@ -65,11 +66,6 @@ fun IslandHelpSheet(onDismiss: () -> Unit, onUnavailable: () -> Unit) {
                     Text(step, fontSize = CloudyType.Value, color = c.inkPrimary, modifier = Modifier.weight(1f))
                 }
             }
-            Text(
-                "悬浮岛由系统绘制，应用只能发送标准的播放通知。不同系统版本的开关位置和名称可能不同。",
-                fontSize = CloudyType.Secondary,
-                color = c.inkMuted,
-            )
             CloudyPrimaryButton(
                 "通知设置",
                 onClick = { if (!openNotificationSettings(context)) onUnavailable() },

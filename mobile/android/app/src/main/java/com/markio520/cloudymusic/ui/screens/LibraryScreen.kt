@@ -2,12 +2,11 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.foundation.selection.selectable
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
-import com.markio520.cloudymusic.ui.components.GroupRow
-import com.markio520.cloudymusic.ui.components.SheetCard
-import com.markio520.cloudymusic.ui.components.SheetTitleRow
 import com.markio520.cloudymusic.ui.components.CloudySheet
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.border
@@ -117,6 +116,9 @@ import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.ui.components.GlassCard
 import com.markio520.cloudymusic.ui.components.PlayAllBar
 import com.markio520.cloudymusic.ui.components.SortLabel
+import com.markio520.cloudymusic.ui.components.SortRow
+import com.markio520.cloudymusic.ui.components.SortDivider
+import com.markio520.cloudymusic.ui.components.SortSheetHeader
 import com.markio520.cloudymusic.ui.components.SwipeSongRow
 import com.markio520.cloudymusic.ui.components.TopMistWash
 import com.markio520.cloudymusic.ui.components.TrackRow
@@ -293,7 +295,6 @@ internal fun LibraryScreen(
     }
     val segTab = browse?.segment ?: tabSegment
     val playlistEdit = rememberPlaylistEditState()
-    var showPlaylistAddMenu by remember { mutableStateOf(false) }
     var currentFolderPath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var showSortFilterSheet by rememberSaveable { mutableStateOf(false) }
     var albumGrid by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
@@ -379,8 +380,8 @@ internal fun LibraryScreen(
     BackHandler(enabled = searching && segTab != "playlists") { closeSearch() }
     // BackHandler gives the last registered handler priority. Keep the query on selection exit.
     BackHandler(enabled = batchState.active) { batchState = batchState.exit() }
-    // Everything above the first song: page header, search field, toolbar, filter chip.
-    val rowsAbove = 2 + (if (searching) 1 else 0) + (if (filtersActive) 1 else 0)
+    // Everything above the first song: pinned header (with search field and toolbar), filter chip.
+    val rowsAbove = 1 + (if (filtersActive) 1 else 0)
     val letters = if (!batchState.active) listing?.letters.orEmpty() else emptyList()
     val albumColumns = if (albumGrid) libraryGridColumns(LocalConfiguration.current.screenWidthDp) else 1
     val playingRow = currentPlayingKey?.let { listing?.positions?.get(it) } ?: -1
@@ -397,6 +398,13 @@ internal fun LibraryScreen(
         else -> 0.dp
     }
     fun headerHeight() = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "lib_header" }?.size ?: 0
+    // 定位 leaves some songs above the playing one, as far as the screen has room: on its side the pinned
+    // header and the mini player leave so little that a fixed distance put the song behind the player.
+    val coveredBelow = with(LocalDensity.current) { (bottomContentPadding + 64.dp).roundToPx() }
+    fun locateOffset(): Int {
+        val header = headerHeight()
+        return header + (listState.layoutInfo.viewportSize.height - header - coveredBelow).coerceIn(0, header)
+    }
 
     com.markio520.cloudymusic.ui.components.CloudyRefresh(
         refreshing = ui.isScanningLocal,
@@ -425,6 +433,8 @@ internal fun LibraryScreen(
                         .mistHeaderBackground(c, statusTop),
                 ) {
                     val headerActions: @Composable () -> Unit = {
+                        // Sort/filter now has one entry only (the toolbar's 排序 label below); the funnel
+                        // that used to sit here is gone, and 搜索 takes its place (design note).
                         if (segTab != "playlists" && ui.localTracks.isNotEmpty()) {
                             BarIconButton(
                                 icon = CloudyIcons.Search,
@@ -436,32 +446,14 @@ internal fun LibraryScreen(
                                     }
                                 },
                             )
-                            BarIconButton(
-                                icon = CloudyIcons.Funnel,
-                                contentDescription = "排序与筛选",
-                                tint = if (filtersActive) c.accent else c.inkPrimary,
-                                onClick = { showSortFilterSheet = true },
-                            )
                         }
-                        if (browse == null) Box {
+                        if (browse == null) {
+                            // 歌单段：右上 ＋ 直接导入 (1 次, was 2 次 via 新建/导入 menu); 新建仍由「我创建的」旁的小 ＋ 负责。
                             BarIconButton(
                                 icon = CloudyIcons.Add,
-                                contentDescription = if (segTab == "playlists") "新建或导入歌单" else "添加音乐",
-                                onClick = { if (segTab == "playlists") showPlaylistAddMenu = true else onAddMusic() },
+                                contentDescription = if (segTab == "playlists") "导入歌单" else "添加音乐",
+                                onClick = { if (segTab == "playlists") onImportPlaylist() else onAddMusic() },
                             )
-                            com.markio520.cloudymusic.ui.components.CloudyMenuSheet(
-                                expanded = showPlaylistAddMenu, title = "添加歌单",
-                                onDismissRequest = { showPlaylistAddMenu = false },
-                            ) {
-                                com.markio520.cloudymusic.ui.components.CloudyMenuItem(label = "新建歌单…", icon = CloudyIcons.Add, onClick = {
-                                    showPlaylistAddMenu = false
-                                    playlistEdit.creating = true
-                                })
-                                com.markio520.cloudymusic.ui.components.CloudyMenuItem(label = "导入歌单…", icon = CloudyIcons.Folder, onClick = {
-                                    showPlaylistAddMenu = false
-                                    onImportPlaylist()
-                                })
-                            }
                         }
                     }
                     if (browse != null) {
@@ -470,14 +462,14 @@ internal fun LibraryScreen(
                         Spacer(Modifier.height(4.dp))
                     } else {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 6.dp, top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = "音乐库",
                                 style = MaterialTheme.typography.displaySmall,
                                 color = c.inkPrimary,
-                                modifier = Modifier.weight(1f).align(Alignment.Bottom),
+                                modifier = Modifier.weight(1f),
                             )
                             headerActions()
                         }
@@ -494,8 +486,134 @@ internal fun LibraryScreen(
                                 batchState = batchState.exit()
                             },
                             fill = true,
-                            modifier = Modifier.padding(start = inset, end = inset, top = 12.dp),
+                            modifier = Modifier.padding(start = inset, end = inset, top = 5.dp, bottom = 5.dp),
                         )
+                    }
+                    // 工具条和标题、分段一起固定（列表只能同时固定一个 sticky 头），滚动后 播放全部/随机/多选 仍是 1 下。
+                    if (segTab.isNotEmpty() && segTab != "playlists" && ui.localTracks.isNotEmpty()) {
+                        if (searching) {
+                            CloudyTextField(
+                                value = ui.libraryQuery,
+                                onValueChange = onQueryChange,
+                                placeholder = "筛选歌曲、歌手或专辑",
+                                leadingIcon = CloudyIcons.Search,
+                                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp).focusRequester(searchField),
+                            )
+                            LaunchedEffect(Unit) { if (ui.libraryQuery.isEmpty()) runCatching { searchField.requestFocus() } }
+                        }
+                        if (segTab == "folders" && currentFolderPath.isNotBlank()) {
+                            val parts = currentFolderPath.split('/')
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(
+                                    onClick = { currentFolderPath = LibraryManager.getParentFolderPath(currentFolderPath) },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(CloudyIcons.Back, contentDescription = "返回上级", tint = c.inkPrimary)
+                                }
+                                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                                    Text(parts.last(), fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                                        folderParents(currentFolderPath).forEachIndexed { index, (label, path) ->
+                                            if (index > 0) Text(" › ", color = c.inkMuted)
+                                            Text(
+                                                if (index == 0) "${folder?.trackCount ?: 0} 首 · $label" else label,
+                                                fontSize = CloudyType.Small, color = c.accentInk,
+                                                modifier = Modifier.clickable {
+                                                    batchState = batchState.exit()
+                                                    currentFolderPath = path
+                                                }.padding(vertical = 10.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        when (segTab) {
+                            // The top of the folders is only folders; inside one, 播放全部 takes its subfolders too.
+                            "songs", "folders" -> if (segTab == "songs" || currentFolderPath.isNotBlank() || currentFolderTracks.isNotEmpty()) {
+                                PlayAllBar(
+                                    count = null,
+                                    onPlayAll = {
+                                        if (segTab == "songs") {
+                                            if (sortedTracks.isNotEmpty()) onPlayTracks(sortedTracks, 0)
+                                        } else if (folder != null) {
+                                            scope.launch {
+                                                val tracks = withContext(Dispatchers.Default) { LibraryManager.collectAllTracks(folder) }
+                                                if (tracks.isNotEmpty()) onPlayTracks(tracks, 0)
+                                            }
+                                        }
+                                    },
+                                    enabled = if (segTab == "songs") sortedTracks.isNotEmpty() else (folder?.trackCount ?: 0) > 0,
+                                    height = 52.dp,
+                                    endPadding = 6.dp,
+                                    onShuffle = { onPlayTracks(sortedTracks.shuffled(), 0) }.takeIf { segTab == "songs" },
+                                ) {
+                                    SortLabel(text = librarySortLabel(segTab, prefs, false), onClick = { showSortFilterSheet = true }, active = filtersActive)
+                                    if (activeBatchTracks.isNotEmpty()) {
+                                        BarIconButton(
+                                            icon = CloudyIcons.Select,
+                                            contentDescription = if (batchState.active) "退出多选" else "多选",
+                                            tint = if (batchState.active) c.accent else c.inkSecondary,
+                                            iconSize = 20.dp,
+                                            onClick = {
+                                                batchState = if (batchState.active) batchState.exit() else batchState.enter()
+                                            },
+                                        )
+                                    }
+                                }
+                            } else {
+                                // 文件夹最外层 (design note: had no toolbar at all; the sort-only funnel that used
+                                // to live top-right is gone, so count + 排序 move here or sorting is lost).
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .padding(start = 20.dp, end = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${currentSubFolders.size} 个文件夹",
+                                        fontSize = CloudyType.Secondary,
+                                        color = c.inkSecondary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    SortLabel(text = librarySortLabel(segTab, prefs, false), onClick = { showSortFilterSheet = true }, active = filtersActive)
+                                }
+                            }
+                            else -> Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .padding(start = 20.dp, end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = when (segTab) {
+                                        "albums" -> "${albums.size} 张专辑"
+                                        "artists" -> "${artists.size} 位歌手"
+                                        else -> "${sources.size} 个来源"
+                                    },
+                                    fontSize = CloudyType.Secondary,
+                                    color = c.inkSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                SortLabel(text = librarySortLabel(segTab, prefs, artistsByName), onClick = { showSortFilterSheet = true }, active = filtersActive)
+                                if (segTab == "albums") {
+                                    // One icon that flips grid ⇄ list (was a two-cell switcher): shows the mode
+                                    // a tap switches to, 1 tap instead of choosing between two visible cells.
+                                    BarIconButton(
+                                        icon = if (albumGrid) CloudyIcons.Playlist else CloudyIcons.Grid,
+                                        contentDescription = if (albumGrid) "切换到列表视图" else "切换到网格视图",
+                                        onClick = { albumGrid = !albumGrid },
+                                        tint = c.inkSecondary,
+                                        iconSize = 20.dp,
+                                    )
+                                }
+                            }
+                    }
                     }
                 }
             }
@@ -503,7 +621,6 @@ internal fun LibraryScreen(
             if (segTab.isEmpty()) {
                 item(key = "lib_opening") { androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth()) }
             } else if (segTab == "playlists") {
-                item(key = "pl_top_gap") { Spacer(Modifier.height(8.dp)) }
                 if (playlistGroups == null) {
                     item { androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 } else libraryPlaylistItems(
@@ -519,113 +636,6 @@ internal fun LibraryScreen(
                     onReorder = { orderingPlaylists = it },
                 )
             } else if (ui.localTracks.isNotEmpty()) {
-                if (searching) item(key = "lib_search") {
-                    CloudyTextField(
-                        value = ui.libraryQuery,
-                        onValueChange = onQueryChange,
-                        placeholder = "筛选歌曲、歌手或专辑",
-                        leadingIcon = CloudyIcons.Search,
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp).focusRequester(searchField),
-                    )
-                    LaunchedEffect(Unit) { if (ui.libraryQuery.isEmpty()) runCatching { searchField.requestFocus() } }
-                }
-                if (segTab == "folders" && currentFolderPath.isNotBlank()) item(key = "lib_folder_head") {
-                    val parts = currentFolderPath.split('/')
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(
-                            onClick = { currentFolderPath = LibraryManager.getParentFolderPath(currentFolderPath) },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(CloudyIcons.Back, contentDescription = "返回上级", tint = c.inkPrimary)
-                        }
-                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                            Text(parts.last(), fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                                folderParents(currentFolderPath).forEachIndexed { index, (label, path) ->
-                                    if (index > 0) Text(" › ", color = c.inkMuted)
-                                    Text(
-                                        if (index == 0) "${folder?.trackCount ?: 0} 首 · $label" else label,
-                                        fontSize = CloudyType.Small, color = c.accentInk,
-                                        modifier = Modifier.clickable {
-                                            batchState = batchState.exit()
-                                            currentFolderPath = path
-                                        }.padding(vertical = 10.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                // Toolbar for the active segment: play-all / count + sort label + multi-select or view toggle.
-                item(key = "lib_toolbar_$segTab") {
-                    when (segTab) {
-                        // The top of the folders is only folders; inside one, 播放全部 takes its subfolders too.
-                        "songs", "folders" -> if (segTab == "songs" || currentFolderPath.isNotBlank() || currentFolderTracks.isNotEmpty()) {
-                            PlayAllBar(
-                                count = null,
-                                onPlayAll = {
-                                    if (segTab == "songs") {
-                                        if (sortedTracks.isNotEmpty()) onPlayTracks(sortedTracks, 0)
-                                    } else if (folder != null) {
-                                        scope.launch {
-                                            val tracks = withContext(Dispatchers.Default) { LibraryManager.collectAllTracks(folder) }
-                                            if (tracks.isNotEmpty()) onPlayTracks(tracks, 0)
-                                        }
-                                    }
-                                },
-                                enabled = if (segTab == "songs") sortedTracks.isNotEmpty() else (folder?.trackCount ?: 0) > 0,
-                                height = 56.dp,
-                                onShuffle = { onPlayTracks(sortedTracks.shuffled(), 0) }.takeIf { segTab == "songs" },
-                            ) {
-                                SortLabel(text = librarySortLabel(segTab, prefs, false), onClick = { showSortFilterSheet = true })
-                                if (activeBatchTracks.isNotEmpty()) {
-                                    BarIconButton(
-                                        icon = CloudyIcons.Select,
-                                        contentDescription = if (batchState.active) "退出多选" else "多选",
-                                        tint = if (batchState.active) c.accent else c.inkSecondary,
-                                        iconSize = 20.dp,
-                                        onClick = {
-                                            batchState = if (batchState.active) batchState.exit() else batchState.enter()
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        else -> Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .padding(start = 20.dp, end = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = when (segTab) {
-                                    "albums" -> "${albums.size} 张专辑"
-                                    "artists" -> "${artists.size} 位歌手"
-                                    else -> "${sources.size} 个来源"
-                                },
-                                fontSize = CloudyType.Secondary,
-                                color = c.inkSecondary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            SortLabel(text = librarySortLabel(segTab, prefs, artistsByName), onClick = { showSortFilterSheet = true })
-                            if (segTab == "albums") {
-                                Spacer(Modifier.width(8.dp))
-                                DesktopSegmentedControl(
-                                    items = listOf(true to "网格", false to "列表"),
-                                    minHeight = 40.dp,
-                                    selected = albumGrid,
-                                    onSelect = { albumGrid = it },
-                                    icons = mapOf(true to CloudyIcons.Grid, false to CloudyIcons.Playlist),
-                                    modifier = Modifier.padding(end = 10.dp),
-                                )
-                            }
-                        }
-                    }
-                }
                 if (filtersActive) {
                     item(key = "lib_filter_chip") {
                         Row(
@@ -692,7 +702,7 @@ internal fun LibraryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .staggerIn(staggerGate, row)
-                                        .padding(start = 20.dp, end = if (letters.isEmpty()) 20.dp else 32.dp, bottom = 20.dp),
+                                        .padding(start = 20.dp, end = if (letters.isEmpty()) 20.dp else 32.dp, top = if (row == 0) 4.dp else 0.dp, bottom = 20.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     val first = row * albumColumns
@@ -726,7 +736,8 @@ internal fun LibraryScreen(
                         itemsIndexed(sortedTracks, key = { _, t -> "lib_${t.identityKey}" }, contentType = { _, _ -> "song" }) { idx, track ->
                             val selected = track.identityKey in batchState.selectedKeys
                             Row(
-                                modifier = Modifier.fillMaxWidth().staggerIn(staggerGate, idx),
+                                modifier = Modifier.fillMaxWidth().staggerIn(staggerGate, idx)
+                                    .background(if (batchState.active && selected) c.accent.copy(alpha = 0.07f) else Color.Transparent),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (batchState.active) {
@@ -767,9 +778,11 @@ internal fun LibraryScreen(
                                             onLongClickLabel = if (batchState.active) "选到这里" else "多选",
                                             contentPadding = when {
                                                 batchState.active -> PaddingValues(start = 4.dp, end = 6.dp)
-                                                letters.isNotEmpty() -> PaddingValues(start = 20.dp, end = LetterBarWidth)
+                                                letters.isNotEmpty() -> PaddingValues(start = 20.dp, end = LetterBarWidth + RowActionsLetterShift)
                                                 else -> com.markio520.cloudymusic.ui.components.TrackRowPadding
                                             },
+                                            showRowActions = !batchState.active,
+                                            verticalPadding = 3.dp,
                                         )
                                     }
                                 }
@@ -815,7 +828,8 @@ internal fun LibraryScreen(
                         itemsIndexed(currentFolderTracks, key = { _, t -> "ftrack_${t.identityKey}" }, contentType = { _, _ -> "song" }) { idx, track ->
                             val selected = track.identityKey in batchState.selectedKeys
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth()
+                                    .background(if (batchState.active && selected) c.accent.copy(alpha = 0.07f) else Color.Transparent),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (batchState.active) {
@@ -855,6 +869,8 @@ internal fun LibraryScreen(
                                             onLongClickLabel = if (batchState.active) "选到这里" else "多选",
                                             contentPadding = if (batchState.active) PaddingValues(start = 4.dp, end = 6.dp)
                                                 else com.markio520.cloudymusic.ui.components.TrackRowPadding,
+                                            showRowActions = !batchState.active,
+                                            verticalPadding = 3.dp,
                                         )
                                     }
                                 }
@@ -914,13 +930,16 @@ internal fun LibraryScreen(
                 Modifier
                     .align(Alignment.BottomEnd)
                     .sideInsets()
-                    .padding(end = LetterBarWidth + 4.dp, bottom = bottomContentPadding)
+                    .padding(
+                        end = RowActionsClearance + (if (letters.isNotEmpty()) LetterBarWidth + RowActionsLetterShift else 0.dp),
+                        bottom = bottomContentPadding,
+                    )
                     .size(LocateButtonSize)
                     .clip(CircleShape)
                     .background(c.surface)
                     .border(1.dp, c.hairline, CircleShape)
                     .clickable(role = Role.Button) {
-                        scope.launch { listState.scrollToItem(rowsAbove + playingRow, -headerHeight() * 2) }
+                        scope.launch { listState.scrollToItem(rowsAbove + playingRow, -locateOffset()) }
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -985,52 +1004,35 @@ internal fun LibraryScreen(
             val formats = rememberProjection(SnapshotRef(ui.localTracks)) { libraryFormats(ui.localTracks) }.orEmpty()
                 .let { found -> listOf("" to "全部") + (found + prefs.formatFilter.uppercase()).filter { it.isNotEmpty() }.distinct().map { it to it } }
             var choosingFormat by remember { mutableStateOf(false) }
-            CloudySheet(onDismiss = { showSortFilterSheet = false }) {
-                Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 14.dp)) {
-                    SheetTitleRow("排序与筛选", onDone = { showSortFilterSheet = false })
-                    Column(
-                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        // Two aligned columns; tapping the chosen field again turns the order around.
-                        SheetCard(
-                            LibrarySortField.entries.chunked(2).map { pair ->
-                                @Composable {
-                                    Row(Modifier.fillMaxWidth()) {
-                                        pair.forEach { field ->
-                                            val active = prefs.sortField == field
-                                            SortCell(field.label, active, Modifier.weight(1f)) {
-                                                val nextAsc = if (active) !prefs.ascending else (field == LibrarySortField.TITLE || field == LibrarySortField.ARTIST || field == LibrarySortField.ALBUM || field == LibrarySortField.ALBUM_TRACK_ORDER)
-                                                onUpdateCategoryPrefs(categoryKey, prefs.copy(sortField = field, ascending = nextAsc))
-                                            }
-                                        }
-                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
-                                    }
+            // Tall enough for the ten sort rows and the filters under them; smaller screens scroll.
+            CloudySheet(onDismiss = { showSortFilterSheet = false }, maxHeight = 720.dp) {
+                Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp)) {
+                    // The direction button and the filters apply without closing; a sort field closes.
+                    SortSheetHeader(
+                        "排序与筛选",
+                        ascending = prefs.ascending,
+                        onToggle = { onUpdateCategoryPrefs(categoryKey, prefs.copy(ascending = !prefs.ascending)) },
+                    )
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        LibrarySortField.entries.forEach { field ->
+                            SortRow(field.label, prefs.sortField == field, onClick = {
+                                showSortFilterSheet = false
+                                if (prefs.sortField != field) {
+                                    val ascending = field == LibrarySortField.TITLE || field == LibrarySortField.ARTIST || field == LibrarySortField.ALBUM || field == LibrarySortField.ALBUM_TRACK_ORDER
+                                    onUpdateCategoryPrefs(categoryKey, prefs.copy(sortField = field, ascending = ascending))
                                 }
-                            },
-                        )
-                        DesktopSegmentedControl(
-                            items = listOf(true to "正序", false to "倒序"),
-                            minHeight = 54.dp,
-                            selected = prefs.ascending,
-                            onSelect = { onUpdateCategoryPrefs(categoryKey, prefs.copy(ascending = it)) },
-                            fill = true,
-                        )
-                        DesktopSegmentedControl(
-                            items = LibraryQualityFilter.entries.map { it to it.label },
-                            minHeight = 54.dp,
-                            selected = prefs.qualityFilter,
-                            onSelect = { onUpdateCategoryPrefs(categoryKey, prefs.copy(qualityFilter = it)) },
-                            fill = true,
-                        )
+                            })
+                        }
+                        SortDivider()
+                        QualityFilterRow(prefs.qualityFilter) { onUpdateCategoryPrefs(categoryKey, prefs.copy(qualityFilter = it)) }
                         val chosenFormat = formats.firstOrNull { prefs.formatFilter.equals(it.first, ignoreCase = true) }?.second ?: "全部"
-                        SheetCard(listOf({ GroupRow("音频格式", value = chosenFormat, onClick = { choosingFormat = true }) }))
+                        FormatFilterRow(chosenFormat) { choosingFormat = true }
                     }
                 }
             }
             CloudyMenuSheet(expanded = choosingFormat, onDismissRequest = { choosingFormat = false }, title = "音频格式") {
                 formats.forEach { (fmt, lbl) ->
-                    CloudyMenuItem(lbl, CloudyIcons.Note, selected = prefs.formatFilter.equals(fmt, ignoreCase = true), onClick = {
+                    CloudyMenuItem(lbl, icon = null, selected = prefs.formatFilter.equals(fmt, ignoreCase = true), checkable = true, onClick = {
                         onUpdateCategoryPrefs(categoryKey, prefs.copy(formatFilter = fmt))
                         choosingFormat = false
                     })
@@ -1040,25 +1042,55 @@ internal fun LibraryScreen(
     }
 }
 
+/** 音质 and its three choices on one line. */
 @Composable
-private fun SortCell(label: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun QualityFilterRow(chosen: LibraryQualityFilter, onChoose: (LibraryQualityFilter) -> Unit) {
     val c = CloudyTheme.colors
     Row(
-        modifier.heightIn(min = 48.dp).semantics { selected = active }
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            label, Modifier.weight(1f), fontSize = CloudyType.Value,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (active) c.accentInk else c.inkPrimary,
-        )
-        if (active) Icon(CloudyIcons.Check, contentDescription = null, tint = c.accentInk, modifier = Modifier.size(18.dp))
+        Text("音质", Modifier.weight(1f), fontSize = CloudyType.Body, color = c.inkPrimary)
+        LibraryQualityFilter.entries.forEach { option ->
+            val active = option == chosen
+            Box(
+                Modifier.heightIn(min = 48.dp).selectable(active, role = Role.RadioButton) { onChoose(option) }
+                    .padding(start = 18.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (option == LibraryQualityFilter.ALL) "全部" else option.label,
+                    fontSize = CloudyType.Value,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) c.accentInk else c.inkSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormatFilterRow(chosen: String, onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("音频格式", Modifier.weight(1f), fontSize = CloudyType.Body, color = c.inkPrimary)
+        Text(chosen, fontSize = CloudyType.Value, color = c.inkSecondary)
+        Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
     }
 }
 
 private val LocateButtonSize = 48.dp
 private val LetterBarWidth = 24.dp
+
+/** Clears a row's 48dp ♡ + 48dp ⋮ (design note: 定位 used to sit right on top of ♡) from the edge. */
+private val RowActionsClearance = 48.dp + 48.dp + 6.dp
+
+/** Extra left shift for ♡ / ⋮ / 定位 as a group when the letter strip is showing, so they don't collide. */
+private val RowActionsLetterShift = 24.dp
 
 /** Letters along the right edge: tap or drag to jump. */
 @Composable

@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.material3.Checkbox
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import androidx.compose.ui.text.AnnotatedString
@@ -422,7 +423,7 @@ fun RecentPlaysScreen(
 
     clearRequest?.let { request ->
         CloudyDialog(
-            title = "清空最近播放",
+            title = "清空最近播放？",
             subtitle = "全部 $totalRecordCount 条，包含筛选外和暂未显示的记录。可以撤销。",
             onDismissRequest = { if (clearRequest === request) clearRequest = null },
             confirmLabel = "清空",
@@ -454,13 +455,8 @@ private fun SelectableRecentRow(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = if (selected) CloudyIcons.Select else CloudyIcons.Square,
-            contentDescription = null,
-            tint = if (selected) c.accentInk else c.inkSecondary,
-            modifier = Modifier.size(22.dp),
-        )
-        Spacer(Modifier.width(10.dp))
+        Checkbox(checked = selected, onCheckedChange = null)
+        Spacer(Modifier.width(8.dp))
         CoverArt(
             coverUri = track.coverUri,
             size = 44.dp,

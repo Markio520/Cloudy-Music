@@ -49,7 +49,6 @@ import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.ui.components.withTapFeedback
 import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.components.GroupCard
-import com.markio520.cloudymusic.ui.components.GroupHeader
 import com.markio520.cloudymusic.ui.components.GroupNote
 import com.markio520.cloudymusic.ui.components.GroupRow
 import com.markio520.cloudymusic.ui.components.PageTitle
@@ -74,7 +73,7 @@ private fun LyricsPage(title: String, onBack: () -> Unit, content: @Composable (
     }
 }
 
-/** 设置 → 歌词: how lyrics look in the player. */
+/** 设置 → 播放页歌词: how lyrics look in the player. */
 @Composable
 fun LyricsSettingsScreen(
     prefs: LyricsUserPrefs,
@@ -84,7 +83,7 @@ fun LyricsSettingsScreen(
     onSetCentered: (Boolean) -> Unit,
     onSetKaraokeStyle: (KaraokeStyle) -> Unit,
     onSetMotionStyle: (String) -> Unit = {},
-) = LyricsPage("歌词", onBack) {
+) = LyricsPage("播放页歌词", onBack) {
     var picking by remember { mutableStateOf(false) }
     if (picking) LyricStyleSheet(prefs, onSave = onSetMotionStyle, onDismiss = { picking = false })
     GroupCard {
@@ -111,7 +110,6 @@ fun LyricsSettingsScreen(
         )
         Spacer(Modifier.height(8.dp))
     }
-    GroupNote("时间偏移、本地歌词和重新匹配针对单首歌，在播放页的「更多 → 歌词」里。")
 }
 
 private val floatingSizes = listOf(14f to "小", 16f to "中", 19f to "大", 22f to "特大")
@@ -148,7 +146,7 @@ fun DesktopLyricsScreen(
         toggle("暂停时隐藏", config.hideWhenPaused) { onUpdate(config.copy(hideWhenPaused = it)) }
     }
     if (!hasOverlayPermission) GroupNote("打开时需要授予「显示在其他应用上层」权限。")
-    GroupHeader("样式")
+    Spacer(Modifier.height(20.dp))
     GroupCard {
         ChoiceRow(title = "样式") {
             DesktopSegmentedControl(

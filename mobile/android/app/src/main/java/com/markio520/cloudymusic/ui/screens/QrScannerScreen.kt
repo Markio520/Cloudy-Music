@@ -81,6 +81,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BinaryBitmap
+import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
@@ -218,24 +219,25 @@ fun QrScannerScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(20.dp),
+                .padding(bottom = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // Same place as the back button of every other page (PageTopBar).
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onClose) {
                     Icon(CloudyIcons.Close, contentDescription = "关闭扫码", tint = Color.White, modifier = Modifier.size(28.dp))
                 }
-                Text("扫描配对码", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                Text("扫描配对码", fontSize = CloudyType.DialogTitle, fontWeight = FontWeight.Bold, color = Color.White)
             }
             Spacer(Modifier.weight(1f))
             val reason = cameraError
             if (reason != null) {
                 Icon(CloudyIcons.Warning, contentDescription = null, tint = Color(0xFFFFC233), modifier = Modifier.size(36.dp))
                 Spacer(Modifier.height(14.dp))
-                Text(reason, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                Text(reason, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge, color = Color.White)
                 Spacer(Modifier.height(16.dp))
                 // The pairing code field is on the page below.
                 TextButton(
@@ -253,10 +255,10 @@ fun QrScannerScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (message != null) FontWeight.SemiBold else null,
                 color = Color.White.copy(alpha = if (message != null) 1f else 0.85f),
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                modifier = Modifier.padding(horizontal = 20.dp).semantics { liveRegion = LiveRegionMode.Polite },
             )
             Spacer(Modifier.weight(1f))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (reason == null && camera?.cameraInfo?.hasFlashUnit() == true) {
                     ScannerButton(CloudyIcons.Torch, if (torch) "关闭手电筒" else "打开手电筒", "手电筒", active = torch) {
                         torch = !torch

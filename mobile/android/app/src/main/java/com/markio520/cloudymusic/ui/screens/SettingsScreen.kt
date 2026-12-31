@@ -109,7 +109,7 @@ internal enum class SettingsRow(val group: String, vararg val words: String) {
 
     companion object {
         // Keep direct search results for shortcuts already present on 我的 and 音源管理.
-        private val searchOnly = setOf(CLOUD, QUALITY, CACHE, ISLAND, DIAGNOSTICS)
+        private val searchOnly = setOf(CLOUD, CACHE)
 
         fun visible(query: String): Set<SettingsRow> = if (query.isBlank()) entries.toSet() - searchOnly else matching(query)
 
@@ -120,7 +120,7 @@ internal enum class SettingsRow(val group: String, vararg val words: String) {
     }
 }
 
-/** Settings keeps the common controls on the page and the less frequent checks in 高级与诊断. */
+/** Settings links to its groups from one home page; a search shows the controls themselves. */
 @Composable
 fun SettingsScreen(
     ui: MainUiState,
@@ -186,10 +186,9 @@ fun SettingsScreen(
                 SettingsRow.ANIMATION, SettingsRow.FONT_SIZE, SettingsRow.FONT, SettingsRow.ICON,
             )
             SettingsPage.PLAYBACK -> setOf(
-                SettingsRow.TAP, SettingsRow.SWIPE, SettingsRow.STAGE, SettingsRow.AUDIO,
+                SettingsRow.TAP, SettingsRow.SWIPE, SettingsRow.STAGE, SettingsRow.QUALITY, SettingsRow.AUDIO,
                 SettingsRow.FADE, SettingsRow.FAILOVER, SettingsRow.BATTERY,
             )
-            SettingsPage.ADVANCED -> setOf(SettingsRow.ISLAND, SettingsRow.DIAGNOSTICS)
         }
     }
     // Cards of the playback group, in the order of the 播放 page.
@@ -250,7 +249,8 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(20.dp))
                     GroupCard {
-                        GroupRow(title = "高级与诊断", onClick = { page = SettingsPage.ADVANCED })
+                        GroupRow(title = "悬浮岛", value = "检查", onClick = { showIslandHelp = true })
+                        GroupRow(title = "导出诊断", onClick = onExportDiagnostics, divider = true)
                         GroupRow(title = "关于", onClick = onOpenAbout, divider = true)
                     }
                 }
@@ -366,13 +366,9 @@ fun SettingsScreen(
                                 title = "播放页默认舞台",
                                 value = ui.stageStyle.label,
                                 divider = playCard.first() != SettingsRow.STAGE,
-                                chevron = false,
                                 onClick = { showStageMenu = true },
-                                trailing = {
-                                    Icon(CloudyIcons.ChevronDown, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
-                                },
                             )
-                            CloudyMenuSheet(expanded = showStageMenu, onDismissRequest = { showStageMenu = false }, title = "播放页样式") {
+                            CloudyMenuSheet(expanded = showStageMenu, onDismissRequest = { showStageMenu = false }, title = "播放页默认舞台") {
                                 PlayerStageStyle.entries.forEach { st ->
                                     CloudyMenuItem(
                                         label = st.label,
@@ -497,7 +493,7 @@ fun SettingsScreen(
             }
             if (SettingsRow.ISLAND in shown || SettingsRow.DIAGNOSTICS in shown) {
                 item(key = "diagnostics") {
-                    if (page == SettingsPage.ADVANCED) Spacer(Modifier.height(24.dp)) else GroupHeader("高级与诊断")
+                    GroupHeader("高级与诊断")
                     GroupCard {
                         if (SettingsRow.ISLAND in shown) {
                             GroupRow(title = "悬浮岛", value = "检查", onClick = { showIslandHelp = true })
@@ -518,7 +514,7 @@ fun SettingsScreen(
     }
 }
 
-private enum class SettingsPage(val title: String) { MAIN("设置"), APPEARANCE("外观"), PLAYBACK("播放"), ADVANCED("高级与诊断") }
+private enum class SettingsPage(val title: String) { MAIN("设置"), APPEARANCE("外观"), PLAYBACK("播放") }
 
 private fun themeLabel(theme: ThemePreference) = when (theme) {
     ThemePreference.LIGHT -> "浅色"
@@ -567,8 +563,7 @@ private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit, 
     }
 }
 
-/** A 24dp colour sample inside a separate 48dp radio target, wrapping on narrow screens. */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** 24dp colour samples inside separate 48dp radio targets, in even rows of five. */
 @Composable
 private fun AccentSwatchRow(selected: AccentPreset, custom: Color, onSelect: (AccentPreset) -> Unit, divider: Boolean) {
     val c = CloudyTheme.colors
@@ -588,48 +583,49 @@ private fun AccentSwatchRow(selected: AccentPreset, custom: Color, onSelect: (Ac
             Text(selected.label, fontSize = CloudyType.Value, color = c.inkSecondary, maxLines = 1)
         }
         Spacer(Modifier.height(12.dp))
-        androidx.compose.foundation.layout.FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Start,
-        ) {
-            AccentPreset.entries.forEach { preset ->
-                val active = preset == selected
-                val swatch = Color(preset.swatchHex)
-                val ring = when (preset) {
-                    AccentPreset.COVER -> c.accent
-                    AccentPreset.CUSTOM -> custom
-                    else -> swatch
+        AccentPreset.entries.chunked(5).forEach { five ->
+            Row(Modifier.fillMaxWidth()) {
+                five.forEach { preset ->
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        val active = preset == selected
+                        val swatch = Color(preset.swatchHex)
+                        val ring = when (preset) {
+                            AccentPreset.COVER -> c.accent
+                            AccentPreset.CUSTOM -> custom
+                            else -> swatch
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .semantics {
+                                    contentDescription = preset.label
+                                    this.selected = active
+                                }
+                                .clickable(role = Role.RadioButton) { onSelect(preset) }
+                                .padding(12.dp)
+                                .drawBehind {
+                                    if (active) {
+                                        // box-shadow: 0 0 0 2px var(--bg2), 0 0 0 4px <colour>
+                                        drawCircle(ring, radius = size.minDimension / 2f + 4.dp.toPx())
+                                        drawCircle(c.surfaceElevated.copy(alpha = 1f), radius = size.minDimension / 2f + 2.dp.toPx())
+                                    }
+                                }
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        preset == AccentPreset.COVER -> Brush.sweepGradient(
+                                            listOf(Color(0xFFF2B48A), Color(0xFF2E6F86), Color(0xFF24365C), Color(0xFFE2559B), Color(0xFFF2B48A)),
+                                        )
+                                        // A rainbow until a colour is picked, then that colour.
+                                        preset == AccentPreset.CUSTOM && !active -> Brush.sweepGradient(
+                                            listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
+                                        )
+                                        else -> SolidColor(ring)
+                                    },
+                                ),
+                        )
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            contentDescription = preset.label
-                            this.selected = active
-                        }
-                        .clickable(role = Role.RadioButton) { onSelect(preset) }
-                        .padding(12.dp)
-                        .drawBehind {
-                            if (active) {
-                                // box-shadow: 0 0 0 2px var(--bg2), 0 0 0 4px <colour>
-                                drawCircle(ring, radius = size.minDimension / 2f + 4.dp.toPx())
-                                drawCircle(c.surfaceElevated.copy(alpha = 1f), radius = size.minDimension / 2f + 2.dp.toPx())
-                            }
-                        }
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                preset == AccentPreset.COVER -> Brush.sweepGradient(
-                                    listOf(Color(0xFFF2B48A), Color(0xFF2E6F86), Color(0xFF24365C), Color(0xFFE2559B), Color(0xFFF2B48A)),
-                                )
-                                // A rainbow until a colour is picked, then that colour.
-                                preset == AccentPreset.CUSTOM && !active -> Brush.sweepGradient(
-                                    listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
-                                )
-                                else -> SolidColor(ring)
-                            },
-                        ),
-                )
             }
         }
     }

@@ -109,6 +109,8 @@ import com.markio520.cloudymusic.ui.components.listBadge
 import com.markio520.cloudymusic.ui.components.rememberCollapsedTitle
 import com.markio520.cloudymusic.ui.theme.CloudyType
 import java.util.UUID
+import com.markio520.cloudymusic.ui.components.SortSheetHeader
+import com.markio520.cloudymusic.ui.components.SortRow
 
 // ============================================================================
 // 1. SmartPlaylistsHubScreen (I01 + I02)
@@ -523,17 +525,20 @@ internal fun CustomSmartPlaylistEditorDialog(
             }
         }
     }
-    CloudyMenuSheet(expanded = choosingSort, onDismissRequest = { choosingSort = false }, title = "排序方式") {
-        SmartSortBy.entries.forEach { option ->
-            CloudyMenuItem(option.label, CloudyIcons.Sort, selected = sortBy == option, onClick = {
-                sortBy = option
-                choosingSort = false
-            })
+    if (choosingSort) CloudySheet(onDismiss = { choosingSort = false }) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 14.dp)) {
+            SortSheetHeader("排序方式")
+            SmartSortBy.entries.forEach { option ->
+                SortRow(option.label, sortBy == option, onClick = {
+                    sortBy = option
+                    choosingSort = false
+                })
+            }
         }
     }
     CloudyMenuSheet(expanded = choosingCap, onDismissRequest = { choosingCap = false }, title = "曲目上限") {
         listOf(25, 50, 100, 200, 500).forEach { cap ->
-            CloudyMenuItem("$cap 首", CloudyIcons.Check, selected = maxCount == cap, onClick = {
+            CloudyMenuItem("$cap 首", icon = null, selected = maxCount == cap, checkable = true, onClick = {
                 maxCount = cap
                 choosingCap = false
             })
@@ -636,6 +641,10 @@ fun SmartPlaylistDetailScreen(
     val totalDurationMs = header?.first
     val heroCover = header?.second.orEmpty()
 
+    // Like the playlist / artist / album pages: a fixed bar that takes the title once the header is gone.
+    val listState = rememberLazyListState()
+    val collapsed = rememberCollapsedTitle(listState, headerItems = 1, thresholdPx = 120)
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -644,18 +653,14 @@ fun SmartPlaylistDetailScreen(
         TopMistWash()
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding().sideInsets(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
+                .statusBarsPadding().sideInsets()
+                .padding(top = DetailTopBarHeight),
+            contentPadding = PaddingValues(bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item(key = "top_bar") {
-                PageTopBar(onBack) {
-                    if (onEditRules != null) BarIconButton(CloudyIcons.Sliders, "编辑规则", onEditRules)
-                }
-            }
-
             item(key = "hero") {
                 DetailHeader(
                     title = title,
@@ -705,6 +710,10 @@ fun SmartPlaylistDetailScreen(
                     )
                 }
             }
+        }
+
+        DetailTopBar(title = title, collapsed = collapsed, onBack = onBack) {
+            if (onEditRules != null) BarIconButton(CloudyIcons.Sliders, "编辑规则", onEditRules)
         }
     }
 }

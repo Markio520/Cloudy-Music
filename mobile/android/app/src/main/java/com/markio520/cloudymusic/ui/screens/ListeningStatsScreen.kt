@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import com.markio520.cloudymusic.ui.components.SheetTitleRow
 import com.markio520.cloudymusic.ui.components.CloudySwitch
 import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CloudyDialog
@@ -237,12 +238,7 @@ internal fun ListeningStatsScreen(
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp),
             ) {
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("隐私与记录管理", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
-                    TextButton(onClick = close, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("完成", color = c.accentInk, fontWeight = FontWeight.SemiBold)
-                    }
-                }
+                Box(Modifier.padding(start = 20.dp, end = 12.dp)) { SheetTitleRow("隐私与记录管理", onDone = close) }
                 Spacer(Modifier.height(8.dp))
                 GroupCard { GroupSwitchRow("记录听歌", isRecordingEnabled, onToggleRecording) }
                 GroupHeader("共 ${events.size} 条记录", topSpacing = 16.dp)
@@ -301,7 +297,7 @@ internal fun ListeningStatsScreen(
                                 deleteTrack = event
                             }.padding(vertical = 10.dp)) {
                                 Text(event.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${event.artist} · ${event.album} · ${event.sourceId}", style = MaterialTheme.typography.bodySmall)
+                                Text("${event.artist} · ${event.album} · ${event.sourceId.takeUnless { it == "local" } ?: "本地"}", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary)
                             }
                         }
                     }
@@ -318,7 +314,7 @@ internal fun ListeningStatsScreen(
             else interval != null && it.startedAtMs in interval.first..interval.second
         }
         CloudyDialog(
-            title = "确认删除听歌记录？",
+            title = "删除听歌记录？",
             subtitle = "将删除 $count 条记录，无法撤销。",
             onDismissRequest = dismiss,
             confirmLabel = "删除",
@@ -332,7 +328,7 @@ internal fun ListeningStatsScreen(
     }
     if (showClearConfirmDialog) {
         CloudyDialog(
-            title = "确认清空全部听歌记录？",
+            title = "清空全部听歌记录？",
             subtitle = "将删除 ${events.size} 条记录，无法撤销。",
             onDismissRequest = { showClearConfirmDialog = false },
             confirmLabel = "清空",
@@ -714,7 +710,7 @@ private fun DateRangeInputDialog(
                     )
                 }
             }
-            if (end.isBefore(start)) Text("开始日期不能晚于结束日期", color = c.dangerInk)
+            if (end.isBefore(start)) Text("开始日期不能晚于结束日期", fontSize = CloudyType.Secondary, lineHeight = 19.sp, color = c.dangerInk)
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.foundation.layout.widthIn
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -75,6 +76,8 @@ import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.PlainIconButton
 import com.markio520.cloudymusic.ui.components.GroupSheet
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.LabeledField
 import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.core.CloudSong
@@ -183,7 +186,11 @@ fun PrivateCloudScreen(
             CloudPage(
                 if (ui.cloudDevice == null) "连接私人云" else "私人云", onBack,
                 actions = {
-                    if (ui.cloudDevice != null) PlainIconButton(CloudyIcons.Refresh, "刷新状态", onRefreshProfile)
+                    if (ui.cloudDevice != null) CloudTopAction(
+                        label = if (ui.isSyncing || cloud.busy) "处理中…" else if (cloud.confirmed) "同步" else "预览合并",
+                        enabled = !ui.isSyncing && !cloud.busy,
+                        onClick = syncAction,
+                    )
                 },
                 content = content,
             )
@@ -222,7 +229,7 @@ fun PrivateCloudScreen(
                 }
             } else {
                 item {
-                    ConnectedCloudIdentity(ui, cloud.confirmed, cloud.busy, cloud.status.lastSyncAtMs, syncAction)
+                    ConnectedCloudIdentity(ui, cloud.confirmed, cloud.status.lastSyncAtMs)
                 }
 
                 val approvals = ui.accountProfile?.pendingApprovals.orEmpty()
@@ -300,14 +307,14 @@ fun PrivateCloudScreen(
                 item(key = "devices") {
                     ConnectedCloudDevices(
                         ui, { hash, name -> renameDeviceTarget = hash to name }, onRemoveDevice,
-                        onGenerateDeviceInvite, { showQuotaDialog = true },
+                        onGenerateDeviceInvite, { showQuotaDialog = true }, onRefreshProfile,
                     )
                 }
 
                 item(key = "account") {
                     ConnectedCloudAccount(
-                        ui, cloud.busy, { showNicknameDialog = true }, { showPasswordDialog = true },
-                        onSwitchServer = onLogout, onLogoutRequest = { showLogoutConfirm = true },
+                        ui, { showNicknameDialog = true }, { showPasswordDialog = true },
+                        onLogoutRequest = { showLogoutConfirm = true },
                     )
                 }
             }
@@ -408,13 +415,14 @@ fun PrivateCloudScreen(
                     }
                     Text(address, color = c.inkSecondary, fontSize = CloudyType.Secondary, textAlign = TextAlign.Center)
                 }
-                if (code.isBlank()) Text("请在新设备上使用完整邀请链接，以验证服务器身份。", color = c.inkSecondary)
+                if (code.isBlank()) Text("请在新设备上使用完整邀请链接，以验证服务器身份。", fontSize = CloudyType.Secondary, lineHeight = 19.sp, color = c.inkSecondary)
                 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("配对码" to code, "链接" to inv.link).forEach { (label, text) ->
                         if (text.isNotBlank()) CloudySecondaryButton(
                             label = if (copied == label) "已复制" else "复制$label",
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            // Too narrow for both labels side by side (large type): one per line.
+                            modifier = Modifier.weight(1f).widthIn(min = 130.dp).heightIn(min = 48.dp),
                             onClick = {
                                 val clip = android.content.ClipData.newPlainText(label, text)
                                 clip.description.extras = android.os.PersistableBundle().apply {
@@ -515,7 +523,7 @@ fun PrivateCloudScreen(
 
     if (showLogoutConfirm) {
         CloudForm(
-            title = "确认退出私人云",
+            title = "确认退出私人云？",
             onDismissRequest = { showLogoutConfirm = false },
             confirmLabel = "退出",
             isDanger = true,
@@ -523,7 +531,7 @@ fun PrivateCloudScreen(
             submit = { onLogout() },
         ) {
             Text(
-                "本地音乐、喜欢与歌单会保留。",
+                "歌曲和歌单保留。\n冲突副本和合并前清单会清除，需要的请先恢复。\n同步设置会重置。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = c.inkSecondary,
             )
@@ -667,7 +675,7 @@ private fun CloudForm(
     ) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             content()
-            error?.let { Text(it, color = CloudyTheme.colors.danger, modifier = Modifier.padding(top = 8.dp)) }
+            error?.let { Text(it, fontSize = CloudyType.Secondary, lineHeight = 19.sp, color = CloudyTheme.colors.danger, modifier = Modifier.padding(top = 8.dp)) }
         }
     }
 }
@@ -940,9 +948,7 @@ private fun SectionHeader(text: String, trailing: (@Composable () -> Unit)? = nu
 internal fun ConnectedCloudIdentity(
     ui: MainUiState,
     confirmed: Boolean,
-    busy: Boolean,
     statusLastSync: Long,
-    syncAction: () -> Unit,
 ) {
     val c = CloudyTheme.colors
     val profile = ui.accountProfile
@@ -988,14 +994,6 @@ internal fun ConnectedCloudIdentity(
                 )
             }
         }
-        Spacer(Modifier.height(12.dp))
-        CloudyPrimaryButton(
-            label = if (ui.isSyncing || busy) "处理中…" else if (confirmed) "立即双向同步" else "预览合并",
-            icon = CloudyIcons.Refresh,
-            enabled = !ui.isSyncing && !busy,
-            onClick = syncAction,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        )
     }
 }
 
@@ -1106,14 +1104,10 @@ internal fun ConnectedCloudCopies(
             }
         }
     } else {
-        GroupSheet(record.title.ifBlank { "冲突副本" }, close, subtitle = record.detail()) {
-            GroupCard {
-                GroupRow("预览", onClick = { close(); onPreview(record) })
-                GroupRow(if (record.resolved) "再次恢复" else "恢复为新歌单", chevron = false, divider = true,
-                    onClick = { close(); onRestore(record) })
-                GroupRow("不再保留…", titleColor = c.dangerInk, chevron = false, divider = true,
-                    onClick = { close(); onDiscard(record) })
-            }
+        CloudyMenuSheet(expanded = true, onDismissRequest = close, title = record.title.ifBlank { "冲突副本" }, subtitle = record.detail()) {
+            CloudyMenuItem("预览", CloudyIcons.Info, onClick = { close(); onPreview(record) })
+            CloudyMenuItem(if (record.resolved) "再次恢复" else "恢复为新歌单", CloudyIcons.PlaylistAdd, onClick = { close(); onRestore(record) })
+            CloudyMenuItem("不再保留…", CloudyIcons.Trash, isDanger = true, onClick = { close(); onDiscard(record) })
         }
     }
 }
@@ -1164,40 +1158,18 @@ internal fun ConnectedCloudApprovals(
 @Composable
 internal fun ConnectedCloudAccount(
     ui: MainUiState,
-    busy: Boolean,
     onNickname: () -> Unit,
     onPassword: () -> Unit,
-    onSwitchServer: suspend () -> String?,
     onLogoutRequest: () -> Unit,
 ) {
     val c = CloudyTheme.colors
     val profile = ui.accountProfile
-    val device = ui.cloudDevice ?: return
-    var switching by remember(device, ui.cloudVersion) { mutableStateOf(false) }
-    val canSwitch = !ui.isSyncing && !ui.isCloudBusy && !busy
-    if (switching) {
-        CloudForm(
-            title = "切换服务器？",
-            subtitle = displayBase(device.base),
-            onDismissRequest = { switching = false },
-            confirmLabel = "退出并切换",
-            isDanger = true,
-            validation = if (canSwitch) null else "正在处理私人云请求，请稍后重试",
-            submit = onSwitchServer,
-        ) {
-            Text(
-                "歌曲和歌单保留。\n冲突副本和本次连接的合并前清单会清除，需要的请先恢复。\n同步设置会重置。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.inkPrimary,
-            )
-        }
-    }
+    if (ui.cloudDevice == null) return
     Column {
         SectionHeader("账号")
         GroupCard(horizontalMargin = 0.dp) {
             GroupRow("修改昵称", value = profile?.nickname, onClick = onNickname)
             GroupRow(if (profile?.hasPassword == true) "修改密码" else "补设密码", onClick = onPassword, divider = true)
-            GroupRow("切换服务器", onClick = { switching = true }, enabled = canSwitch, divider = true)
             GroupRow("退出私人云", titleColor = c.dangerInk, chevron = false, onClick = onLogoutRequest, divider = true)
         }
     }
@@ -1216,6 +1188,7 @@ internal fun ConnectedCloudDevices(
     onRemoveDevice: (String) -> Unit,
     onGenerateDeviceInvite: () -> Unit,
     onQuota: () -> Unit,
+    onRefresh: () -> Unit,
 ) {
     val c = CloudyTheme.colors
     val profile = ui.accountProfile
@@ -1238,6 +1211,7 @@ internal fun ConnectedCloudDevices(
     val count = profile?.deviceCount ?: ui.myDevices.size
     Column {
         SectionHeader(if (limit > 0) "我的设备 $count / $limit" else "我的设备 $count") {
+            PlainIconButton(CloudyIcons.Refresh, "刷新状态", onRefresh, tint = c.inkSecondary, iconSize = 20.dp)
             androidx.compose.material3.TextButton(onClick = onGenerateDeviceInvite, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("＋ 添加新设备", color = c.accentInk, fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold)
             }
@@ -1278,18 +1252,16 @@ internal fun ConnectedCloudDevices(
     }
 
     ui.myDevices.firstOrNull { it.hash == menuFor && it.hash !in ui.removingDevices }?.let { dev ->
-        GroupSheet(dev.name.ifBlank { "未命名设备" }, { menuFor = null }) {
-            GroupCard {
-                GroupRow("改名", chevron = false, onClick = {
+        CloudyMenuSheet(expanded = true, onDismissRequest = { menuFor = null }, title = dev.name.ifBlank { "未命名设备" }) {
+            CloudyMenuItem("改名", CloudyIcons.Edit, onClick = {
+                menuFor = null
+                onRename(dev.hash, dev.name)
+            })
+            if (!dev.current && profile?.allowSelfRemove != false) {
+                CloudyMenuItem("移除授权…", CloudyIcons.Trash, isDanger = true, onClick = {
                     menuFor = null
-                    onRename(dev.hash, dev.name)
+                    removal = DeviceRemoval(dev)
                 })
-                if (!dev.current && profile?.allowSelfRemove != false) {
-                    GroupRow("移除授权…", titleColor = c.dangerInk, chevron = false, divider = true, onClick = {
-                        menuFor = null
-                        removal = DeviceRemoval(dev)
-                    })
-                }
             }
         }
     }

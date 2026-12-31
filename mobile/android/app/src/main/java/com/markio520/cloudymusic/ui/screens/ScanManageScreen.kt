@@ -2,6 +2,7 @@
 
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -134,7 +135,7 @@ fun ScanManageScreen(
             item(key = "head") {
                 Column {
                     PageTopBar(onBack = onBack)
-                    PageTitle("本地与扫描")
+                    PageTitle("扫描管理")
                 }
             }
 
@@ -337,7 +338,7 @@ fun ScanManageScreen(
                     path.contains(query, ignoreCase = true) && !LibraryManager.isFolderExcluded(path, config.excludedFolders)
                 }
             }
-            if (choices == null || losslessCount == null) Text("正在查找文件夹…", color = c.inkSecondary)
+            if (choices == null || losslessCount == null) Text("正在查找文件夹…", fontSize = CloudyType.Secondary, lineHeight = 19.sp, color = c.inkSecondary)
             LazyColumn(Modifier.weight(1f, fill = false)) {
                 items(choices.orEmpty(), key = { it.first }, contentType = { "folder" }) { (path, count) ->
                     val picked = path in excludedPicks
@@ -372,7 +373,7 @@ fun ScanManageScreen(
                 "最小文件大小（KB）", input, { sizeInput = it.filter(Char::isDigit) }, "KB",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
-            Text("以 KB 为单位，填 0 表示不限。无法获取大小的文件会保留。", color = c.inkSecondary)
+            Text("以 KB 为单位，填 0 表示不限。无法获取大小的文件会保留。", fontSize = CloudyType.Secondary, lineHeight = 19.sp, color = c.inkSecondary)
         }
     }
 

@@ -1,17 +1,13 @@
 package com.markio520.cloudymusic.ui.screens
 
 import androidx.compose.material3.Text
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import com.markio520.cloudymusic.R
@@ -32,6 +28,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.markio520.cloudymusic.playback.SleepTimerState
 import com.markio520.cloudymusic.ui.components.CloudySheet
+import com.markio520.cloudymusic.ui.components.SheetCard
+import com.markio520.cloudymusic.ui.theme.CloudyType
 import com.markio520.cloudymusic.ui.player.SleepTimerPanelContent
 import com.markio520.cloudymusic.widget.LargeCloudyWidgetProvider
 import com.markio520.cloudymusic.widget.MediumCloudyWidgetProvider
@@ -97,28 +95,30 @@ fun WidgetPickerSheet(onDismiss: () -> Unit, onUnsupported: () -> Unit) {
     val context = LocalContext.current
     CloudySheet(onDismiss = onDismiss) {
         val c = CloudyTheme.colors
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("添加桌面小组件", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = c.inkPrimary)
-            widgetChoices.forEachIndexed { index, (label, provider) ->
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.hoverVeil)
-                        .clickable {
-                            if (!requestPinWidget(context, provider)) onUnsupported()
-                            onDismiss()
-                        }.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.width(114.dp), contentAlignment = Alignment.CenterStart) {
-                        Image(
-                            painter = painterResource(widgetPreviews[index]),
-                            contentDescription = null,
-                            modifier = Modifier.size(if (index == 0) 70.dp else 100.dp, 46.dp),
-                        )
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text("添加桌面小组件", Modifier.padding(start = 4.dp, bottom = 12.dp), fontSize = CloudyType.DialogTitle, fontWeight = FontWeight.Bold, color = c.inkPrimary)
+            SheetCard(widgetChoices.mapIndexed { index, (label, provider) ->
+                {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable {
+                                if (!requestPinWidget(context, provider)) onUnsupported()
+                                onDismiss()
+                            }.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.width(114.dp), contentAlignment = Alignment.CenterStart) {
+                            Image(
+                                painter = painterResource(widgetPreviews[index]),
+                                contentDescription = null,
+                                modifier = Modifier.size(if (index == 0) 70.dp else 100.dp, 46.dp),
+                            )
+                        }
+                        Text(label, fontSize = CloudyType.Body, color = c.inkPrimary, modifier = Modifier.weight(1f))
+                        Text("添加", fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.accentInk)
                     }
-                    Text(label, fontSize = 15.sp, color = c.inkPrimary, modifier = Modifier.weight(1f))
-                    Text("添加", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.accentInk)
                 }
-            }
+            })
         }
     }
 }

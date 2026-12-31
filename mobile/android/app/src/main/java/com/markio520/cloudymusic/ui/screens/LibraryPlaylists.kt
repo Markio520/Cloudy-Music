@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.PlaylistSort
 import com.markio520.cloudymusic.ui.components.CloudyDialog
@@ -46,10 +47,20 @@ import com.markio520.cloudymusic.ui.components.CloudyTextField
 import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.ReorderHandle
 import com.markio520.cloudymusic.ui.components.ReorderState
+import com.markio520.cloudymusic.ui.components.SortLabel
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.markio520.cloudymusic.ui.components.reorderRow
 import com.markio520.cloudymusic.ui.theme.CloudyCorners
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
 import com.markio520.cloudymusic.ui.theme.CloudyType
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.markio520.cloudymusic.ui.components.SortSheetHeader
+import com.markio520.cloudymusic.ui.components.SortRow
+import com.markio520.cloudymusic.ui.components.SortDivider
+import com.markio520.cloudymusic.ui.components.SortActionRow
+import com.markio520.cloudymusic.ui.components.CloudySheet
 
 /** Dialog state for creating / renaming / deleting playlists (moved here from 我的). */
 @Stable
@@ -102,6 +113,22 @@ fun LazyListScope.libraryPlaylistItems(
         return
     }
     val (created, imported) = groups
+    val totalPlaylists = created.size + imported.size
+    item(key = "pl_toolbar") {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 20.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.material3.Text(
+                text = "$totalPlaylists 个歌单",
+                modifier = Modifier.weight(1f),
+                fontSize = CloudyType.Secondary,
+                color = CloudyTheme.colors.inkSecondary,
+            )
+            // Moved here from the 「我创建的」 header (design note): sorts 我创建的 and 导入的 together.
+            if (totalPlaylists > 1) PlaylistSortButton(sort, onSort, onReorder)
+        }
+    }
     item(key = "pl_favorites") {
         PlaylistEntryRow(
             title = "我喜欢的音乐",
@@ -114,7 +141,6 @@ fun LazyListScope.libraryPlaylistItems(
     }
     item(key = "pl_created_header") {
         PlaylistGroupHeader("我创建的 · ${created.size}") {
-            if (created.size + imported.size > 1) PlaylistSortButton(sort, onSort, onReorder)
             // Small + (owner request): replaces the former 「新建歌单…」 row.
             HeaderButton(CloudyIcons.Add, "新建歌单") { edit.creating = true }
         }
@@ -160,19 +186,27 @@ private fun HeaderButton(icon: ImageVector, label: String, onClick: () -> Unit) 
 private fun PlaylistSortButton(sort: PlaylistSort, onSort: (PlaylistSort) -> Unit, onReorder: (Boolean) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        HeaderButton(CloudyIcons.Sort, "歌单排序，当前${sort.label}") { open = true }
-        CloudyMenuSheet(expanded = open, onDismissRequest = { open = false }, title = "歌单操作") {
-            PlaylistSort.entries.forEach { choice ->
-                CloudyMenuItem(label = choice.label, icon = CloudyIcons.Sort, selected = choice == sort, onClick = {
+        SortLabel(
+            text = sort.label,
+            onClick = { open = true },
+            modifier = Modifier.semantics { contentDescription = "歌单排序，当前${sort.label}" },
+        )
+        if (open) CloudySheet(onDismiss = { open = false }) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 14.dp)) {
+                SortSheetHeader("歌单排序")
+                PlaylistSort.entries.forEach { choice ->
+                    SortRow(choice.label, choice == sort, onClick = {
+                        open = false
+                        if (choice != sort) onSort(choice)
+                    })
+                }
+                SortDivider()
+                SortActionRow("调整顺序") {
                     open = false
-                    onSort(choice)
-                })
+                    onSort(PlaylistSort.MANUAL)
+                    onReorder(true)
+                }
             }
-            CloudyMenuItem(label = "调整顺序", icon = CloudyIcons.Edit, onClick = {
-                open = false
-                onSort(PlaylistSort.MANUAL)
-                onReorder(true)
-            })
         }
     }
 }
@@ -252,11 +286,28 @@ private fun PlaylistRow(
             IconButton(onClick = { menu = true }) {
                 Icon(CloudyIcons.MoreV, contentDescription = "歌单操作", tint = c.inkMuted, modifier = Modifier.size(20.dp))
             }
-            CloudyMenuSheet(expanded = menu, onDismissRequest = { menu = false }, title = "歌单操作") {
-                CloudyMenuItem(label = "打开歌单", icon = CloudyIcons.PlaylistPlay, onClick = {
-                    menu = false
-                    onOpenPlaylist(pl)
-                })
+            CloudyMenuSheet(
+                expanded = menu,
+                onDismissRequest = { menu = false },
+                header = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CoverArt(coverUri = pl.coverUri, size = 48.dp, cornerRadius = CloudyCorners.Small, seed = pl.id)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                pl.name,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text("${pl.trackCount} 首", fontSize = CloudyType.Secondary, color = c.inkSecondary)
+                        }
+                    }
+                },
+            ) {
+                // Tapping the whole row already opens the playlist (1 tap); no redundant 「打开歌单」 row here.
                 if (onPinPlaylist != null) {
                     CloudyMenuItem(label = "固定到桌面", icon = CloudyIcons.PushPin, onClick = {
                         menu = false

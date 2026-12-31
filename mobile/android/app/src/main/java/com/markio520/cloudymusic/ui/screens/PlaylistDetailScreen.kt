@@ -1,16 +1,15 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.compose.ui.unit.sp
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.sideInsets
 import com.markio520.cloudymusic.ui.components.staggerIn
 import com.markio520.cloudymusic.ui.components.rememberStaggerGate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import com.markio520.cloudymusic.model.ListSort
 import com.markio520.cloudymusic.model.sortedForView
-import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.components.SwipeSongRow
 import com.markio520.cloudymusic.data.stats.TrackPlayStats
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +62,18 @@ import com.markio520.cloudymusic.model.PlaylistItem
 import com.markio520.cloudymusic.model.PlaylistRemoveUndo
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.components.CloudyDialog
+import com.markio520.cloudymusic.ui.components.SheetCard
+import com.markio520.cloudymusic.ui.components.CloudySheet
+import com.markio520.cloudymusic.ui.components.SortActionRow
+import com.markio520.cloudymusic.ui.components.SortDivider
+import com.markio520.cloudymusic.ui.components.SortRow
+import com.markio520.cloudymusic.ui.components.SortSheetHeader
+import com.markio520.cloudymusic.ui.components.playingTint
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.CloudyMenuDivider
 import com.markio520.cloudymusic.ui.components.CloudyMenuItem
@@ -71,6 +82,9 @@ import com.markio520.cloudymusic.ui.components.CoverArt
 import com.markio520.cloudymusic.ui.components.EmptyStateView
 import com.markio520.cloudymusic.ui.components.IndexedTrackRow
 import com.markio520.cloudymusic.ui.theme.CloudyTheme
+import com.markio520.cloudymusic.ui.theme.CloudyCorners
+import com.markio520.cloudymusic.ui.components.cssShadow
+import com.markio520.cloudymusic.ui.components.CloudyShadows
 import com.markio520.cloudymusic.ui.VirtualCollection
 import androidx.compose.foundation.lazy.LazyListState
 import com.markio520.cloudymusic.ui.components.BarIconButton
@@ -84,12 +98,9 @@ import com.markio520.cloudymusic.ui.components.DetailTopBar
 import com.markio520.cloudymusic.ui.components.DetailTopBarHeight
 import com.markio520.cloudymusic.ui.components.PlayAllBar
 import com.markio520.cloudymusic.ui.components.TrackRow
-import com.markio520.cloudymusic.ui.components.TrackRowPadding
 import com.markio520.cloudymusic.ui.components.formatTotalLength
 import com.markio520.cloudymusic.ui.components.rememberCollapsedTitle
 import com.markio520.cloudymusic.ui.theme.CloudyType
-
-private enum class PlaylistMenu { MAIN, EDIT, MANAGE, EXPORT }
 
 internal fun playlistTransferTargets(sourceId: String, playlists: List<PlaylistItem>): List<PlaylistItem> {
     if (sourceId.isBlank() || playlists.none { it.id == sourceId }) return emptyList()
@@ -136,6 +147,24 @@ internal fun playlistRows(sorted: List<TrackItem>, query: String): PlaylistRows 
 
 private data class PlaylistTransfer(val moving: Boolean, val songs: List<TrackItem>)
 
+/** One cell of the four-across grid at the top of the ⋯ menu. */
+@Composable
+private fun MenuTile(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
+    val c = CloudyTheme.colors
+    Column(
+        modifier
+            .heightIn(min = 72.dp)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
+    ) {
+        Icon(icon, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(22.dp))
+        Text(label, fontSize = CloudyType.Secondary, color = c.inkPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2)
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun PlaylistDetailScreen(
     playlist: PlaylistItem?,
@@ -191,6 +220,7 @@ fun PlaylistDetailScreen(
     playStats: StateFlow<Map<String, TrackPlayStats>>? = null,
 ) {
     val staggerGate = rememberStaggerGate()
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val c = CloudyTheme.colors
     val isEditable = playlist != null
     val title = playlist?.name ?: collection?.title ?: "歌单详情"
@@ -213,11 +243,13 @@ fun PlaylistDetailScreen(
     var showDescDialog by rememberSaveable { mutableStateOf(false) }
     var descText by rememberSaveable(playlistMeta?.description) { mutableStateOf(playlistMeta?.description.orEmpty()) }
     var adding by rememberSaveable(playlist?.id) { mutableStateOf(false) }
+    // Set below, once the list state exists.
+    var leaveReorder: () -> Unit = { reorderMode = false }
     // The top arrow and system Back both leave selection/reordering before closing the filter.
     val leaveModeOrPage = {
         when {
             batchState.active -> batchState = batchState.exit()
-            reorderMode -> reorderMode = false
+            reorderMode -> leaveReorder()
             showSearch -> {
                 showSearch = false
                 filterQuery = ""
@@ -227,7 +259,6 @@ fun PlaylistDetailScreen(
     }
     androidx.activity.compose.BackHandler(enabled = showSearch || reorderMode || batchState.active, onBack = leaveModeOrPage)
     var showMoreMenu by rememberSaveable { mutableStateOf(false) }
-    var menu by rememberSaveable { mutableStateOf(PlaylistMenu.MAIN) }
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var renameText by rememberSaveable(title) { mutableStateOf(title) }
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
@@ -260,6 +291,11 @@ fun PlaylistDetailScreen(
     // A pending projection has only a header. Never let it clamp a restored filtered position.
     val listState = if (rows == null) remember { LazyListState() } else filteredState ?: normalState
     val scope = rememberCoroutineScope()
+    leaveReorder = {
+        // The header returns above the first song; keep it in view if the list was at its top.
+        if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) listState.requestScrollToItem(0)
+        reorderMode = false
+    }
     val playingIndex = remember(rows, currentPlayingKey) {
         if (currentPlayingKey == null) -1 else visibleTracks.indexOfFirst { it.identityKey == currentPlayingKey }
     }
@@ -278,22 +314,36 @@ fun PlaylistDetailScreen(
         }
     } else subtitle
     val canReorder = tracks.size >= 2 && onMoveTrack != null && (isEditable || onSaveOrder != null)
+    // The play bar is hidden while reordering or multi-selecting, else it stays pinned under the top bar.
+    val showPlayBar = visibleTracks.isNotEmpty() && !reorderMode && !batchState.active
+    // Search, header, undo and the gap above the bar come before it.
+    val playBarIndex = (if (showSearch) 1 else 0) + 1 + (if (hasUndo) 1 else 0) + 1
+    val playBarStuck by remember(listState, playBarIndex) {
+        androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex >= playBarIndex }
+    }
+    val backdropAlpha by androidx.compose.animation.core.animateFloatAsState(
+        if (collapsed || reorderMode) 0f else 1f,
+        com.markio520.cloudymusic.ui.components.Motion.tween(com.markio520.cloudymusic.ui.components.Motion.MEDIUM),
+        label = "playlistBackdrop",
+    )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.background),
     ) {
-        BlurredCoverBackdrop(coverUri = coverUri.ifBlank { headerCovers.firstOrNull().orEmpty() }, height = 344.dp, alpha = 0.55f)
+        BlurredCoverBackdrop(coverUri = coverUri.ifBlank { headerCovers.firstOrNull().orEmpty() }, height = 344.dp, alpha = 0.55f,
+            modifier = Modifier.graphicsLayer { alpha = backdropAlpha })
 
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding().sideInsets()
+                // Padding, not contentPadding: the pinned play bar sticks right under the top bar.
+                .padding(top = DetailTopBarHeight)
                 .imePadding(),
             contentPadding = PaddingValues(
-                top = DetailTopBarHeight,
                 bottom = bottomContentPadding + if (batchState.active) com.markio520.cloudymusic.ui.components.BatchActionBarSpace else 0.dp,
             ),
         ) {
@@ -345,26 +395,26 @@ fun PlaylistDetailScreen(
             }
 
             // Header (design 15): cover mosaic 132 + title 20 + meta + folded description.
-            item(key = "pd_header") {
-                DetailHeader(
-                    title = title,
-                    onTitleClick = if (isEditable && onRenamePlaylist != null) ({
-                        renameText = title
-                        showRenameDialog = true
-                    }) else null,
-                    onCoverClick = if (playlist != null && onPickCustomCover != null) ({ onPickCustomCover(playlist.id) }) else null,
-                    cover = { coverSize ->
-                        val custom = playlistMeta?.customCoverUri?.takeIf { it.isNotBlank() }
-                        if (custom != null || headerCovers.size < 4) {
-                            CoverArt(coverUri = custom ?: coverUri, size = coverSize, cornerRadius = 0.dp, seed = title)
-                        } else {
-                            CoverMosaic(covers = headerCovers, size = coverSize, cornerRadius = 0.dp, seed = title)
-                        }
-                    },
-                    meta = metaLine,
-                    description = playlistMeta?.description,
-                )
-            }
+            if (!reorderMode) item(key = "pd_header") {
+                    DetailHeader(
+                        title = title,
+                        onTitleClick = if (isEditable && onRenamePlaylist != null) ({
+                            renameText = title
+                            showRenameDialog = true
+                        }) else null,
+                        onCoverClick = if (playlist != null && onPickCustomCover != null) ({ onPickCustomCover(playlist.id) }) else null,
+                        cover = { coverSize ->
+                            val custom = playlistMeta?.customCoverUri?.takeIf { it.isNotBlank() }
+                            if (custom != null || headerCovers.size < 4) {
+                                CoverArt(coverUri = custom ?: coverUri, size = coverSize, cornerRadius = 0.dp, seed = title)
+                            } else {
+                                CoverMosaic(covers = headerCovers, size = coverSize, cornerRadius = 0.dp, seed = title)
+                            }
+                        },
+                        meta = metaLine,
+                        description = playlistMeta?.description,
+                    )
+                }
 
             if (hasUndo) {
                 item(key = "pd_undo") {
@@ -406,27 +456,22 @@ fun PlaylistDetailScreen(
             }
 
             val addEntry = addEntry(isEditable, tracks.size, reorderMode)
-            // One action bar: ▶ 播放全部 left, small icons right; 调序 / 多选 live in ⋯ (design 15).
-            if (visibleTracks.isNotEmpty()) item(key = "pd_play_all") {
-                PlayAllBar(
-                    count = if (filterQuery.isBlank()) null else visibleTracks.size,
-                    label = if (filterQuery.isBlank()) "播放全部" else "播放结果",
-                    onPlayAll = { onPlayTracks(visibleTracks, 0) },
-                    modifier = Modifier.padding(top = 16.dp, bottom = 6.dp),
-                ) {
-                    if (reorderMode) {
-                        Text(
-                            text = "完成调序",
-                            fontSize = CloudyType.Action,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.accentInk,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { reorderMode = false }
-                                .heightIn(min = 48.dp).wrapContentHeight()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                        )
-                    } else {
+            // One action bar: ▶ 播放全部 and 随机播放 left, small icons right; 调序 / 多选 live in ⋯ (design 15).
+            // Hidden while reordering or multi-selecting, so it never collides with 下载选中的.
+            if (showPlayBar) {
+                item(key = "pd_play_gap") { Spacer(Modifier.height(16.dp)) }
+                stickyHeader(key = "pd_play_all") {
+                    PlayAllBar(
+                        count = if (filterQuery.isBlank()) null else visibleTracks.size,
+                        label = if (filterQuery.isBlank()) "播放全部" else "播放结果",
+                        onPlayAll = { onPlayTracks(visibleTracks, 0) },
+                        onShuffle = { onPlayTracks(visibleTracks.shuffled(), 0) },
+                        height = 48.dp,
+                        modifier = if (playBarStuck) Modifier.background(c.background).drawBehind {
+                            val y = size.height - 0.5.dp.toPx()
+                            drawLine(c.hairline, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx())
+                        } else Modifier,
+                    ) {
                         if (addEntry == AddEntry.BAR) {
                             BarIconButton(
                                 icon = CloudyIcons.Add,
@@ -435,12 +480,6 @@ fun PlaylistDetailScreen(
                                 onClick = { adding = true },
                             )
                         }
-                        BarIconButton(
-                            icon = CloudyIcons.Shuffle,
-                            contentDescription = "随机播放",
-                            tint = c.inkSecondary,
-                            onClick = { onPlayTracks(visibleTracks.shuffled(), 0) },
-                        )
                         if (onBatchDownload != null) {
                             BarIconButton(
                                 icon = CloudyIcons.Download,
@@ -451,6 +490,7 @@ fun PlaylistDetailScreen(
                         }
                     }
                 }
+                item(key = "pd_play_tail") { Spacer(Modifier.height(6.dp)) }
             }
             if (rows == null) {
                 items(3) { com.markio520.cloudymusic.ui.components.TrackRowSkeleton() }
@@ -464,7 +504,16 @@ fun PlaylistDetailScreen(
                 }
             } else {
                 if (reorder != null) itemsIndexed(reorder.items, key = { _, row -> row.first }, contentType = { _, _ -> "reorder" }) { idx, (key, track) ->
-                    Row(reorderRow(reorder, key), verticalAlignment = Alignment.CenterVertically) {
+                    val dragged = reorder.draggedKey == key
+                    val draggedLook = if (dragged) {
+                        Modifier
+                            .cssShadow(androidx.compose.ui.graphics.RectangleShape, CloudyShadows.Tile)
+                            .background(if (c.isDark) c.surface.compositeOver(c.background) else androidx.compose.ui.graphics.Color.White)
+                    } else Modifier
+                    Row(
+                        reorderRow(reorder, key, draggedAlpha = 1f).then(draggedLook).playingTint(track.identityKey == currentPlayingKey, c.accent),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         IndexedTrackRow(
                             index = idx,
                             track = track,
@@ -476,13 +525,15 @@ fun PlaylistDetailScreen(
                             showCover = true,
                             showArtist = true,
                             modifier = Modifier.weight(1f),
+                            tinted = false,
                         )
                         ReorderHandle(reorder, key, Modifier.padding(end = 8.dp))
                     }
                 } else itemsIndexed(visibleTracks, key = { idx, _ -> rowKeys[idx] }, contentType = { _, _ -> "song" }) { idx, track ->
                     val checked = track.identityKey in batchState.selectedKeys
                     Row(
-                        modifier = Modifier.fillMaxWidth().staggerIn(staggerGate, idx),
+                        modifier = Modifier.fillMaxWidth().staggerIn(staggerGate, idx)
+                            .background(if (checked && batchState.active) c.accent.copy(alpha = 0.05f) else androidx.compose.ui.graphics.Color.Transparent),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (batchState.active) {
@@ -493,7 +544,7 @@ fun PlaylistDetailScreen(
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
-                            val rowPadding = if (batchState.active) PaddingValues(start = 4.dp, end = 6.dp) else TrackRowPadding
+                            val rowPadding = if (batchState.active) PaddingValues(start = 4.dp, end = 6.dp) else PaddingValues(start = 20.dp) // ⋮ sits at the edge
                             val onRowClick = {
                                 if (batchState.active) batchState = batchState.toggle(track.identityKey)
                                 else onPlayRow(visibleTracks, idx)
@@ -526,6 +577,9 @@ fun PlaylistDetailScreen(
                                         batchState = if (batchState.active) batchState.selectRange(visibleTracks, track.identityKey)
                                         else batchState.toggle(track.identityKey)
                                     },
+                                    // Multi-select collapses ♡/⋮ so a tap near the checkbox never mis-hits them.
+                                    showRowActions = !batchState.active,
+                                    verticalPadding = 3.dp,
                                 )
                             }
                         }
@@ -566,145 +620,172 @@ fun PlaylistDetailScreen(
         }
 
         DetailTopBar(
-            title = title,
-            collapsed = collapsed,
+            title = if (reorderMode) "调整顺序" else title,
+            collapsed = collapsed || reorderMode,
             onBack = leaveModeOrPage,
         ) {
             if (playingIndex >= 0) {
                 BarIconButton(CloudyIcons.Locate, "定位正在播放", {
-                    // Header + play-all bar plus optional search and undo rows.
-                    val before = 2 + (if (showSearch) 1 else 0) + (if (hasUndo) 1 else 0)
-                    scope.launch { listState.scrollToItem(before + playingIndex) }
+                    // Rows above the first song; the pinned play bar covers the top of the list.
+                    val before = (if (showSearch) 1 else 0) + (if (reorderMode) 0 else 1) +
+                        (if (hasUndo) 1 else 0) + (if (showPlayBar) 3 else 0)
+                    val pinned = if (showPlayBar) with(density) { 48.dp.roundToPx() } else 0
+                    scope.launch { listState.scrollToItem(before + playingIndex, -pinned) }
                 })
             }
-            BarIconButton(
-                icon = CloudyIcons.Search,
-                contentDescription = "搜索歌单内歌曲",
-                onClick = {
-                    reorderMode = false
-                    showSearch = !showSearch
-                    if (!showSearch) filterQuery = ""
-                },
-            )
-            Box {
+            if (reorderMode) {
+                // Reachable regardless of scroll position; the drag handle stays per-row, 三条杠 unchanged.
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { leaveReorder() }
+                        .heightIn(min = 48.dp)
+                        .padding(start = 4.dp, end = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (c.isDark) c.accent else c.accentInk)
+                            .heightIn(min = 36.dp)
+                            .padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "完成",
+                            fontSize = CloudyType.Action,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (c.isDark) c.accentOnSolid else androidx.compose.ui.graphics.Color.White,
+                        )
+                    }
+                }
+            } else {
                 BarIconButton(
-                    icon = CloudyIcons.More,
-                    contentDescription = "更多",
-                    onClick = { menu = PlaylistMenu.MAIN; showMoreMenu = true },
+                    icon = CloudyIcons.Search,
+                    contentDescription = "搜索歌单内歌曲",
+                    onClick = {
+                        showSearch = !showSearch
+                        if (!showSearch) filterQuery = ""
+                    },
                 )
-                CloudyMenuSheet(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }, title = "歌单操作") {
-                    @Composable
-                    fun action(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, value: String? = null, perform: () -> Unit) {
-                        CloudyMenuItem(label, icon, value = value, opensMore = value != null, onClick = { showMoreMenu = false; perform() })
-                    }
+                Box {
+                    BarIconButton(
+                        icon = CloudyIcons.More,
+                        contentDescription = "更多",
+                        onClick = { showMoreMenu = true },
+                    )
+                    // Flattened (design 精修 batch 2): four common actions across the top, then grouped rows;
+                    // 删除歌单 is last, and only 复制 M3U8 文本 stays nested, inside the 导出歌单 panel.
+                    CloudyMenuSheet(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }, title = "歌单操作", maxHeight = 720.dp) {
+                        @Composable
+                        fun action(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, value: String? = null, opensMore: Boolean = value != null, perform: () -> Unit) {
+                            CloudyMenuItem(label, icon, value = value, opensMore = opensMore, onClick = { showMoreMenu = false; perform() })
+                        }
 
-                    if (menu != PlaylistMenu.MAIN) {
-                        CloudyMenuItem("返回歌单操作", CloudyIcons.Back, onClick = { menu = PlaylistMenu.MAIN })
-                        CloudyMenuDivider()
-                    }
-                    when (menu) {
-                        PlaylistMenu.MAIN -> {
-                            if (canReorder) action(if (reorderMode) "完成调序" else "调整顺序", CloudyIcons.Sort) {
+                        val tiles = buildList<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>> {
+                            if (batchState.active || visibleTracks.isNotEmpty()) {
+                                add(Triple(if (batchState.active) "退出多选" else "多选", CloudyIcons.Select) {
+                                    batchState = if (batchState.active) batchState.exit() else batchState.enter()
+                                })
+                            }
+                            if (canReorder) add(Triple("调整顺序", CloudyIcons.Reorder) {
                                 filterQuery = ""
                                 showSearch = false
                                 batchState = batchState.exit()
+                                // Drag positions are positions of the saved order, so that is what has to be shown.
                                 sort = ListSort.SAVED
                                 descending = false
-                                reorderMode = !reorderMode
-                            }
-                            if (tracks.size >= 2 && !reorderMode) {
-                                val order = sort.label + if (descending) " · 倒序" else ""
-                                action("排序", CloudyIcons.Sort, order) { choosingSort = true }
-                            }
-                            if ((sort != ListSort.SAVED || descending) && filterQuery.isBlank() && rows != null && onSaveOrder != null) {
-                                action("按此顺序保存", CloudyIcons.Check) {
-                                    onSaveOrder(visibleTracks)
-                                    sort = ListSort.SAVED
-                                    descending = false
-                                }
-                            }
-                            if ((batchState.active || visibleTracks.isNotEmpty()) && !reorderMode) {
-                                action(if (batchState.active) "退出多选" else "多选", CloudyIcons.Select) {
-                                    batchState = if (batchState.active) batchState.exit() else batchState.enter()
-                                }
-                            }
+                                reorderMode = true
+                            })
                             if (onAppendAllToQueue != null && visibleTracks.isNotEmpty()) {
-                                action(if (filterQuery.isBlank()) "加入播放队尾" else "筛选结果加入播放队尾", CloudyIcons.QueueEnd) {
+                                add(Triple(if (filterQuery.isBlank()) "加入队尾" else "筛选结果加入队尾", CloudyIcons.QueueEnd) {
                                     onAppendAllToQueue(visibleTracks)
-                                }
+                                })
                             }
-                            if (isEditable && (onRenamePlaylist != null || onEditDescription != null ||
-                                    onPickCustomCover != null || onTogglePinPlaylist != null ||
-                                    onResetCover != null && !playlistMeta?.customCoverUri.isNullOrBlank())) {
-                                CloudyMenuDivider()
-                                CloudyMenuItem("编辑歌单", CloudyIcons.Edit, opensMore = true, onClick = { menu = PlaylistMenu.EDIT })
-                            }
-                            if (isEditable && (onDuplicatePlaylist != null || onDeletePlaylist != null ||
-                                    onMergePlaylist != null && tracks.isNotEmpty() || onDeduplicatePlaylist != null && tracks.size >= 2 ||
-                                    hasImportRecord && onOpenImportManage != null)) {
-                                CloudyMenuItem("管理歌单", CloudyIcons.Sliders, opensMore = true, onClick = { menu = PlaylistMenu.MANAGE })
-                            }
-                            if (tracks.isNotEmpty()) {
-                                CloudyMenuItem("导出与复制", CloudyIcons.Share, opensMore = true, onClick = { menu = PlaylistMenu.EXPORT })
-                            }
-                        }
-                        PlaylistMenu.EDIT -> if (playlist != null) {
-                            if (onRenamePlaylist != null) action("重命名歌单", CloudyIcons.Edit) {
-                                renameText = title
-                                showRenameDialog = true
-                            }
-                            if (onTogglePinPlaylist != null) {
+                            if (playlist != null && onTogglePinPlaylist != null) {
                                 val pinned = playlistMeta?.pinned == true
-                                action(if (pinned) "取消置顶" else "置顶歌单", CloudyIcons.Playlist) {
+                                add(Triple(if (pinned) "取消置顶" else "置顶", CloudyIcons.PushPin) {
                                     onTogglePinPlaylist(playlist.id, !pinned)
-                                }
-                            }
-                            if (onEditDescription != null) action("编辑歌单简介", CloudyIcons.Edit) {
-                                descText = playlistMeta?.description.orEmpty()
-                                showDescDialog = true
-                            }
-                            if (onPickCustomCover != null) action("自定义歌单封面", CloudyIcons.Picture) {
-                                onPickCustomCover(playlist.id)
-                            }
-                            if (onResetCover != null && !playlistMeta?.customCoverUri.isNullOrBlank()) {
-                                action("恢复默认封面", CloudyIcons.Refresh) { onResetCover(playlist.id) }
-                            }
-                        }
-                        PlaylistMenu.MANAGE -> if (playlist != null) {
-                            if (onDuplicatePlaylist != null) action("复制歌单", CloudyIcons.Copy) {
-                                onDuplicatePlaylist(playlist.id, "${playlist.name} 副本")
-                            }
-                            if (onMergePlaylist != null && tracks.isNotEmpty()) {
-                                action("合并到其他歌单", CloudyIcons.PlaylistAdd) {
-                                    transfer = PlaylistTransfer(moving = false, songs = tracks)
-                                }
-                            }
-                            if (onDeduplicatePlaylist != null && tracks.size >= 2) {
-                                action("清理重复歌曲", CloudyIcons.Trash) {
-                                    val repeats = com.markio520.cloudymusic.model.deduplicateTracks(tracks).removed.size
-                                    if (repeats > 0) dedupCount = repeats else onExportedNotice("歌单内没有重复歌曲")
-                                }
-                            }
-                            if (hasImportRecord && onOpenImportManage != null) {
-                                action("管理导入记录", CloudyIcons.Folder, perform = onOpenImportManage)
-                            }
-                            if (onDeletePlaylist != null) {
-                                CloudyMenuDivider()
-                                CloudyMenuItem("删除歌单", CloudyIcons.Trash, isDanger = true, onClick = {
-                                    showMoreMenu = false
-                                    showDeleteConfirm = true
                                 })
                             }
                         }
-                        PlaylistMenu.EXPORT -> {
-                            if (onRequestExportSheet != null && rows != null && tracks.isNotEmpty()) {
-                                action("导出歌单 (M3U8/CSV/JSON)", CloudyIcons.Share) {
-                                    onRequestExportSheet(title, tracks, visibleTracks, selectedOrdered)
+                        if (tiles.isNotEmpty()) {
+                            SheetCard(listOf({
+                                Row(Modifier.fillMaxWidth()) {
+                                    tiles.forEach { (label, icon, perform) ->
+                                        MenuTile(label, icon, Modifier.weight(1f)) { showMoreMenu = false; perform() }
+                                    }
                                 }
+                            }))
+                        }
+
+                        if (tracks.size >= 2) {
+                            val order = sort.label + if (descending) " · 倒序" else ""
+                            action("排序", CloudyIcons.Sort, order) { choosingSort = true }
+                        }
+                        CloudyMenuDivider()
+                        if (playlist != null && onRenamePlaylist != null) action("重命名歌单", CloudyIcons.Edit) {
+                            renameText = title
+                            showRenameDialog = true
+                        }
+                        if (playlist != null && onEditDescription != null) action("编辑简介", CloudyIcons.TextLines) {
+                            descText = playlistMeta?.description.orEmpty()
+                            showDescDialog = true
+                        }
+                        if (playlist != null && onPickCustomCover != null) {
+                            val canResetCover = onResetCover != null && !playlistMeta?.customCoverUri.isNullOrBlank()
+                            CloudyMenuItem(
+                                label = "更换封面",
+                                icon = CloudyIcons.Picture,
+                                onClick = { showMoreMenu = false; onPickCustomCover(playlist.id) },
+                                trailing = if (canResetCover) ({
+                                    Text(
+                                        text = "恢复默认封面",
+                                        fontSize = CloudyType.Secondary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.accentInk,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                                showMoreMenu = false
+                                                onResetCover?.invoke(playlist.id)
+                                            }
+                                            .heightIn(min = 36.dp).wrapContentHeight()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }) else null,
+                            )
+                        }
+                        CloudyMenuDivider()
+                        if (playlist != null && onDuplicatePlaylist != null) action("复制歌单", CloudyIcons.Copy) {
+                            onDuplicatePlaylist(playlist.id, "${playlist.name} 副本")
+                        }
+                        if (playlist != null && onMergePlaylist != null && tracks.isNotEmpty()) {
+                            action("合并到其他歌单", CloudyIcons.PlaylistAdd) {
+                                transfer = PlaylistTransfer(moving = false, songs = tracks)
                             }
-                            if (tracks.isNotEmpty()) action("复制完整歌单为 M3U8 文本", CloudyIcons.Copy) {
-                                onCopyM3u8(title, tracks)
+                        }
+                        if (playlist != null && onDeduplicatePlaylist != null && tracks.size >= 2) {
+                            // Not the trash can used for 删除.
+                            action("清理重复歌曲", CloudyIcons.Dedup) {
+                                val repeats = com.markio520.cloudymusic.model.deduplicateTracks(tracks).removed.size
+                                if (repeats > 0) dedupCount = repeats else onExportedNotice("歌单内没有重复歌曲")
                             }
+                        }
+                        if (hasImportRecord && onOpenImportManage != null) {
+                            action("管理导入记录", CloudyIcons.Folder, perform = onOpenImportManage)
+                        }
+                        if (onRequestExportSheet != null && rows != null && tracks.isNotEmpty()) {
+                            action("导出歌单", CloudyIcons.Share, opensMore = true) {
+                                onRequestExportSheet(title, tracks, visibleTracks, selectedOrdered)
+                            }
+                        }
+                        if (playlist != null && onDeletePlaylist != null) {
+                            CloudyMenuDivider()
+                            CloudyMenuItem("删除歌单", CloudyIcons.Trash, isDanger = true, onClick = {
+                                showMoreMenu = false
+                                showDeleteConfirm = true
+                            })
                         }
                     }
                 }
@@ -737,7 +818,7 @@ fun PlaylistDetailScreen(
         ) {
             LazyColumn(Modifier.weight(1f, fill = false)) {
                 if (targets.isEmpty()) {
-                    item { Text("没有其他歌单", color = c.inkSecondary) }
+                    item { Text("没有其他歌单", fontSize = CloudyType.Secondary, lineHeight = 19.sp, color = c.inkSecondary) }
                 } else if (target == null) {
                     item { Text("选择目标歌单", style = MaterialTheme.typography.bodyMedium, color = c.inkSecondary) }
                     itemsIndexed(targets, key = { _, item -> item.id }) { _, item ->
@@ -838,27 +919,31 @@ fun PlaylistDetailScreen(
     }
 
     if (choosingSort) {
-        CloudyDialog(docked = true,title = "排序", onDismissRequest = { choosingSort = false }, confirmLabel = "完成", dismissLabel = null, onConfirm = { choosingSort = false }) {
-            ListSort.entries.forEach { option ->
-                Row(
-                    Modifier.fillMaxWidth().selectable(sort == option, role = androidx.compose.ui.semantics.Role.RadioButton) {
+        // Picking applies and closes (the chosen row only closes); the direction button applies and stays.
+        CloudySheet(onDismiss = { choosingSort = false }) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 14.dp)) {
+                SortSheetHeader("排序", ascending = !descending, onToggle = { descending = !descending })
+                ListSort.entries.forEach { option ->
+                    SortRow(option.label, sort == option, onClick = {
                         // Picking by plays is asking for the most played.
                         if (sort != option) descending = option == ListSort.PLAY_COUNT
                         sort = option
-                    }.padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(option.label, Modifier.weight(1f), fontSize = CloudyType.Body, color = if (sort == option) c.accentInk else c.inkPrimary)
-                    if (sort == option) Icon(CloudyIcons.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
+                        choosingSort = false
+                    })
+                }
+                if ((sort != ListSort.SAVED || descending) && filterQuery.isBlank() && onSaveOrder != null) {
+                    SortDivider()
+                    SortActionRow("按此顺序保存") {
+                        // Not while the new order is still being worked out: it would save the old one.
+                        if (rows != null) {
+                            onSaveOrder(visibleTracks)
+                            sort = ListSort.SAVED
+                            descending = false
+                            choosingSort = false
+                        }
+                    }
                 }
             }
-            DesktopSegmentedControl(
-                items = listOf(false to "正序", true to "倒序"),
-                selected = descending,
-                onSelect = { descending = it },
-                fill = true,
-                modifier = Modifier.padding(top = 8.dp),
-            )
         }
     }
     if (adding) {

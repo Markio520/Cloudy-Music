@@ -2,12 +2,8 @@
 
 package com.markio520.cloudymusic.ui.screens
 
-import com.markio520.cloudymusic.ui.components.CloudyMenuItem
-import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
-import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
-import com.markio520.cloudymusic.ui.components.GroupRow
-import com.markio520.cloudymusic.ui.components.SheetCard
 import com.markio520.cloudymusic.ui.components.SheetTitleRow
+import com.markio520.cloudymusic.ui.components.DesktopSegmentedControl
 import com.markio520.cloudymusic.ui.components.CloudySheet
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -102,11 +98,11 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.markio520.cloudymusic.data.discovery.SearchNormalizer
 import com.markio520.cloudymusic.data.discovery.DiscoveryContext
 import com.markio520.cloudymusic.data.discovery.SearchQualityFilter
 import com.markio520.cloudymusic.data.discovery.SearchSortBy
@@ -119,7 +115,6 @@ import com.markio520.cloudymusic.model.SearchScope
 import com.markio520.cloudymusic.model.TrackItem
 import com.markio520.cloudymusic.ui.MainUiState
 import com.markio520.cloudymusic.ui.MusicPage
-import com.markio520.cloudymusic.ui.components.AlbumGalleryCard
 import com.markio520.cloudymusic.ui.components.AnimatedEqBars
 import com.markio520.cloudymusic.ui.components.CloudySecondaryButton
 import com.markio520.cloudymusic.ui.components.CoverArt
@@ -194,9 +189,13 @@ fun SearchScreen(
     }
 
     var sortBy by rememberSaveable { mutableStateOf(SearchSortBy.RELEVANCE) }
-    var qualityFilter by rememberSaveable { mutableStateOf(emptyList<SearchQualityFilter>()) }
+    // 音质 is single-select (精修 batch 2): picking several used to only count the widest one anyway.
+    var qualityFilter by rememberSaveable { mutableStateOf(SearchQualityFilter.ALL) }
     var sourceFilter by rememberSaveable { mutableStateOf(emptyList<SearchSourceFilter>()) }
     var typing by remember { mutableStateOf(false) }
+    var editingHistory by rememberSaveable { mutableStateOf(false) }
+    // The next words searched start a new list, not one still open for deleting.
+    LaunchedEffect(ui.searchHistory.isEmpty()) { if (ui.searchHistory.isEmpty()) editingHistory = false }
     val focus = LocalFocusManager.current
     val q = ui.searchQuery.trim()
     var showAllTracks by rememberSaveable(q, ui.searchScope) { mutableStateOf(false) }
@@ -214,12 +213,7 @@ fun SearchScreen(
         rememberProjection(q, SnapshotRef(discoveryContext), sortBy, qualityFilter, sourceFilter, debounceMs = 150L) {
             val result = SmartDiscoveryEngine.searchEnhanced(
                 query = q, context = discoveryContext, sortBy = sortBy,
-                // The quality labels are nested minimums. Their union is the least restrictive minimum.
-                qualityFilter = when {
-                    SearchQualityFilter.HIGH_QUALITY in qualityFilter -> SearchQualityFilter.HIGH_QUALITY
-                    SearchQualityFilter.LOSSLESS in qualityFilter -> SearchQualityFilter.LOSSLESS
-                    else -> qualityFilter.firstOrNull() ?: SearchQualityFilter.ALL
-                },
+                qualityFilter = qualityFilter,
                 sourceFilter = sourceFilter.singleOrNull() ?: SearchSourceFilter.ALL,
             )
             val rows = if (sourceFilter.size <= 1) result.tracks else result.tracks.filter { hit ->
@@ -243,7 +237,7 @@ fun SearchScreen(
         }
     } else null
     val enabledSourcesCount = remember(ui.sourcePacks) { ui.sourcePacks.count { it.enabled } }
-    val filtersActive = sortBy != SearchSortBy.RELEVANCE || qualityFilter.isNotEmpty() || sourceFilter.isNotEmpty()
+    val filtersActive = sortBy != SearchSortBy.RELEVANCE || qualityFilter != SearchQualityFilter.ALL || sourceFilter.isNotEmpty()
     val suggestions = if (typing && q.isNotEmpty()) {
         (ui.searchHistory.filter { it.contains(q, ignoreCase = true) } + local?.first?.suggestions.orEmpty())
             .filterNot { it.equals(q, ignoreCase = true) }.distinct().take(4)
@@ -321,15 +315,35 @@ fun SearchScreen(
                 }
                 return@LazyColumn
             }
-            // Sticky header: page title + plain search capsule with the funnel inside
-            // (designs 13 / 14). Painted with the page backdrop so it has no visible edge.
+            // Sticky header: page title (with the 范围 tabs + 漏斗 on it) + plain search capsule below
+            // (精修 batch 2, confirmed design C). Painted with the page backdrop so it has no visible edge.
             stickyHeader(key = "search_field") {
                 val statusTop = WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()
                 Column(Modifier.fillMaxWidth().mistHeaderBackground(c, statusTop)) {
                 if (onBack != null) PageTopBar(onBack)
-                PageTitle("搜索", modifier = Modifier.padding(top = if (onBack == null) 6.dp else 0.dp))
+                // 范围 tabs sit on the title row itself (精修 batch 2, confirmed design C): 1 tap to
+                // switch range instead of 3 (漏斗 -> 选范围 -> 完成), and they stay put while scrolling.
+                PageTitle(
+                    "搜索",
+                    // 标题行高度按方案 C 稿（ctl-s-c）。
+                    modifier = Modifier.padding(top = if (onBack == null) 15.dp else 0.dp),
+                    trailing = {
+                        SearchScopeTabs(scope = ui.searchScope, onSelect = onSelectScope)
+                        Spacer(Modifier.width(2.dp))
+                        SearchFilterMenu(
+                            scope = ui.searchScope,
+                            sortBy = sortBy,
+                            onSortBy = { sortBy = it },
+                            qualityFilter = qualityFilter,
+                            onQualityFilter = { qualityFilter = it },
+                            sourceFilter = sourceFilter,
+                            onSourceFilter = { sourceFilter = it },
+                            active = filtersActive,
+                        )
+                    },
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -385,22 +399,12 @@ fun SearchScreen(
                                 Icon(CloudyIcons.Close, contentDescription = "清空", tint = c.inkMuted, modifier = Modifier.size(17.dp))
                             }
                         }
-                        SearchFilterMenu(
-                            scope = ui.searchScope,
-                            onSelectScope = onSelectScope,
-                            sortBy = sortBy,
-                            onSortBy = { sortBy = it },
-                            qualityFilter = qualityFilter,
-                            onQualityFilter = { qualityFilter = it },
-                            sourceFilter = sourceFilter,
-                            onSourceFilter = { sourceFilter = it },
-                            active = ui.searchScope != SearchScope.ALL || filtersActive,
-                        )
                     }
                     // Online sources need an explicit search; local results update while typing.
+                    // Relabeled from the generic "搜索" now that 范围 is always visible in the title row.
                     if (q.isNotEmpty() && ui.searchScope != SearchScope.LOCAL) {
                         Text(
-                            text = if (ui.isSearching) "搜索中" else "搜索",
+                            text = if (ui.isSearching) "搜索中" else "搜在线",
                             fontSize = CloudyType.Action,
                             fontWeight = FontWeight.SemiBold,
                             color = if (canSubmit) c.accentInk else c.inkMuted,
@@ -457,12 +461,29 @@ fun SearchScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("最近搜索", fontSize = CloudyType.Secondary, fontWeight = FontWeight.SemiBold, color = c.inkSecondary)
-                            Box(
-                                Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClearHistory)
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text("清空", fontSize = CloudyType.Control, color = c.inkSecondary)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClearHistory)
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("清空", fontSize = CloudyType.Control, color = c.inkSecondary)
+                                }
+                                // 编辑/完成 (精修 batch 2, confirmed): deleting one entry is now 2 taps
+                                // (编辑 first, then that row's ×) instead of always showing a × per entry.
+                                Box(
+                                    Modifier.clip(CircleShape)
+                                        .clickable(role = Role.Button) { editingHistory = !editingHistory }
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        if (editingHistory) "完成" else "编辑",
+                                        fontSize = CloudyType.Control,
+                                        fontWeight = if (editingHistory) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (editingHistory) c.accentInk else c.inkSecondary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -474,6 +495,7 @@ fun SearchScreen(
                             ui.searchHistory.forEach { term ->
                                 HistoryChip(
                                     term = term,
+                                    showRemove = editingHistory,
                                     onClick = {
                                         onQueryChange(term)
                                         if (ui.searchScope != SearchScope.LOCAL) submit()
@@ -490,7 +512,6 @@ fun SearchScreen(
                     item(key = "browse_library") {
                         Column(Modifier.padding(top = 4.dp)) {
                             SearchSectionTitle("浏览曲库")
-                            Spacer(Modifier.height(4.dp))
                             Column(
                                 modifier = Modifier.padding(horizontal = 20.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -510,43 +531,9 @@ fun SearchScreen(
 
             } else {
                 val localResults = local?.first
-                // Scope banner (design 14): what was searched and whether anything left the device.
-                item(key = "scope_banner") {
-                    val localCount = localResults?.let { it.tracks.size + it.artists.size + it.albums.size + it.playlists.size + it.folders.size }
-                        ?.let { "$it 个结果" } ?: "正在搜索"
-                    Row(
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = when (ui.searchScope) {
-                                SearchScope.LOCAL -> "仅本地"
-                                SearchScope.ALL -> "本地 + 在线"
-                                SearchScope.REMOTE -> "仅在线"
-                            },
-                            fontSize = CloudyType.Badge,
-                            lineHeight = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.accentInk,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(c.accentSoft)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                        Text(
-                            text = when (ui.searchScope) {
-                                SearchScope.LOCAL -> "$localCount · 不会向在线音源发送"
-                                SearchScope.ALL -> localCount
-                                SearchScope.REMOTE -> "在线音源"
-                            },
-                            style = androidx.compose.material3.LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
-                            fontSize = CloudyType.Secondary,
-                            color = c.inkSecondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
+                // The old standalone "本地 + 在线 / N 个结果" banner is gone (精修 batch 2, confirmed
+                // design C): the range is already visible in the title-row tabs, and each section now
+                // carries its own count next to its heading instead of one line up top.
 
                 if (ui.searchScope != SearchScope.REMOTE && localResults != null) {
                     // After editing, keep related terms reachable without pushing the song rows down.
@@ -586,7 +573,7 @@ fun SearchScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 20.dp, end = 20.dp, top = 12.dp)
+                                    .padding(start = 20.dp, end = 20.dp, top = 8.dp)
                                     .clip(RoundedCornerShape(CloudyCorners.Pane))
                                     .background(c.surface)
                                     .border(0.5.dp, c.hairline, RoundedCornerShape(CloudyCorners.Pane))
@@ -595,7 +582,7 @@ fun SearchScreen(
                                         if (bestArtist != null) onOpenArtist(bestArtist.artist.name)
                                         else if (onOpenAlbumDetail != null) onOpenAlbumDetail(MusicPage.Album(bestAlbum!!.album))
                                     }
-                                    .padding(14.dp),
+                                    .padding(start = 14.dp, end = 9.dp, top = 14.dp, bottom = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 CoverArt(coverUri = cover, size = 64.dp, cornerRadius = if (bestArtist != null) 32.dp else CloudyCorners.Card, seed = name)
@@ -619,24 +606,29 @@ fun SearchScreen(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        // 40 -> 48dp touch target (精修 batch 2, confirmed): the icon itself is unchanged.
+                                        .size(48.dp)
                                         .clip(CircleShape)
-                                        .background(c.accent)
                                         .clickable(enabled = tracksOf.isNotEmpty()) { onResultUsed(); onPlayTracks(tracksOf, 0) },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(CloudyIcons.Play, contentDescription = "播放", tint = c.accentOnSolid, modifier = Modifier.size(22.dp))
+                                    Box(Modifier.size(40.dp).clip(CircleShape).background(c.accent), contentAlignment = Alignment.Center) {
+                                        Icon(CloudyIcons.Play, contentDescription = "播放", tint = c.accentOnSolid, modifier = Modifier.size(20.dp))
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // 歌曲: first three, 「全部 N」 expands (design 14).
+                    // 歌曲: first three, 「展开」 expands in place (design 14, split per 精修 batch 2: the
+                    // trailing number is a plain non-clickable count, only "展开 ⌄" itself is tappable).
                     item(key = "search_tracks_header") {
                         SearchSectionTitle(
                             text = "歌曲",
-                            more = if (localResults.tracks.size > 3 && !showAllTracks) "全部 ${localResults.tracks.size}" else null,
-                            onMore = { showAllTracks = true },
+                            count = localResults.tracks.size.takeIf { it > 0 }?.toString(),
+                            expandLabel = if (localResults.tracks.size > 3 && !showAllTracks) "展开" else null,
+                            onExpand = { showAllTracks = true },
+                            // 多选只留这一个入口（长按任意一行也能进）。
                             onSelect = enterBatch.takeIf { localResults.tracks.isNotEmpty() },
                         )
                     }
@@ -650,7 +642,7 @@ fun SearchScreen(
                             )
                             if (filtersActive) CloudySecondaryButton(
                                 "重置筛选", modifier = Modifier.padding(horizontal = 20.dp),
-                                onClick = { qualityFilter = emptyList(); sourceFilter = emptyList(); sortBy = SearchSortBy.RELEVANCE },
+                                onClick = { qualityFilter = SearchQualityFilter.ALL; sourceFilter = emptyList(); sortBy = SearchSortBy.RELEVANCE },
                             ) else Text(
                                 "试试更短的关键词，或输入歌手名", style = MaterialTheme.typography.bodyMedium,
                                 color = c.inkSecondary, modifier = Modifier.padding(horizontal = 20.dp),
@@ -689,14 +681,14 @@ fun SearchScreen(
                     // 专辑: 120dp cards in a row.
                     if (localResults.albums.isNotEmpty()) {
                         item(key = "search_albums") {
-                            SearchSectionTitle("专辑", more = "${localResults.albums.size} 张")
+                            SearchSectionTitle("专辑", count = "${localResults.albums.size}")
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 items(localResults.albums, key = { "salb_${it.album.key}" }) { hit ->
                                     val alb = hit.album
-                                    AlbumGalleryCard(
+                                    SearchAlbumBar(
                                         title = alb.title,
                                         subtitle = buildString {
                                             if (alb.year > 0) append("${alb.year} · ")
@@ -719,7 +711,8 @@ fun SearchScreen(
                                                 )
                                             }
                                         },
-                                        modifier = Modifier.width(120.dp),
+                                        // 一屏并排两张，多了左右滑。
+                                        modifier = Modifier.fillParentMaxWidth(0.4857f),
                                     )
                                 }
                             }
@@ -730,7 +723,7 @@ fun SearchScreen(
                     val otherArtists = localResults.artists.let { it.subList(minOf(1, it.size), it.size) }
                     if (otherArtists.isNotEmpty()) {
                         item(key = "search_artists") {
-                            SearchSectionTitle("歌手", more = "${localResults.artists.size} 位")
+                            SearchSectionTitle("歌手", count = "${localResults.artists.size}")
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -763,8 +756,9 @@ fun SearchScreen(
                             val more = localResults.playlists.size > 6 && !showAllPlaylists
                             SearchSectionTitle(
                                 text = "歌单",
-                                more = if (more) "全部 ${localResults.playlists.size}" else "${localResults.playlists.size} 个",
-                                onMore = if (more) ({ showAllPlaylists = true }) else null,
+                                count = "${localResults.playlists.size}",
+                                expandLabel = if (more) "展开" else null,
+                                onExpand = { showAllPlaylists = true },
                             )
                         }
                         items(if (showAllPlaylists) localResults.playlists else localResults.playlists.take(6), key = { "spl_${it.playlist.id}" }, contentType = { "playlist" }) { hit ->
@@ -795,7 +789,7 @@ fun SearchScreen(
                     // 文件夹
                     if (localResults.folders.isNotEmpty()) {
                         item(key = "search_folders") {
-                            SearchSectionTitle("文件夹", more = "${localResults.folders.size} 个")
+                            SearchSectionTitle("文件夹", count = "${localResults.folders.size}")
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -842,17 +836,21 @@ fun SearchScreen(
                     }
                 }
                 if (ui.searchScope != SearchScope.LOCAL && enabledSourcesCount > 0) {
+                    // 在线段标题：灰字是数量或状态（稿 2 / 2b），不能点。
                     item(key = "remote_header") {
                         SearchSectionTitle(
-                            when {
-                                ui.isSearching || remote == null -> "正在搜索在线音源"
-                                ui.searchError != null -> "在线搜索失败"
-                                !ui.submitted -> "在线音源"
-                                remoteTracks.isEmpty() -> "在线没有匹配歌曲"
-                                else -> "在线音源"
+                            "在线",
+                            count = when {
+                                ui.isSearching || remote == null -> "搜索中"
+                                !ui.searchError.isNullOrBlank() -> "搜索失败"
+                                !ui.submitted -> "未搜索"
+                                remoteTracks.isEmpty() -> "没有匹配歌曲"
+                                else -> "${remoteTracks.size}"
                             },
-                            more = if (remoteTracks.isNotEmpty() && !ui.isSearching) "${remoteTracks.size} 首" else null,
-                            onSelect = enterBatch.takeIf { remoteTracks.isNotEmpty() && !ui.isSearching },
+                            // 没有本地「歌曲」段时，多选入口放在这里。
+                            onSelect = enterBatch.takeIf {
+                                remoteTracks.isNotEmpty() && (ui.searchScope == SearchScope.REMOTE || localResults?.tracks.isNullOrEmpty())
+                            },
                         )
                     }
 
@@ -900,6 +898,7 @@ fun SearchScreen(
                                     onPlayNext = { onPlayNext(track) },
                                     onAddToPlaylist = { onRequestAddToPlaylist(track) },
                                     onMoreClick = onOpenTrackActions?.let { cb -> { cb(track) } },
+                                    highlight = { highlightAnnotated(it, SearchNormalizer.highlightRanges(it, q), c.accentInk) },
                                 )
                             }
                         }
@@ -943,12 +942,12 @@ private fun searchBrowseStats(tracks: List<TrackItem>, context: DiscoveryContext
 }
 
 @Composable
-private fun HistoryChip(term: String, onClick: () -> Unit, onRemove: () -> Unit) {
+private fun HistoryChip(term: String, showRemove: Boolean, onClick: () -> Unit, onRemove: () -> Unit) {
     val c = CloudyTheme.colors
     Row(
         Modifier.heightIn(min = 48.dp).drawBehind {
             // The capsule is drawn smaller than the 48dp touch area around it.
-            val inset = 4.dp.toPx()
+            val inset = 6.dp.toPx()
             val top = Offset(0f, inset)
             val area = Size(size.width, size.height - inset * 2)
             val round = CornerRadius(area.height / 2)
@@ -959,13 +958,18 @@ private fun HistoryChip(term: String, onClick: () -> Unit, onRemove: () -> Unit)
     ) {
         Box(
             Modifier.weight(1f, fill = false).heightIn(min = 48.dp).clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onClick).padding(start = 14.dp, end = 2.dp),
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(start = 14.dp, end = if (showRemove) 2.dp else 14.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(term, fontSize = CloudyType.Value, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(onClick = onRemove, modifier = Modifier.size(48.dp)) {
-            Icon(CloudyIcons.Close, contentDescription = "删除搜索记录「$term」", tint = c.inkMuted, modifier = Modifier.size(15.dp))
+        // 编辑 mode only (精修 batch 2, confirmed): deleting a single entry is a deliberate 2-tap action,
+        // not a stray tap away, so 5 entries fit two lines instead of three when not editing.
+        if (showRemove) {
+            IconButton(onClick = onRemove, modifier = Modifier.size(48.dp)) {
+                Icon(CloudyIcons.Close, contentDescription = "删除搜索记录「$term」", tint = c.inkMuted, modifier = Modifier.size(15.dp))
+            }
         }
     }
 }
@@ -1005,38 +1009,114 @@ private fun BrowseCard(title: String, count: String, coverUri: String?, tint: Co
     }
 }
 
+/**
+ * 段标题：[count] 是不能点的灰字（数量或状态）；黑字带箭头的「展开 ⌄」和多选方框才能点。
+ */
 @Composable
-private fun SearchSectionTitle(text: String, more: String? = null, onMore: (() -> Unit)? = null, onSelect: (() -> Unit)? = null) {
+private fun SearchSectionTitle(
+    text: String,
+    count: String? = null,
+    expandLabel: String? = null,
+    onExpand: (() -> Unit)? = null,
+    onSelect: (() -> Unit)? = null,
+) {
     val c = CloudyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 14.dp, top = 24.dp, bottom = 8.dp),
+            .padding(start = 20.dp, end = 6.dp, top = 8.dp)
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = text,
-            fontSize = CloudyType.Section,
-            fontWeight = FontWeight.Bold,
-            color = c.inkPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        if (more != null) {
+        Row(modifier = Modifier.weight(1f)) {
+            Text(text = text, fontSize = CloudyType.Section, fontWeight = FontWeight.Bold, color = c.inkPrimary, modifier = Modifier.alignByBaseline())
+            if (count != null) {
+                Text(
+                    count, fontSize = CloudyType.Control, color = c.inkSecondary,
+                    modifier = Modifier.padding(start = 6.dp).alignByBaseline(),
+                )
+            }
+        }
+        if (expandLabel != null && onExpand != null) {
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .then(if (onMore != null) Modifier.clickable(role = Role.Button, onClick = onMore).heightIn(min = 48.dp) else Modifier)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .clickable(role = Role.Button, onClick = onExpand)
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(more, fontSize = CloudyType.Control, color = c.inkSecondary)
-                if (onMore != null) {
-                    Icon(CloudyIcons.ChevronRight, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(16.dp))
-                }
+                Text(expandLabel, fontSize = CloudyType.Control, fontWeight = FontWeight.SemiBold, color = c.inkPrimary)
+                Icon(CloudyIcons.ChevronDown, contentDescription = null, tint = c.inkPrimary, modifier = Modifier.size(14.dp))
             }
         }
         if (onSelect != null) {
-            BarIconButton(icon = CloudyIcons.Select, contentDescription = "多选", tint = c.inkSecondary, iconSize = 20.dp, onClick = onSelect)
+            IconButton(onClick = onSelect, modifier = Modifier.size(48.dp)) {
+                Icon(CloudyIcons.Select, contentDescription = "多选", tint = c.inkSecondary, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+/** 专辑横条（稿 2）：小封面 + 名称 + 首数。 */
+@Composable
+private fun SearchAlbumBar(title: String, subtitle: String, coverUri: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val c = CloudyTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = modifier
+            .heightIn(min = 64.dp)
+            .clip(shape)
+            .background(c.surface)
+            .border(1.dp, c.hairline, shape)
+            .clickable(onClick = onClick)
+            .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CoverArt(coverUri = coverUri, size = 48.dp, cornerRadius = CloudyCorners.Small, seed = title)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = CloudyType.Body, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, fontSize = CloudyType.Secondary, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** 全部/本地/在线 range tabs living on the title row itself (design C, 精修 batch 2 confirmed). */
+@Composable
+private fun SearchScopeTabs(scope: SearchScope, onSelect: (SearchScope) -> Unit) {
+    val c = CloudyTheme.colors
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        SearchScope.entries.forEach { s ->
+            val selected = s == scope
+            val label = when (s) {
+                SearchScope.ALL -> "全部"
+                SearchScope.LOCAL -> "本地"
+                SearchScope.REMOTE -> "在线"
+            }
+            Column(
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .clickable(role = Role.Button, onClick = { onSelect(s) })
+                    .semantics { contentDescription = "搜索范围：$label" },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    label,
+                    fontSize = CloudyType.Action,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (selected) c.inkPrimary else c.inkMuted,
+                )
+                Box(
+                    Modifier
+                        .padding(top = 3.dp, bottom = 2.dp)
+                        .size(width = 18.dp, height = 3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (selected) c.accent else Color.Transparent),
+                )
+            }
         }
     }
 }
@@ -1158,74 +1238,58 @@ private fun highlightAnnotated(text: String, ranges: List<IntRange>, highlightCo
 }
 
 /**
- * The funnel inside the search field (designs 13 / 14): search scope plus the local sort / quality /
- * source filters that used to be a row of chips. Tinted accent while anything is non-default.
+ * The funnel, now beside the range tabs on the title row instead of inside the search box (精修 batch
+ * 2, confirmed design C): it only manages 排序/音质/来源, which apply to local results, so it's
+ * disabled and grayed out while scope is 在线 instead of showing an empty panel.
  */
 @Composable
 private fun SearchFilterMenu(
     scope: SearchScope,
-    onSelectScope: (SearchScope) -> Unit,
     sortBy: SearchSortBy,
     onSortBy: (SearchSortBy) -> Unit,
-    qualityFilter: List<SearchQualityFilter>,
-    onQualityFilter: (List<SearchQualityFilter>) -> Unit,
+    qualityFilter: SearchQualityFilter,
+    onQualityFilter: (SearchQualityFilter) -> Unit,
     sourceFilter: List<SearchSourceFilter>,
     onSourceFilter: (List<SearchSourceFilter>) -> Unit,
     active: Boolean,
 ) {
     val c = CloudyTheme.colors
     var expanded by remember { mutableStateOf(false) }
-    var choosingSort by remember { mutableStateOf(false) }
+    val enabled = scope != SearchScope.REMOTE
     Box {
-        IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.size(40.dp)) {
             Icon(
                 CloudyIcons.Funnel,
-                contentDescription = "搜索范围与筛选：${scope.label}",
-                tint = if (active) c.accent else c.inkSecondary,
+                contentDescription = if (enabled) "筛选：排序与音质" else "筛选（仅对本地生效，在线范围下不可用）",
+                tint = if (!enabled) c.inkMuted.copy(alpha = 0.35f) else if (active) c.accent else c.inkSecondary,
                 modifier = Modifier.size(18.dp),
             )
         }
         if (expanded) CloudySheet(onDismiss = { expanded = false }) {
             Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 14.dp)) {
                 SheetTitleRow(
-                    "搜索范围与筛选",
+                    "排序与筛选",
                     onDone = { expanded = false },
+                    // Only 排序/音质/来源 reset here -- the search range is never touched (精修 batch 2, confirmed).
                     onReset = {
-                        onQualityFilter(emptyList())
+                        onQualityFilter(SearchQualityFilter.ALL)
                         onSourceFilter(emptyList())
                         onSortBy(SearchSortBy.RELEVANCE)
-                        onSelectScope(SearchScope.ALL)
                     },
                 )
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    DesktopSegmentedControl(
-                        items = SearchScope.entries.map { it to it.label },
-                        selected = scope,
-                        onSelect = onSelectScope,
-                        fill = true,
-                        minHeight = 54.dp,
-                    )
-                    if (scope != SearchScope.REMOTE) {
-                        SheetCard(listOf({ GroupRow("排序", value = sortBy.label, onClick = { choosingSort = true }) }))
-                        FilterOptions("音质 · 可多选", SearchQualityFilter.entries, { it.label }, {
-                            it in qualityFilter || (it == SearchQualityFilter.ALL && qualityFilter.isEmpty())
-                        }) { onQualityFilter(qualityFilter.toggleFilter(it, SearchQualityFilter.ALL)) }
-                        FilterOptions("来源 · 可多选", SearchSourceFilter.entries, { it.label }, {
-                            it in sourceFilter || (it == SearchSourceFilter.ALL && sourceFilter.isEmpty())
-                        }) { onSourceFilter(sourceFilter.toggleFilter(it, SearchSourceFilter.ALL)) }
-                    }
+                    // 5 options laid out directly, applied immediately on tap (was: open a submenu,
+                    // pick, tap 完成 -- 4 taps down to 3; 精修 batch 2, confirmed).
+                    SegmentOptions("排序", SearchSortBy.entries.map { it to it.label }, sortBy, onSortBy)
+                    // 音质 is single-select now (picking several used to only count the widest one anyway).
+                    SegmentOptions("音质", SearchQualityFilter.entries.map { it to it.label }, qualityFilter, onQualityFilter)
+                    FilterOptions("来源 · 可多选", SearchSourceFilter.entries, { it.label }, {
+                        it in sourceFilter || (it == SearchSourceFilter.ALL && sourceFilter.isEmpty())
+                    }) { onSourceFilter(sourceFilter.toggleFilter(it, SearchSourceFilter.ALL)) }
                 }
-            }
-        }
-        CloudyMenuSheet(expanded = expanded && choosingSort, onDismissRequest = { choosingSort = false }, title = "排序") {
-            SearchSortBy.entries.forEach { option ->
-                CloudyMenuItem(option.label, CloudyIcons.Sort, selected = option == sortBy, onClick = {
-                    onSortBy(option)
-                    choosingSort = false
-                })
             }
         }
     }
@@ -1237,7 +1301,15 @@ private fun <T> List<T>.toggleFilter(option: T, all: T): List<T> = when {
     else -> this + option
 }
 
-/** One row of equal-width multi-select cells. */
+@Composable
+private fun <T> SegmentOptions(title: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+    Column {
+        MenuGroupLabel(title)
+        DesktopSegmentedControl(items = options, selected = selected, onSelect = onSelect, fill = true, minHeight = 48.dp)
+    }
+}
+
+/** One row of equal-width selectable cells (multi- or single-select, per [isSelected]/[select]). */
 @Composable
 private fun <T> FilterOptions(
     title: String, options: List<T>, label: (T) -> String, isSelected: (T) -> Boolean, select: (T) -> Unit,
@@ -1250,7 +1322,7 @@ private fun <T> FilterOptions(
                 val chosen = isSelected(item)
                 val shape = RoundedCornerShape(CloudyCorners.Card)
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().heightIn(min = 52.dp).clip(shape)
+                    Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).clip(shape)
                         .background(if (chosen) c.accentSoft else Color.Transparent)
                         .border(1.dp, if (chosen) c.accent else c.hairline, shape)
                         .semantics { this.selected = chosen }

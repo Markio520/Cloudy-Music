@@ -52,7 +52,9 @@ import com.markio520.cloudymusic.ui.components.GroupRow
 import com.markio520.cloudymusic.ui.components.GroupCard
 import com.markio520.cloudymusic.ui.components.GroupSheet
 import com.markio520.cloudymusic.ui.components.ChoiceSheet
-import com.markio520.cloudymusic.ui.components.ChoiceItemRow
+import com.markio520.cloudymusic.ui.components.CloudyMenuDivider
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.theme.inkOnAccent
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.heightIn
@@ -124,25 +126,18 @@ internal fun InterfaceRows(shown: Set<SettingsRow>, onMessage: (String) -> Unit)
     }
     if (SettingsRow.FONT in shown) {
         GroupRow(title = "字体", value = font.ifEmpty { "系统" }, divider = first != SettingsRow.FONT, onClick = { menu = SettingsRow.FONT })
-        if (menu == SettingsRow.FONT) GroupSheet("选择字体", { menu = null }) {
-            GroupCard {
-                ChoiceItemRow("系统字体", selected = font.isEmpty(), divider = false) {
-                    menu = null
-                    if (font.isNotEmpty()) prefs.useSystemFont()
-                }
-                if (font.isNotEmpty()) ChoiceItemRow(font, selected = true, divider = true) { menu = null }
-            }
-            GroupCard {
-                GroupRow(
-                    "从文件导入…", chevron = false,
-                    onClick = {
-                        menu = null
-                        runCatching { fontPicker.launch(arrayOf("font/*", "application/x-font-ttf", "application/octet-stream")) }
-                            .onFailure { onMessage("没有可用的文件选择器") }
-                    },
-                    trailing = { Icon(CloudyIcons.Folder, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(18.dp)) },
-                )
-            }
+        CloudyMenuSheet(expanded = menu == SettingsRow.FONT, onDismissRequest = { menu = null }, title = "选择字体") {
+            CloudyMenuItem("系统字体", icon = null, selected = font.isEmpty(), checkable = true, onClick = {
+                menu = null
+                if (font.isNotEmpty()) prefs.useSystemFont()
+            })
+            if (font.isNotEmpty()) CloudyMenuItem(font, icon = null, selected = true, checkable = true, onClick = { menu = null })
+            CloudyMenuDivider()
+            CloudyMenuItem("从文件导入…", CloudyIcons.Folder, onClick = {
+                menu = null
+                runCatching { fontPicker.launch(arrayOf("font/*", "application/x-font-ttf", "application/octet-stream")) }
+                    .onFailure { onMessage("没有可用的文件选择器") }
+            })
         }
     }
     if (SettingsRow.ICON in shown) {
@@ -200,7 +195,7 @@ fun CustomAccentSheet(initial: Long, onPick: (Long) -> Unit, onDismiss: () -> Un
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("自定义主题色", fontSize = CloudyType.Section, color = c.inkPrimary, modifier = Modifier.weight(1f))
+                Text("自定义主题色", fontSize = CloudyType.DialogTitle, fontWeight = FontWeight.Bold, color = c.inkPrimary, modifier = Modifier.weight(1f))
                 Box(Modifier.size(36.dp).clip(CircleShape).background(picked))
             }
             Spacer(Modifier.height(4.dp))

@@ -43,6 +43,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -126,10 +128,15 @@ fun ProAudioControlSheet(
             Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // With large type the tabs take their own line, so none is squeezed.
+            val stacked = LocalDensity.current.fontScale > 1.15f
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("音效", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
+                Text("音效", style = MaterialTheme.typography.titleLarge, color = c.inkPrimary)
+                if (stacked) Spacer(Modifier.weight(1f))
+                else AudioTabs(tab, { tab = it }, Modifier.weight(1f).padding(start = 43.dp))
                 PlainIconButton(CloudyIcons.Close, "关闭", onDismiss, iconSize = 20.dp)
             }
+            if (stacked) AudioTabs(tab, { tab = it }, Modifier.fillMaxWidth())
             if (verifiedAudioInfo != null) {
                 Text(
                     text = listOf(RealAudioProbe.formatStreamVsPreferenceLabel(verifiedAudioInfo), verifiedAudioInfo.summaryNote)
@@ -148,13 +155,6 @@ fun ProAudioControlSheet(
             if (profile.deviceType != activeDeviceType) {
                 Text("当前输出：${activeDeviceType.label}", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
             }
-            DesktopSegmentedControl(
-                items = AudioTab.entries.map { it to it.label },
-                selected = tab,
-                onSelect = { tab = it },
-                modifier = Modifier.fillMaxWidth(),
-                fill = true,
-            )
         }
         Column(
             Modifier
@@ -232,6 +232,38 @@ fun ProAudioControlSheet(
 
 private enum class AudioTab(val label: String) { EQUALIZER("均衡器"), LOUDNESS("响度"), PLAYBACK("播放") }
 
+/** The pages of the sound sheet as text labels, the chosen one underlined (same style as the search range). */
+@Composable
+private fun AudioTabs(selected: AudioTab, onSelect: (AudioTab) -> Unit, modifier: Modifier) {
+    val c = CloudyTheme.colors
+    Row(modifier.selectableGroup()) {
+        AudioTab.entries.forEach { tab ->
+            val active = tab == selected
+            Column(
+                Modifier.weight(1f, fill = false).width(64.dp).heightIn(min = 48.dp)
+                    .selectable(selected = active, role = Role.Tab, onClick = { onSelect(tab) }),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                // Balances the underline, so the label stays level with the title.
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    tab.label,
+                    fontSize = CloudyType.Action,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    color = if (active) c.inkPrimary else c.inkMuted,
+                    maxLines = 1,
+                )
+                Box(
+                    Modifier.padding(top = 3.dp, bottom = 2.dp).size(width = 18.dp, height = 3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (active) c.accent else Color.Transparent),
+                )
+            }
+        }
+    }
+}
+
 /** Label, slider and value on one line; large text moves the slider below. */
 @Composable
 private fun SliderRow(label: String, value: String, divider: Boolean = false, slider: @Composable (Modifier) -> Unit) {
@@ -307,7 +339,7 @@ fun SmartDuplicateManagerScreen(
             CloudyMenuSheet(expanded = choosingCategory, onDismissRequest = { choosingCategory = false }, title = "分类") {
                 (listOf<DuplicateCategory?>(null) + DuplicateCategory.entries).forEach { cat ->
                     val count = cat?.let { categoryCounts[it] ?: 0 } ?: groups.size
-                    CloudyMenuItem("${cat?.label ?: "全部"}（$count）", CloudyIcons.Library, selected = selectedCategory == cat, onClick = {
+                    CloudyMenuItem("${cat?.label ?: "全部"}（$count）", icon = null, selected = selectedCategory == cat, checkable = true, onClick = {
                         selectedCategory = cat
                         choosingCategory = false
                     })
@@ -393,7 +425,7 @@ fun SmartDuplicateManagerScreen(
     // Manual confirmation dialog before removing redundant entries from library list
     pendingConfirm?.let { (group, keepTrack, removeTracks) ->
         CloudyDialog(
-            title = "确认保留所选曲目？",
+            title = "保留所选曲目？",
             subtitle = "手机里的文件不会被删除。",
             onDismissRequest = { pendingConfirm = null },
             confirmLabel = "确认保留并移出其余",
@@ -414,7 +446,7 @@ fun SmartDuplicateManagerScreen(
                         text = "• ${item.title} - ${item.artist} (${formatTrackTechMeta(item)})",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.inkPrimary,
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -529,7 +561,7 @@ private fun DuplicateGroupCard(
                             text = formatTrackTechMeta(track),
                             style = MaterialTheme.typography.labelMedium,
                             color = c.inkMuted,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

@@ -2,7 +2,8 @@ package com.markio520.cloudymusic.ui.screens
 
 import com.markio520.cloudymusic.ui.components.CloudyIcons
 import com.markio520.cloudymusic.ui.components.EmptyStateView
-import com.markio520.cloudymusic.ui.components.GroupSheet
+import com.markio520.cloudymusic.ui.components.CloudyMenuItem
+import com.markio520.cloudymusic.ui.components.CloudyMenuSheet
 import com.markio520.cloudymusic.ui.components.GroupSwitchRow
 import com.markio520.cloudymusic.ui.components.PlainIconButton
 import com.markio520.cloudymusic.ui.theme.CloudyType
@@ -49,7 +50,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -210,6 +213,27 @@ internal fun CloudPage(
             PageTopBar(onBack, actions = actions)
             PageTitle(title, modifier = Modifier.padding(bottom = 14.dp))
             content()
+        }
+    }
+}
+
+/** The page's one action, kept in the top bar so it stays put while the list scrolls. 38dp pill, 48dp to touch. */
+@Composable
+internal fun CloudTopAction(label: String, enabled: Boolean, onClick: () -> Unit, icon: ImageVector? = null) {
+    val c = CloudyTheme.colors
+    Box(
+        Modifier.padding(end = 8.dp).heightIn(min = 48.dp).clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.alpha(if (enabled) 1f else 0.5f).clip(CircleShape).background(c.accentSoft)
+                .heightIn(min = 38.dp).padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (icon != null) Icon(icon, contentDescription = null, tint = c.accentInk, modifier = Modifier.size(16.dp))
+            Text(label, color = c.accentInk, fontSize = CloudyType.Value, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 }
@@ -421,7 +445,10 @@ fun CloudBackupRestoreScreen(
     var deleting by remember { mutableStateOf<LocalBackupEntry?>(null) }
     var menu by remember { mutableStateOf<LocalBackupEntry?>(null) }
 
-    CloudPage("备份与恢复", onBack) {
+    CloudPage(
+        "备份与恢复", onBack,
+        actions = { CloudTopAction("立即备份", enabled = !busy, onClick = onCreateLocalBackup, icon = CloudyIcons.Add) },
+    ) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -464,11 +491,6 @@ fun CloudBackupRestoreScreen(
                         }
                         GroupRow("导入 JSON", divider = localBackups.isNotEmpty(), enabled = !busy, onClick = onImportBackup)
                     }
-                    Spacer(Modifier.height(14.dp))
-                    CloudyPrimaryButton(
-                        label = "立即备份", icon = CloudyIcons.Add, enabled = !busy, onClick = onCreateLocalBackup,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    )
                 }
             }
 
@@ -566,16 +588,12 @@ fun CloudBackupRestoreScreen(
     }
 
     menu?.let { entry ->
-        GroupSheet(
-            "${entry.label} · v${entry.schemaVersion}", { menu = null },
+        CloudyMenuSheet(
+            expanded = true, onDismissRequest = { menu = null }, title = "${entry.label} · v${entry.schemaVersion}",
             subtitle = "${formatSyncTimestamp(entry.createdAtMs)} · ${formatBytes(entry.sizeBytes)}",
         ) {
-            GroupCard {
-                GroupRow("预览恢复", chevron = false, onClick = { menu = null; onSelectLocalBackup(entry) })
-                GroupRow("导出备份", chevron = false, divider = true, onClick = { menu = null; onExportBackup(entry) })
-                GroupRow("删除…", titleColor = c.dangerInk, chevron = false, divider = true,
-                    onClick = { menu = null; deleting = entry })
-            }
+            CloudyMenuItem("导出备份", CloudyIcons.Share, onClick = { menu = null; onExportBackup(entry) })
+            CloudyMenuItem("删除…", CloudyIcons.Trash, isDanger = true, onClick = { menu = null; deleting = entry })
         }
     }
 
@@ -592,7 +610,7 @@ fun CloudBackupRestoreScreen(
                 onDeleteBackup(entry)
             },
         ) {
-            Text("删除后无法撤销。当前曲库和已导出的文件会保留。", Modifier.verticalScroll(rememberScrollState()), color = c.inkSecondary)
+            Text("删除后无法撤销。当前曲库和已导出的文件会保留。", Modifier.verticalScroll(rememberScrollState()), fontSize = CloudyType.Secondary, lineHeight = 19.sp, color = c.inkSecondary)
         }
     }
 
