@@ -57,8 +57,8 @@ type Replica struct {
 	// one-time audited state left by older versions.
 	State int `json:"state,omitempty"`
 
-	// songs speeds up duplicate checks while a long history is replayed.
-	songs map[string]map[songKey]bool
+	// songs speeds up duplicate and removal lookups while a long history is replayed.
+	songs map[string]map[songKey]int
 	// quotaFull is set when the server refused this round's uploads for lack of
 	// space. Pending work is kept and only remote changes are merged.
 	quotaFull bool
@@ -294,20 +294,24 @@ func (l *SharedList) BindNumericRows(tracks []model.Track, remote map[string]boo
 	return ambiguous
 }
 
-// hasSong reports whether list l contains s.
-func (r *Replica) hasSong(id string, l *SharedList, s cloud.Song) bool {
+// songIndex returns the index of s in l.Songs, or -1 if absent.
+// When r.songs is active it uses the per-list map index instead of scanning.
+func (r *Replica) songIndex(id string, l *SharedList, s cloud.Song) int {
 	if r.songs == nil {
-		return SongIndex(l.Songs, s) >= 0
+		return SongIndex(l.Songs, s)
 	}
-	set := r.songs[id]
-	if set == nil {
-		set = make(map[songKey]bool, len(l.Songs))
-		for _, have := range l.Songs {
-			set[songKey{have.Source, have.Key}] = true
+	idxMap := r.songs[id]
+	if idxMap == nil {
+		idxMap = make(map[songKey]int, len(l.Songs))
+		for i, have := range l.Songs {
+			idxMap[songKey{have.Source, have.Key}] = i
 		}
-		r.songs[id] = set
+		r.songs[id] = idxMap
 	}
-	return set[songKey{s.Source, s.Key}]
+	if i, ok := idxMap[songKey{s.Source, s.Key}]; ok {
+		return i
+	}
+	return -1
 }
 
 // Apply folds one confirmed cloud change into the replica projection.
@@ -333,19 +337,26 @@ func (r *Replica) Apply(c cloud.Change) {
 	case "delete":
 		l.Deleted = true
 		l.Songs = nil
+		if r.songs != nil {
+			delete(r.songs, c.List)
+		}
 	case "add":
-		if !r.hasSong(c.List, l, c.Song) {
+		if r.songIndex(c.List, l, c.Song) < 0 {
+			idx := len(l.Songs)
 			l.Songs = append(l.Songs, c.Song)
 			if r.songs != nil {
-				r.songs[c.List][songKey{c.Song.Source, c.Song.Key}] = true
+				r.songs[c.List][songKey{c.Song.Source, c.Song.Key}] = idx
 			}
 		}
 	case "remove":
-		if r.hasSong(c.List, l, c.Song) {
-			i := SongIndex(l.Songs, c.Song)
+		if i := r.songIndex(c.List, l, c.Song); i >= 0 {
 			l.Songs = slices.Delete(l.Songs, i, i+1)
 			if r.songs != nil {
-				delete(r.songs[c.List], songKey{c.Song.Source, c.Song.Key})
+				idxMap := r.songs[c.List]
+				delete(idxMap, songKey{c.Song.Source, c.Song.Key})
+				for j := i; j < len(l.Songs); j++ {
+					idxMap[songKey{l.Songs[j].Source, l.Songs[j].Key}] = j
+				}
 			}
 		}
 	}
@@ -433,6 +444,9 @@ func (r *Replica) Capture(lists []model.Playlist) {
 		cp.Songs = slices.Clone(l.Songs)
 		r.Lists[k] = &cp
 	}
+	if len(r.Pending) > 1 {
+		r.songs = make(map[string]map[songKey]int)
+	}
 	kept := r.Pending[:0]
 	for _, op := range r.Pending {
 		if l := r.Lists[op.List]; op.List != "likes" && op.Kind != "create" && (l == nil || !l.Confirmed) {
@@ -441,6 +455,7 @@ func (r *Replica) Capture(lists []model.Playlist) {
 		kept = append(kept, op)
 		r.Apply(op)
 	}
+	r.songs = nil
 	r.Pending = kept
 	keptOrders := r.PendingOrders[:0]
 	for _, u := range r.PendingOrders {
@@ -547,15 +562,38 @@ func (r *Replica) Capture(lists []model.Playlist) {
 				// remove one and append another: compare with that result.
 				cp := *old
 				old = &cp
-				old.Songs = slices.Clone(old.Songs)
-				for _, op := range r.Pending[queued:] {
-					switch i := SongIndex(old.Songs, op.Song); {
-					case op.Kind == "add" && i < 0:
-						old.Songs = append(old.Songs, op.Song)
-					case op.Kind == "remove" && i >= 0:
-						old.Songs = slices.Delete(old.Songs, i, i+1)
+				work := slices.Clone(old.Songs)
+				deleted := make([]bool, len(work))
+				pos := make(map[songKey]int, len(work)+len(r.Pending[queued:]))
+				for i, s := range work {
+					k := songKey{s.Source, s.Key}
+					if _, exists := pos[k]; !exists {
+						pos[k] = i
 					}
 				}
+				for _, op := range r.Pending[queued:] {
+					k := songKey{op.Song.Source, op.Song.Key}
+					switch op.Kind {
+					case "add":
+						if _, exists := pos[k]; !exists {
+							pos[k] = len(work)
+							work = append(work, op.Song)
+							deleted = append(deleted, false)
+						}
+					case "remove":
+						if i, exists := pos[k]; exists {
+							deleted[i] = true
+							delete(pos, k)
+						}
+					}
+				}
+				next := make([]cloud.Song, 0, len(pos))
+				for i, s := range work {
+					if !deleted[i] {
+						next = append(next, s)
+					}
+				}
+				old.Songs = next
 			}
 			if fullOrder, changed := OrderListDiffers(old, tracks); changed {
 				r.PendingOrders = slices.DeleteFunc(r.PendingOrders, func(u cloud.OrderUpdate) bool { return u.List == id })
@@ -811,6 +849,14 @@ func (l *SharedList) MergePlaylistSongs(local []model.Track, blocked []BlockedCh
 	if len(blocked) == 0 {
 		return server
 	}
+	blockedTracks := make(map[*model.Track]bool, len(blocked))
+	for _, b := range blocked {
+		if b.Kind == "add" || b.Kind == "legacy" {
+			if t := byKey[SongKeyString(cloud.Song{Source: b.Source, Key: b.Key})]; t != nil {
+				blockedTracks[t] = true
+			}
+		}
+	}
 	gaps := make([][]model.Track, len(server)+1)
 	gap := 0
 	for i := range local {
@@ -819,9 +865,7 @@ func (l *SharedList) MergePlaylistSongs(local []model.Track, blocked []BlockedCh
 			gap = pos + 1
 			continue
 		}
-		if slices.ContainsFunc(blocked, func(b BlockedChange) bool {
-			return (b.Kind == "add" || b.Kind == "legacy") && byKey[SongKeyString(cloud.Song{Source: b.Source, Key: b.Key})] == t
-		}) {
+		if blockedTracks[t] {
 			gaps[gap] = append(gaps[gap], *t)
 		}
 	}
@@ -1138,7 +1182,7 @@ type Plan struct {
 
 // NewHistory returns an empty replica that replays a long change log quickly.
 func NewHistory() *Replica {
-	return &Replica{songs: map[string]map[songKey]bool{}, Lists: map[string]*SharedList{"likes": {Confirmed: true}}}
+	return &Replica{songs: map[string]map[songKey]int{}, Lists: map[string]*SharedList{"likes": {Confirmed: true}}}
 }
 
 // Audit upgrades a legacy v1 replica to v2. Only Replay uses the network, and
@@ -1416,7 +1460,7 @@ func ExecutePlan(parent context.Context, plan *Plan) error {
 		return err
 	}
 	defer r.HoldPaused()()
-	r.songs = make(map[string]map[songKey]bool)
+	r.songs = make(map[string]map[songKey]int)
 	defer func() { r.songs = nil }()
 	cursor := r.StartCursor()
 	awaiting := make(map[string]bool, len(r.Pending))
@@ -1630,6 +1674,53 @@ func ResetReplicaState(db *sql.DB) error {
 	return err
 }
 
+// cloneForCount returns a shallow-safe deep copy of the fields mutated by
+// Capture and HoldPaused so PendingCountFromLists does not mutate the receiver.
+func (r *Replica) cloneForCount() *Replica {
+	cp := *r
+	if r.Scope != nil {
+		sc := *r.Scope
+		cp.Scope = &sc
+	}
+	cp.Lists = make(map[string]*SharedList, len(r.Lists))
+	for k, l := range r.Lists {
+		if l == nil {
+			continue
+		}
+		lcp := *l
+		lcp.Songs = slices.Clone(l.Songs)
+		if l.LegacyKeys != nil {
+			lcp.LegacyKeys = make(map[string]string, len(l.LegacyKeys))
+			for lk, lv := range l.LegacyKeys {
+				lcp.LegacyKeys[lk] = lv
+			}
+		}
+		cp.Lists[k] = &lcp
+	}
+	cp.Pending = slices.Clone(r.Pending)
+	cp.PendingOrders = slices.Clone(r.PendingOrders)
+	cp.Blocked = slices.Clone(r.Blocked)
+	cp.songs = nil
+	cp.reordered = nil
+	return &cp
+}
+
+// PendingCountFromLists computes the number of active pending changes and
+// order updates against an already-loaded playlist snapshot without re-reading
+// SQLite. The receiver is not mutated.
+func (r *Replica) PendingCountFromLists(lists []model.Playlist) int {
+	if r == nil {
+		return 0
+	}
+	if err := r.ValidateListMap(); err != nil {
+		return len(r.Pending) + len(r.PendingOrders)
+	}
+	cp := r.cloneForCount()
+	cp.Capture(lists)
+	cp.HoldPaused()
+	return len(cp.Pending) + len(cp.PendingOrders)
+}
+
 // PendingSyncCount returns the number of active pending changes and order
 // updates that would be uploaded on the next sync.
 func PendingSyncCount(db *sql.DB, hooks StoreHooks) int {
@@ -1673,6 +1764,59 @@ func (r *Replica) withPending() map[string]*SharedList {
 		}
 	}
 	return p.Lists
+}
+
+func tracksUnchanged(localOrder, final []model.Track, from []int, importedPlaylist bool, hooks StoreHooks) bool {
+	if len(localOrder) != len(final) {
+		return false
+	}
+	if importedPlaylist && from != nil && len(from) != len(final) {
+		return false
+	}
+	for i := range final {
+		if importedPlaylist && from != nil && from[i] != i {
+			return false
+		}
+		a, b := &localOrder[i], &final[i]
+		if hooks.trackKey(a) != hooks.trackKey(b) {
+			return false
+		}
+		if a.Name != b.Name || a.SourceID != b.SourceID || a.SourceKey != b.SourceKey ||
+			a.LocalPath != b.LocalPath || a.CustomLyrics != b.CustomLyrics || a.PinnedSource != b.PinnedSource {
+			return false
+		}
+	}
+	return true
+}
+
+func insertPlaylistEntries(tx *sql.Tx, playlist int64, final []model.Track, from []int, oldSeqs []int64, localLen int, importedPlaylist bool, moved map[int64]int64, hooks StoreHooks) error {
+	query := "INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING"
+	if importedPlaylist {
+		query = "INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,1)"
+	}
+	stmt, err := tx.Prepare(query)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for i, t := range final {
+		raw, err := json.Marshal(hooks.cleanTrack(t))
+		if err != nil {
+			return err
+		}
+		res, err := stmt.Exec(playlist, hooks.trackKey(&t), raw)
+		if err != nil {
+			return err
+		}
+		if importedPlaylist && i < len(from) && from[i] >= 0 && len(oldSeqs) == localLen && from[i] < len(oldSeqs) {
+			newSeq, err := res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			moved[oldSeqs[from[i]]] = newSeq
+		}
+	}
+	return nil
 }
 
 // CommitPlan runs Phase 3 of library sync (atomic SQLite merge and cursor advance).
@@ -1757,7 +1901,8 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 		if concurrentEdits && l.Local > 0 && curByLocal[l.Local] == nil {
 			continue
 		}
-		if l.Local == 0 {
+		newlyCreated := l.Local == 0
+		if newlyCreated {
 			x, err := tx.Exec("INSERT INTO playlists(name) VALUES(?)", l.Name)
 			if err != nil {
 				return nil, err
@@ -1765,15 +1910,17 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 			if l.Local, err = x.LastInsertId(); err != nil {
 				return nil, err
 			}
-		} else if !blockedRename[id] {
+		} else if !blockedRename[id] && l.Local > 0 {
 			targetName := wanted.Name
 			if concurrentEdits {
 				if cur, prep := curByLocal[l.Local], prepByLocal[l.Local]; cur != nil && prep != nil && cur.Name != prep.Name {
 					targetName = cur.Name
 				}
 			}
-			if _, err = tx.Exec("UPDATE playlists SET name=? WHERE id=? AND id>0", targetName, l.Local); err != nil {
-				return nil, err
+			if cur := curByLocal[l.Local]; cur == nil || cur.Name != targetName {
+				if _, err = tx.Exec("UPDATE playlists SET name=? WHERE id=? AND id>0", targetName, l.Local); err != nil {
+					return nil, err
+				}
 			}
 		}
 		importedPlaylist := false
@@ -1781,16 +1928,6 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 			if yes, ierr := hooks.IsImportedPlaylist(tx, l.Local); ierr == nil && yes {
 				importedPlaylist = true
 			}
-		}
-		var oldSeqs []int64 // of the rows of localOrder
-		if importedPlaylist {
-			if oldSeqs, err = entrySeqs(tx, l.Local); err != nil {
-				return nil, err
-			}
-		}
-		moved := make(map[int64]int64, len(oldSeqs))
-		if _, err = tx.Exec("DELETE FROM entries WHERE playlist=?", l.Local); err != nil {
-			return nil, err
 		}
 		var localOrder []model.Track
 		if pl := curByLocal[l.Local]; pl != nil {
@@ -1834,21 +1971,23 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 				l.alignTo(final)
 			}
 		}
-		for i, t := range final {
-			raw, err := json.Marshal(hooks.cleanTrack(t))
-			if err != nil {
+		if !newlyCreated && curByLocal[l.Local] != nil && tracksUnchanged(localOrder, final, from, importedPlaylist, hooks) {
+			continue
+		}
+		var oldSeqs []int64 // of the rows of localOrder
+		if importedPlaylist && !newlyCreated {
+			if oldSeqs, err = entrySeqs(tx, l.Local); err != nil {
 				return nil, err
 			}
-			if importedPlaylist {
-				var res sql.Result
-				res, err = tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,1)", l.Local, hooks.trackKey(&t), raw)
-				if err == nil && i < len(from) && from[i] >= 0 && len(oldSeqs) == len(localOrder) {
-					moved[oldSeqs[from[i]]], err = res.LastInsertId()
-				}
-			} else {
-				_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", l.Local, hooks.trackKey(&t), raw)
+		}
+		moved := make(map[int64]int64, len(oldSeqs))
+		if !newlyCreated {
+			if _, err = tx.Exec("DELETE FROM entries WHERE playlist=?", l.Local); err != nil {
+				return nil, err
 			}
-			if err != nil {
+		}
+		if len(final) > 0 {
+			if err := insertPlaylistEntries(tx, l.Local, final, from, oldSeqs, len(localOrder), importedPlaylist, moved, hooks); err != nil {
 				return nil, err
 			}
 		}
@@ -1859,38 +1998,84 @@ func CommitPlan(db *sql.DB, plan *Plan, concurrentEdits bool, hooks StoreHooks) 
 		}
 	}
 
-	r.Blocked = slices.DeleteFunc(r.Blocked, func(b BlockedChange) bool {
-		if !r.ScopeChoice().Allows(b.List == "likes") {
-			return false
+	if len(r.Blocked) > 0 {
+		blockedAddKeys := make(map[string]map[string]bool)
+		for _, b := range r.Blocked {
+			if b.Kind != "add" || !r.ScopeChoice().Allows(b.List == "likes") {
+				continue
+			}
+			l := r.Lists[b.List]
+			if l == nil || l.Deleted {
+				continue
+			}
+			set := blockedAddKeys[b.List]
+			if set == nil {
+				set = make(map[string]bool)
+				blockedAddKeys[b.List] = set
+			}
+			set[SongKeyString(cloud.Song{Source: b.Source, Key: b.Key})] = true
 		}
-		l := r.Lists[b.List]
-		if l == nil {
-			return false
-		}
-		if l.Deleted {
-			return true
-		}
-		if b.Kind != "add" {
-			return false
-		}
-		if SongIndex(l.Songs, cloud.Song{Source: b.Source, Key: b.Key}) >= 0 {
-			return true
-		}
-		if pl := curByLocal[l.Local]; pl != nil {
-			for i := range pl.Tracks {
-				keys := l.TrackSongKeys(pl.Tracks[i])
-				if !slices.Contains(keys, SongKeyString(cloud.Song{Source: b.Source, Key: b.Key})) {
-					continue
+		listSongSet := make(map[string]map[string]bool, len(blockedAddKeys))
+		resolvedBlocked := make(map[string]map[string]bool)
+		for listID, bSet := range blockedAddKeys {
+			l := r.Lists[listID]
+			songSet := make(map[string]bool, len(l.Songs))
+			for _, s := range l.Songs {
+				songSet[SongKeyString(s)] = true
+			}
+			listSongSet[listID] = songSet
+			needTrackScan := false
+			for bk := range bSet {
+				if !songSet[bk] {
+					needTrackScan = true
+					break
 				}
-				for _, s := range l.Songs {
-					if slices.Contains(keys, SongKeyString(s)) {
-						return true
+			}
+			if !needTrackScan {
+				continue
+			}
+			if pl := curByLocal[l.Local]; pl != nil {
+				for i := range pl.Tracks {
+					keys := l.TrackSongKeys(pl.Tracks[i])
+					inServer := false
+					for _, k := range keys {
+						if songSet[k] {
+							inServer = true
+							break
+						}
+					}
+					if !inServer {
+						continue
+					}
+					for _, k := range keys {
+						if bSet[k] {
+							if resolvedBlocked[listID] == nil {
+								resolvedBlocked[listID] = make(map[string]bool)
+							}
+							resolvedBlocked[listID][k] = true
+						}
 					}
 				}
 			}
 		}
-		return false
-	})
+		r.Blocked = slices.DeleteFunc(r.Blocked, func(b BlockedChange) bool {
+			if !r.ScopeChoice().Allows(b.List == "likes") {
+				return false
+			}
+			l := r.Lists[b.List]
+			if l == nil {
+				return false
+			}
+			if l.Deleted {
+				return true
+			}
+			if b.Kind != "add" {
+				return false
+			}
+			bk := SongKeyString(cloud.Song{Source: b.Source, Key: b.Key})
+			return listSongSet[b.List][bk] || resolvedBlocked[b.List][bk]
+		})
+	}
 	if plan.SwitchLib {
 		if err := saveListMap(tx); err != nil {
 			return nil, err

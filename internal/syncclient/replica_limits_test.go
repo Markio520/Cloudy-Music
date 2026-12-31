@@ -114,7 +114,7 @@ func TestFullQuotaStillReceivesChanges(t *testing.T) {
 // Replaying a long history must not compare every song with every other one.
 func TestLongHistoryReplaysWithIndex(t *testing.T) {
 	plain := Replica{Lists: map[string]*SharedList{"likes": {Confirmed: true}}}
-	fast := Replica{songs: map[string]map[songKey]bool{}, Lists: map[string]*SharedList{"likes": {Confirmed: true}}}
+	fast := Replica{songs: map[string]map[songKey]int{}, Lists: map[string]*SharedList{"likes": {Confirmed: true}}}
 	apply := func(c cloud.Change) { plain.Apply(c); fast.Apply(c) }
 	for i := range 600 {
 		song := cloud.Song{Source: "s", Key: fmt.Sprint(i % 400)}

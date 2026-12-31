@@ -542,11 +542,12 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		err         error
 	}
 	type asyncExtrasDone struct {
-		cmd   libraryCommand
-		plan  *syncPlan
-		lists []model.Playlist
-		out   playlistImportSyncOutcome
-		err   error // the sync committed, but some local changes stay here
+		cmd       libraryCommand
+		plan      *syncPlan
+		lists     []model.Playlist
+		out       playlistImportSyncOutcome
+		err       error // the sync committed, but some local changes stay here
+		commitGen int64
 	}
 	type asyncAuditDone struct {
 		cmd   libraryCommand
@@ -569,6 +570,16 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		return pending
 	}
 
+	// Conflict copies only change on startup, sync commit, backup restore, or
+	// explicit conflict copy restore/dismiss — never on track switches ("play").
+	var cachedConflicts []conflictCopy
+	refreshConflicts := func() []conflictCopy {
+		if copies, cErr := listConflictCopies(db); cErr == nil {
+			cachedConflicts = copies
+		}
+		return cachedConflicts
+	}
+
 	finishSync := func(res asyncSyncDone) {
 		c := res.cmd
 		var lists []model.Playlist
@@ -576,34 +587,43 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		if err == nil && c.ctx != nil {
 			err = c.ctx.Err()
 		}
+		var blocked *syncBlockedError
+		committed := false
 		if err == nil && res.plan != nil {
 			lists, err = commitSyncPlan(db, res.plan, writeGen != res.plan.prepGen)
+			committed = err == nil || errors.As(err, &blocked)
+		}
+		if committed {
+			refreshConflicts()
 		}
 		// 导入清单的网络交换放到写入协程之外：写入协程只取快照和提交。
 		// 交换期间本协程继续处理本地写库（喜欢、歌单等），不被慢网挡住；
 		// 结果经 extrasDoneCh 回到本协程，在写入协程里提交后再交付。
 		// 只是部分本地内容传不上去时，歌单已经提交，清单照常交换。
-		var blocked *syncBlockedError
-		if (err == nil || errors.As(err, &blocked)) && res.plan != nil && !extrasInFlight {
+		if committed && res.plan != nil && !extrasInFlight {
 			if snap, ok := playlistImportSyncSnapshotWithCursor(db, res.plan); ok {
 				ctx := c.ctx
 				if ctx == nil {
 					ctx = context.Background()
 				}
 				extrasInFlight = true
+				commitGen := writeGen
 				go func() {
 					out := playlistImportSyncNetworkWithCursor(ctx, res.plan, snap)
-					extrasDoneCh <- asyncExtrasDone{cmd: c, plan: res.plan, lists: lists, out: out, err: err}
+					extrasDoneCh <- asyncExtrasDone{cmd: c, plan: res.plan, lists: lists, out: out, err: err, commitGen: commitGen}
 				}()
 				return
 			}
 		}
 		syncInFlight = false
-		c.pendingOut = countPending()
-		c.noticeOut = playlistImportSyncNotice(db)
-		if copies, cErr := listConflictCopies(db); cErr == nil {
-			c.conflictsOut = copies
+		if committed && res.plan != nil && res.plan.r != nil {
+			pending, recount = (*syncclient.Replica)(res.plan.r).PendingCountFromLists(lists), false
+			c.pendingOut = pending
+		} else {
+			c.pendingOut = countPending()
 		}
+		c.noticeOut = playlistImportSyncNotice(db)
+		c.conflictsOut = cachedConflicts
 		deliver(c, lists, err)
 	}
 
@@ -622,11 +642,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			lists = fresh
 		}
 		c := res.cmd
-		c.pendingOut = countPending()
-		c.noticeOut = playlistImportSyncNotice(db)
-		if copies, cErr := listConflictCopies(db); cErr == nil {
-			c.conflictsOut = copies
+		if writeGen == res.commitGen && res.plan != nil && res.plan.r != nil && lists != nil {
+			pending, recount = (*syncclient.Replica)(res.plan.r).PendingCountFromLists(lists), false
+			c.pendingOut = pending
+		} else {
+			c.pendingOut = countPending()
 		}
+		c.noticeOut = playlistImportSyncNotice(db)
+		c.conflictsOut = cachedConflicts
 		err := res.err
 		if res.out.authErr != nil {
 			err = res.out.authErr
@@ -643,6 +666,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		if err := ctx.Err(); err != nil {
 			syncInFlight = false
 			c.pendingOut = countPending()
+			c.conflictsOut = cachedConflicts
 			deliver(c, nil, err)
 			return
 		}
@@ -650,6 +674,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		if err != nil {
 			syncInFlight = false
 			c.pendingOut = countPending()
+			c.conflictsOut = cachedConflicts
 			deliver(c, nil, err)
 			return
 		}
@@ -663,6 +688,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 				}
 				syncInFlight = false
 				c.pendingOut = countPending()
+				c.conflictsOut = cachedConflicts
 				deliver(c, nil, aErr)
 				return
 			}
@@ -711,6 +737,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		if err != nil {
 			syncInFlight = false
 			c.pendingOut = countPending()
+			c.conflictsOut = cachedConflicts
 			deliver(c, nil, err)
 			return
 		}
@@ -727,9 +754,7 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 			syncInFlight = false
 			c.pendingOut = countPending()
 			c.noticeOut = playlistImportSyncNotice(db)
-			if copies, cErr := listConflictCopies(db); cErr == nil {
-				c.conflictsOut = copies
-			}
+			c.conflictsOut = cachedConflicts
 			deliver(c, nil, err)
 			return
 		}
@@ -748,14 +773,13 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		}
 		c.pendingOut = pending
 		c.noticeOut = playlistImportSyncNotice(db)
-		if copies, cErr := listConflictCopies(db); cErr == nil {
-			c.conflictsOut = copies
-		}
+		c.conflictsOut = cachedConflicts
 		deliver(c, nil, nil)
 	}
 
 	startAsyncSync := func(c libraryCommand) {
 		if syncInFlight {
+			c.conflictsOut = cachedConflicts
 			deliver(c, nil, errors.New("已有同步任务正在进行"))
 			return
 		}
@@ -765,12 +789,14 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 		}
 		if err := ctx.Err(); err != nil {
 			c.pendingOut = countPending()
+			c.conflictsOut = cachedConflicts
 			deliver(c, nil, err)
 			return
 		}
 		if c.restart {
 			if err := restartReplica(db, c.device.Library); err != nil {
 				c.pendingOut = countPending()
+				c.conflictsOut = cachedConflicts
 				deliver(c, nil, err)
 				return
 			}
@@ -836,9 +862,11 @@ func runLibrary(path string, commands <-chan libraryCommand, done chan<- struct{
 				countPending()
 			}
 			c.pendingOut = pending
-			if copies, cErr := listConflictCopies(db); cErr == nil {
-				c.conflictsOut = copies
+			switch c.kind {
+			case "load", "reload_all", "restore_backup", "restore_conflict", "dismiss_conflict":
+				refreshConflicts()
 			}
+			c.conflictsOut = cachedConflicts
 			deliver(c, lists, err)
 			if c.kind == "load" && err != nil {
 				return

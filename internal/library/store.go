@@ -128,6 +128,9 @@ func ReorderPlaylist(tx *sql.Tx, id int64, tracks []model.Track) error {
 	if _, err := tx.Exec("DELETE FROM entries WHERE playlist=?", id); err != nil {
 		return err
 	}
+	if len(tracks) == 0 {
+		return nil
+	}
 	imported := 0
 	if yes, err := IsImportedPlaylist(tx, id); err != nil {
 		return err
@@ -142,6 +145,16 @@ func ReorderPlaylist(tx *sql.Tx, id int64, tracks []model.Track) error {
 	if id < 0 {
 		slices.Reverse(order)
 	}
+	var stmt *sql.Stmt
+	if hasImported {
+		stmt, err = tx.Prepare("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,?) ON CONFLICT DO NOTHING")
+	} else {
+		stmt, err = tx.Prepare("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING")
+	}
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 	for i := range order {
 		t := order[i]
 		b, err := json.Marshal(PersistentTrack(t))
@@ -149,9 +162,9 @@ func ReorderPlaylist(tx *sql.Tx, id int64, tracks []model.Track) error {
 			return err
 		}
 		if hasImported {
-			_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track,imported) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", id, t.IdentityKey(), b, imported)
+			_, err = stmt.Exec(id, t.IdentityKey(), b, imported)
 		} else {
-			_, err = tx.Exec("INSERT INTO entries(playlist,track_key,track) VALUES(?,?,?) ON CONFLICT DO NOTHING", id, t.IdentityKey(), b)
+			_, err = stmt.Exec(id, t.IdentityKey(), b)
 		}
 		if err != nil {
 			return err
@@ -172,11 +185,33 @@ func RelinkTrack(tx *sql.Tx, oldTrack, target model.Track) error {
 	if err != nil {
 		return err
 	}
-	query := "SELECT seq,playlist,track,0 FROM entries"
+	colExpr := "0"
 	if hasImported {
-		query = "SELECT seq,playlist,track,imported FROM entries"
+		colExpr = "imported"
 	}
-	rows, err := tx.Query(query)
+	keys := oldTrack.IdentityKeys()
+	needFullScan := len(keys) == 0
+	if !needFullScan {
+		var dummy int
+		err := tx.QueryRow("SELECT 1 FROM entries WHERE track_key='' LIMIT 1").Scan(&dummy)
+		if err == nil {
+			needFullScan = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	var rows *sql.Rows
+	if needFullScan {
+		rows, err = tx.Query("SELECT seq,playlist,track," + colExpr + " FROM entries")
+	} else {
+		placeholders := strings.Repeat("?,", len(keys))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, len(keys))
+		for i, k := range keys {
+			args[i] = k
+		}
+		rows, err = tx.Query("SELECT seq,playlist,track,"+colExpr+" FROM entries WHERE track_key IN ("+placeholders+")", args...)
+	}
 	if err != nil {
 		return err
 	}
