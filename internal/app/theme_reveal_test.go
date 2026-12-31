@@ -13,6 +13,7 @@ import (
 // the control, the rest of the window dark until it reaches it, and then
 // the reveal leaves the window as it is.
 func TestThemeRevealGrowsFromTheControl(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a := newTestApp()
 	a.settings = defaultSettings()
 	tt := ui.NewTester(a.view, 1100, 760)

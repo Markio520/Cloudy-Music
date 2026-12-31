@@ -67,6 +67,7 @@ func shadowDarkness(img *image.RGBA) float64 {
 // Two independently fading cover shadows used to overlap, then drop at landing.
 // Check their actual near and far field through the handover, in both directions.
 func TestCoverShadowHandover(t *testing.T) {
+	skipSlowVisualInShort(t)
 	for _, playing := range []bool{false, true} {
 		for _, density := range []float32{1, 1.25} {
 			for _, hover := range []bool{false, true} {

@@ -17,6 +17,7 @@ import (
 // On 云阶 a long line stacked in many rows keeps above the translation and
 // the line coming next along the foot (#118).
 func TestPartitaKeepsAboveTranslation(t *testing.T) {
+	skipSlowVisualInShort(t)
 	texts := []string{"And I know that you will never ever understand the things I did for you tonight", "我曾经跨过山和大海 也穿过人山人海 我曾经拥有着的一切 转眼都飘散如烟", "I've been reading books of old, the legends and the myths"}
 	for _, size := range [][2]int{{1200, 800}, {1600, 900}, {960, 640}} {
 		bad, n := 0, 0

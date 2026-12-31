@@ -85,6 +85,7 @@ func rawPost(t *testing.T, s *Server, path, token, body string) *http.Response {
 
 // AUTH-01.
 func TestMemberInviteAdmitsExactlyOne(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{})
 	for round := range 5 {
 		inv, err := s.InviteMember(MemberInviteOptions{Nickname: fmt.Sprintf("成员%d", round)})
@@ -134,6 +135,7 @@ func TestMemberInviteAdmitsExactlyOne(t *testing.T) {
 
 // AUTH-02.
 func TestBusyLoginIsNotALockout(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{})
 	addMember(t, s, "busy", MemberInviteOptions{ApprovalMode: ApprovalSelf})
 	slot := s.accounts.loginSem
@@ -154,6 +156,7 @@ func TestBusyLoginIsNotALockout(t *testing.T) {
 
 // AUTH-03.
 func TestStrangersCannotLockOutMembers(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{})
 	_, info := addMember(t, s, "victim", MemberInviteOptions{ApprovalMode: ApprovalSelf})
 	soon := time.Now().Unix() + 300
@@ -196,6 +199,7 @@ func TestStrangersCannotLockOutMembers(t *testing.T) {
 
 // AUTH-04.
 func TestPairLockIsExplained(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{})
 	inv, err := s.InviteUser("admin")
 	if err != nil {
@@ -221,6 +225,7 @@ func TestPairLockIsExplained(t *testing.T) {
 
 // AUTH-05/AUTH-13.
 func TestQuotaRequestsNeverLowerOrPileUp(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{})
 	d, info := addMember(t, s, "quota", MemberInviteOptions{ApprovalMode: ApprovalSelf})
 	limit := func() int {
@@ -276,6 +281,7 @@ func TestQuotaRequestsNeverLowerOrPileUp(t *testing.T) {
 
 // AUTH-06/AUTH-09.
 func TestChangePasswordLimitAndPendingLogins(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{})
 	d, _ := addMember(t, s, "change", MemberInviteOptions{ApprovalMode: ApprovalDevice})
 	var pending *PendingApprovalError
@@ -310,6 +316,7 @@ func TestChangePasswordLimitAndPendingLogins(t *testing.T) {
 
 // A reservation may be withdrawn between approval and the next poll.
 func TestWithdrawnReservationIsNotReportedAsApproved(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"revoke", "disable"} {
 		t.Run(action, func(t *testing.T) {
 			s := startPlain(t, Options{})
@@ -349,6 +356,7 @@ func TestWithdrawnReservationIsNotReportedAsApproved(t *testing.T) {
 
 // AUTH-14: a lost answer must not cost a place for good.
 func TestLostApprovalAnswerFreesPlace(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{})
 	d, _ := addMember(t, s, "lost", MemberInviteOptions{ApprovalMode: ApprovalDevice})
 	claim := func() ApprovalPollResult {
@@ -404,6 +412,7 @@ func TestLostApprovalAnswerFreesPlace(t *testing.T) {
 
 // A failed write or a restart must not turn an unused grant into a permanent device.
 func TestUnusedDeviceGrantRecovery(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"rollback", "write-error", "restart", "used-before-restart"} {
 		t.Run(failure, func(t *testing.T) {
 			dir := t.TempDir()
@@ -477,6 +486,7 @@ func TestUnusedDeviceGrantRecovery(t *testing.T) {
 
 // AUTH-07.
 func TestTrustedBrowserHasOwnLoginLimit(t *testing.T) {
+	t.Parallel()
 	const pass, addr = "pw", "192.0.2.1:9"
 	dir := t.TempDir()
 	s := startAuthServer(t, dir, HashAdminPassword(pass))
@@ -513,6 +523,7 @@ func TestTrustedBrowserHasOwnLoginLimit(t *testing.T) {
 
 // AUTH-08/AUTH-10.
 func TestSecondFactorFailureAndRevocation(t *testing.T) {
+	t.Parallel()
 	const pass = "pw"
 	s := startAuthServer(t, t.TempDir(), HashAdminPassword(pass))
 	defer s.Close()

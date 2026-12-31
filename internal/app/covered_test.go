@@ -13,6 +13,7 @@ import (
 // The page under Now Playing is not built while Now Playing covers it, and
 // shows again where it was scrolled once Now Playing closes.
 func TestCoveredPageKeepsItsPlace(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a := newTestApp()
 	a.settings = defaultSettings()
 	tracks := make([]model.Track, 200)

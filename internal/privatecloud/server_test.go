@@ -20,6 +20,7 @@ import (
 )
 
 func TestPortableSongLocationsNeverCrossTransport(t *testing.T) {
+	t.Parallel()
 	op := Change{ID: ID(), Kind: "add", List: "likes", Song: Song{
 		Source: "device-file", Key: "opaque", Duration: 2900,
 		Title: "D:\\Fixture\\demo.wav", Artist: "/storage/emulated/0/Music/demo.wav",
@@ -70,6 +71,7 @@ func TestPortableSongLocationsNeverCrossTransport(t *testing.T) {
 
 // An authorized device can install a signed package and retain it after revocation.
 func TestDevicePackages(t *testing.T) {
+	t.Parallel()
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -120,6 +122,7 @@ func TestDevicePackages(t *testing.T) {
 
 // An interrupted response can be retried without generating another revision.
 func TestSyncRetry(t *testing.T) {
+	t.Parallel()
 	srv, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +146,7 @@ func TestSyncRetry(t *testing.T) {
 }
 
 func TestPlaylistImportExtraEmptyAndEqual(t *testing.T) {
+	t.Parallel()
 	nonEmpty, err := EncodePlaylistImportExtra(playlistImportExtraForTest())
 	if err != nil {
 		t.Fatal(err)
@@ -223,6 +227,7 @@ func TestPlaylistImportExtraEmptyAndEqual(t *testing.T) {
 }
 
 func TestOrderExchangeBytePagination(t *testing.T) {
+	t.Parallel()
 	srv, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -284,6 +289,7 @@ func TestOrderExchangeBytePagination(t *testing.T) {
 }
 
 func TestValidateExtraDeviceNameAndLyricOffsetHardening(t *testing.T) {
+	t.Parallel()
 	goodSong := Song{Source: "demo", Key: "k1", Title: "t"}
 	for _, badDev := range []string{"pc\n1", "pc\u202e1", `pc\name`, "pc\x001"} {
 		raw, _ := json.Marshal(ProgressExtra{Song: goodSong, PositionMS: 100, DeviceName: badDev})
@@ -314,6 +320,7 @@ func TestValidateExtraDeviceNameAndLyricOffsetHardening(t *testing.T) {
 }
 
 func TestPackagesAndBridgeStrictJSON(t *testing.T) {
+	t.Parallel()
 	srv, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)

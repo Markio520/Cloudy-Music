@@ -52,6 +52,7 @@ func TestReviewABFirstRowEverySort(t *testing.T) {
 }
 
 func TestReviewABFirstRowPagesAndSizes(t *testing.T) {
+	skipSlowVisualInShort(t)
 	pages := map[string]func(a *app){
 		"playlist": func(a *app) {},
 		"back":     func(a *app) { a.history = []route{{page: pageHome}} },

@@ -80,6 +80,7 @@ func TestStageIntensityMenu(t *testing.T) {
 // Choosing a style from the stage's menu sets its lyrics in it, and
 // choosing 流光 goes back to the classic.
 func TestStageStyleMenu(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a, tt, _ := playingApp()
 	a.nowPlaying, a.npPane = true, paneStage
 	a.pl.Seek(2 * time.Second)

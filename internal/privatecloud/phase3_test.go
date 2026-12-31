@@ -24,6 +24,7 @@ import (
 )
 
 func TestNetworkingAndHealthz(t *testing.T) {
+	t.Parallel()
 	// 1. Non-loopback rejected by default.
 	if s, err := StartWithOptions(Options{Dir: t.TempDir(), Addr: "0.0.0.0:0", Base: "https://music.example.org"}); err == nil {
 		s.Close()
@@ -106,6 +107,7 @@ func TestNetworkingAndHealthz(t *testing.T) {
 }
 
 func TestLocalStatusVersionAndLastSyncAt(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
 	if err != nil {
@@ -151,6 +153,7 @@ func TestLocalStatusVersionAndLastSyncAt(t *testing.T) {
 }
 
 func TestLogStdoutAndBackupLoopErrorLogging(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{
 		Dir:        dir,
@@ -208,6 +211,7 @@ func TestLogStdoutAndBackupLoopErrorLogging(t *testing.T) {
 }
 
 func TestStateFingerprintProfilesAndAccounts(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -248,6 +252,7 @@ func TestStateFingerprintProfilesAndAccounts(t *testing.T) {
 }
 
 func TestAccountConcurrentLoginAndRegisterFairness(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -308,6 +313,7 @@ func TestAccountConcurrentLoginAndRegisterFairness(t *testing.T) {
 }
 
 func TestAdminWebPhase3Features(t *testing.T) {
+	t.Parallel()
 	pass := ID()
 	s, err := StartWithOptions(Options{
 		Dir:               t.TempDir(),
@@ -429,6 +435,7 @@ func TestAdminWebPhase3Features(t *testing.T) {
 }
 
 func TestMultiUserTwoUsersFourDevicesIsolationAndPairingStress(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)

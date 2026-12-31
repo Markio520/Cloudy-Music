@@ -90,6 +90,7 @@ func TestSceneCuts(t *testing.T) {
 // the same frame, whatever was drawn before it, in each group, its
 // transitions too, in full motion and still.
 func TestSceneSameFrame(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a, _, _ := playingApp()
 	lines, _ := a.pl.Lyrics()
 	plan := planScene(lines, 200*time.Second)

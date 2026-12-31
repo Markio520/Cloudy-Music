@@ -12,6 +12,7 @@ import (
 )
 
 func TestHotBackupConsistentUnderActiveReaderAndAllTables(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := Start(dir, "127.0.0.1:0", "")
 	if err != nil {
@@ -184,6 +185,7 @@ func TestHotBackupConsistentUnderActiveReaderAndAllTables(t *testing.T) {
 }
 
 func TestHotBackupPreservesPreviousValidBackupOnFailure(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := Start(dir, "127.0.0.1:0", "")
 	if err != nil {
@@ -215,6 +217,7 @@ func TestHotBackupPreservesPreviousValidBackupOnFailure(t *testing.T) {
 }
 
 func TestRestorePreservesUserPoliciesAndDefaultsWithoutCollision(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := Start(dir, "127.0.0.1:0", "")
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 // gray over the opaque dark backdrop, double-draw both titles at landing, and
 // snap from grayscale AA to ClearType RGB fringes after the motion finished.
 func TestNowPlayingTitleFlightNoColorOrHandoverFlash(t *testing.T) {
+	skipSlowVisualInShort(t)
 	for _, scale := range []float32{1, 1.25} {
 		t.Run(fmt.Sprintf("scale=%.2f", scale), func(t *testing.T) {
 			a := newTestApp()

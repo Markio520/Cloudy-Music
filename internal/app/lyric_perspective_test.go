@@ -15,6 +15,7 @@ import (
 
 // The arc keeps the sung line in the middle of the window and tilted rows still seek after reflow.
 func TestLyricPerspectiveSeeksAfterReflow(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.LyricPerspective = true

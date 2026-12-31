@@ -73,6 +73,7 @@ func TestWallPlaysTheCoverClicked(t *testing.T) {
 // it shows, not where it would rest: near its edge, which is far from
 // where its row rests.
 func TestWallPlaysTheCoverSwaying(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a, tt := wallApp(t, 300, 0)
 	a.pl.Hold(0) // playing
 	for range 8 {
@@ -100,6 +101,7 @@ func TestWallPlaysTheCoverSwaying(t *testing.T) {
 // Thrown, the wall glides on past where the pointer let it go, and stops
 // at its edge rather than leaving it.
 func TestWallGlidesAndStops(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a, tt := wallApp(t, 300, 0)
 	ws := &a.wallState
 	from := ws.shown.X

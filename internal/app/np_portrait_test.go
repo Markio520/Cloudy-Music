@@ -46,6 +46,7 @@ func npLaidOut(t *testing.T, w, h int) (a *app, cover, line ui.Rect) {
 // beside it, in the middle of the window's height: its top half stayed
 // empty (#74). Tall, they go under the cover, the width of the view.
 func TestNowPlayingTallPutsLyricsUnderCover(t *testing.T) {
+	skipSlowVisualInShort(t)
 	for _, sz := range [][2]int{{912, 1368}, {1597, 2557}} {
 		w, h := sz[0], sz[1]
 		_, cover, line := npLaidOut(t, w, h)
@@ -67,6 +68,7 @@ func TestNowPlayingTallPutsLyricsUnderCover(t *testing.T) {
 
 // Wide, the lyrics stay beside the cover.
 func TestNowPlayingWideKeepsLyricsBesideCover(t *testing.T) {
+	skipSlowVisualInShort(t)
 	_, cover, line := npLaidOut(t, 1180, 780)
 	if line.X < cover.X+cover.W {
 		t.Errorf("lyrics at x %.0f, not right of the cover's %.0f", line.X, cover.X+cover.W)
@@ -137,6 +139,7 @@ func TestNowPlayingDrumIsEven(t *testing.T) {
 // words not sung yet, and it could wrap elsewhere than the line. It is the
 // line again, word over word, those to come all but unseen.
 func TestNowPlayingGlowIsTheWholeLine(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.NpLight = true

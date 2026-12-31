@@ -17,6 +17,7 @@ import (
 )
 
 func TestFamilyAccountDefaultsAndPasswordMin8(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
 	if err != nil {
@@ -75,6 +76,7 @@ func TestFamilyAccountDefaultsAndPasswordMin8(t *testing.T) {
 }
 
 func TestFamilyFirstJoinSkipAndAntiTakeover(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
 	if err != nil {
@@ -148,6 +150,7 @@ func TestFamilyFirstJoinSkipAndAntiTakeover(t *testing.T) {
 }
 
 func TestFamilyDeviceLimitFullBlockAndConcurrentRace(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
 	if err != nil {
@@ -246,6 +249,7 @@ func TestFamilyDeviceLimitFullBlockAndConcurrentRace(t *testing.T) {
 }
 
 func TestFamilyThreeApprovalModesAndQuotaRequests(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
 	if err != nil {
@@ -346,6 +350,7 @@ func TestFamilyThreeApprovalModesAndQuotaRequests(t *testing.T) {
 }
 
 func TestFamilyPasswordResetAndRestartBackupConsistency(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
 	if err != nil {
@@ -442,6 +447,7 @@ func TestFamilyPasswordResetAndRestartBackupConsistency(t *testing.T) {
 }
 
 func TestP0NoRecursiveDBLockDeadlockDuringBackupAndSync(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := Start(dir, "127.0.0.1:0", "")
 	if err != nil {
@@ -516,6 +522,7 @@ func TestP0NoRecursiveDBLockDeadlockDuringBackupAndSync(t *testing.T) {
 }
 
 func TestP0NoTxLeakOnFailedApprovalAndQuota(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -567,6 +574,7 @@ func TestP0NoTxLeakOnFailedApprovalAndQuota(t *testing.T) {
 }
 
 func TestP0UnauthTouchDeviceSeenNoPollutionAndCap(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -672,6 +680,7 @@ func TestP0UnauthTouchDeviceSeenNoPollutionAndCap(t *testing.T) {
 }
 
 func TestP0MemberInviteShortCodeLockoutAndHighEntropyBypass(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -719,6 +728,7 @@ func TestP0MemberInviteShortCodeLockoutAndHighEntropyBypass(t *testing.T) {
 }
 
 func TestP1AllowPasswordEnforcement(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -772,6 +782,7 @@ func TestP1AllowPasswordEnforcement(t *testing.T) {
 }
 
 func TestP1PasswordResetUsernameCheckAndReissueSafety(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -832,6 +843,7 @@ func TestP1PasswordResetUsernameCheckAndReissueSafety(t *testing.T) {
 }
 
 func TestP1ExpiredUnclaimedApprovedDeviceReclaimed(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -908,6 +920,7 @@ func TestP1ExpiredUnclaimedApprovedDeviceReclaimed(t *testing.T) {
 }
 
 func TestP2PendingApprovalCapInviteDeepCopyCreateUserDupAndPairTrim(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)

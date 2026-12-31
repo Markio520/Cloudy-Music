@@ -164,6 +164,7 @@ func TestFilterKeepsFocusWithNoResults(t *testing.T) {
 
 // DUI-02: the drawer of playlists in the queue scrolls to its last one.
 func TestQueueAddDrawerScrolls(t *testing.T) {
+	skipSlowVisualInShort(t)
 	for _, size := range [][2]int{{1180, 780}, {880, 580}} {
 		a := auditListApp(0, pageRecent)
 		a.settings.Motion = "off"

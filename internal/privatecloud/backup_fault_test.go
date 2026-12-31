@@ -21,6 +21,7 @@ import (
 )
 
 func TestBackupFaultSQLiteFull(t *testing.T) {
+	t.Parallel()
 	f := newFaultFixture(t)
 	s := faultServer(t, f.dir)
 	// SQLite's own page cap produces SQLITE_FULL without exhausting host disk.
@@ -45,6 +46,7 @@ func TestBackupFaultSQLiteFull(t *testing.T) {
 }
 
 func TestBackupFaultLiveDatabase(t *testing.T) {
+	t.Parallel()
 	f := newFaultFixture(t)
 	path := filepath.Join(f.dir, "server.sqlite")
 	bad := []byte("synthetic unreadable local database")
@@ -62,6 +64,7 @@ func TestBackupFaultLiveDatabase(t *testing.T) {
 }
 
 func TestBackupFaultRetentionClockRollback(t *testing.T) {
+	t.Parallel()
 	f := newFaultFixture(t)
 	future := time.Now().Add(time.Hour)
 	if e := os.Chtimes(f.snapshot, future, future); e != nil {
@@ -79,6 +82,7 @@ func TestBackupFaultRetentionClockRollback(t *testing.T) {
 }
 
 func TestBackupFaultLegacyColumns(t *testing.T) {
+	t.Parallel()
 	f := newFaultFixture(t)
 	for _, broken := range []string{"invite", "playlist_orders", "order_ops", "extras"} {
 		t.Run(broken, func(t *testing.T) {
@@ -104,6 +108,7 @@ func TestBackupFaultLegacyColumns(t *testing.T) {
 }
 
 func TestBackupFaultAdminMismatch(t *testing.T) {
+	t.Parallel()
 	f := newFaultFixture(t)
 	s := faultServer(t, f.dir)
 	if _, e := s.db.Exec("UPDATE users SET library=? WHERE id='admin'", ID()); e != nil {
@@ -118,6 +123,7 @@ func TestBackupFaultAdminMismatch(t *testing.T) {
 }
 
 func TestBackupReadOnlySpecialPathChars(t *testing.T) {
+	t.Parallel()
 	srcDir := t.TempDir()
 	s, err := Start(srcDir, "127.0.0.1:0", "")
 	if err != nil {
@@ -169,6 +175,7 @@ func TestBackupReadOnlySpecialPathChars(t *testing.T) {
 }
 
 func TestRestoreVersion0WithoutInviteTable(t *testing.T) {
+	t.Parallel()
 	snapPath := filepath.Join(t.TempDir(), "legacy-no-invite.sqlite")
 	db, err := sql.Open("sqlite", snapPath)
 	if err != nil {
@@ -272,6 +279,7 @@ func (f faultFixture) check(t *testing.T, revision int64) {
 }
 
 func TestBackupFaultDiskFull(t *testing.T) {
+	t.Parallel()
 	f := newFaultFixture(t)
 	s := faultServer(t, f.dir)
 	path, e := s.backupWithRetention(1, func(dst io.Writer, src io.Reader, _ []byte) (int64, error) {
@@ -319,6 +327,7 @@ func TestBackupFaultDiskFull(t *testing.T) {
 }
 
 func TestBackupFaultIncomplete(t *testing.T) {
+	t.Parallel()
 	f := newFaultFixture(t)
 	src, e := os.ReadFile(f.snapshot)
 	if e != nil {
@@ -357,6 +366,7 @@ func TestBackupFaultIncomplete(t *testing.T) {
 }
 
 func TestBackupFaultPinnedWAL(t *testing.T) {
+	t.Parallel()
 	f := newFaultFixture(t)
 	// Keep an external reader on an old revision while a second revocation is
 	// committed to the WAL. No service process owns the directory during restore.
@@ -402,6 +412,7 @@ func TestBackupFaultPinnedWAL(t *testing.T) {
 }
 
 func TestBackupFaultInterruption(t *testing.T) {
+	t.Parallel()
 	// Run a child on a parent-created throwaway fixture and exit without
 	// defers on either side of the single file replacement.
 	if os.Getenv("CLOUDY_BACKUP_TEST_PARENT") == strconv.Itoa(os.Getppid()) {

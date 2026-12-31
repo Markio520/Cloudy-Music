@@ -16,6 +16,7 @@ import (
 // R4-SRV-01: a service manager starts a failing upgrade again and again; the
 // copies made before it must not pile up.
 func TestFailedUpgradesKeepOneCopy(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(dir, "server.sqlite"))
 	if err != nil {
@@ -72,6 +73,7 @@ func TestFailedUpgradesKeepOneCopy(t *testing.T) {
 // R4-SRV-02: a member who is missing from an old backup is still ahead of the
 // newer backup that is restored next.
 func TestRestoreRemembersMembersMissingFromBackup(t *testing.T) {
+	t.Parallel()
 	l := &restoreLab{t: t, dir: t.TempDir()}
 	l.start()
 	older := l.backup()
@@ -125,6 +127,7 @@ func TestRestoreRemembersMembersMissingFromBackup(t *testing.T) {
 
 // R4-SRV-03: with the queue full, the answer must not tell which names exist.
 func TestFullLoginQueueHidesNames(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{})
 	addMember(t, s, "victim", MemberInviteOptions{ApprovalMode: ApprovalSelf})
 	flood(t, s)
@@ -143,6 +146,7 @@ func TestFullLoginQueueHidesNames(t *testing.T) {
 // R4-SRV-04: limits and activity recorded while the clock was ahead end once it
 // is corrected.
 func TestClockSetBack(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{})
 	d, info := addMember(t, s, "victim", MemberInviteOptions{ApprovalMode: ApprovalSelf})
 	ahead := time.Now().Unix() + 30*86400
@@ -190,6 +194,7 @@ func TestClockSetBack(t *testing.T) {
 
 // R4-SRV-05: a full disk is named in the web console and in the log.
 func TestFullDiskIsNamed(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{EnableLogs: true})
 	a := &adminServer{srv: s}
 	if got := a.publicError(&os.PathError{Op: "write", Path: "/x", Err: syscall.ENOSPC}); !strings.Contains(got, "磁盘空间不足") {
@@ -223,6 +228,7 @@ func TestFullDiskIsNamed(t *testing.T) {
 
 // R4-SRV-06: the log continues once its file can be opened again.
 func TestLogContinuesAfterFailedRotation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	l, err := newRotatingLogger(dir, 64, 1, true, false)
 	if err != nil {
@@ -256,6 +262,7 @@ func TestLogContinuesAfterFailedRotation(t *testing.T) {
 
 // R4-SRV-07: timers stand still while a machine sleeps.
 func TestElapsedCountsSleep(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
 	awake := start.Add(time.Hour)
 	if got := elapsed(start, awake); got != time.Hour {
@@ -268,6 +275,7 @@ func TestElapsedCountsSleep(t *testing.T) {
 
 // R4-SRV-08.
 func TestStaleTempsAreRemoved(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "packages"), 0700); err != nil {
 		t.Fatal(err)

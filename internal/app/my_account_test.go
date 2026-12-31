@@ -653,6 +653,7 @@ func TestAccountPasswordMin8ResetLinkLoginLimitAndPendingApprovalPoll(t *testing
 // must never dereference a nil modal pointer, must wipe secrets immediately, and
 // must clear the modal pointer once the exit animation finishes.
 func TestMyAccountModalsAnimatedExitNoPanic(t *testing.T) {
+	skipSlowVisualInShort(t)
 	for _, tc := range []struct {
 		name   string
 		motion string

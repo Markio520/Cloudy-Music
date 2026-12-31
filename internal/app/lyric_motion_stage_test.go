@@ -62,6 +62,7 @@ func lyricsApart(a, b *image.RGBA) (most, n int) {
 // Playing on to a time in the song and going there at once show the same,
 // in mid word, in mid change of line, and back from later.
 func TestLyricMotionSeekShowsAsPlayed(t *testing.T) {
+	skipSlowVisualInShort(t)
 	_, lines := readPreview(t)
 	for _, st := range pickedStyles() {
 		played, sought := newMotionRig(t, string(st), lines, 880, 580, nil), newMotionRig(t, string(st), lines, 880, 580, nil)
@@ -93,6 +94,7 @@ func TestLyricMotionSeekShowsAsPlayed(t *testing.T) {
 // Paused, in a gap in the singing and after the last word, nothing is drawn
 // again; nor while Now Playing is closed.
 func TestLyricMotionFramesStop(t *testing.T) {
+	skipSlowVisualInShort(t)
 	_, lines := readPreview(t)
 	for _, st := range newStyles {
 		m := newMotionRig(t, string(st), lines, 880, 580, nil)
@@ -208,6 +210,7 @@ func plainPanes(a *app) {
 // Choosing a style shows it at once, leaves the player alone, and is kept
 // only when saved.
 func TestLyricMotionPick(t *testing.T) {
+	skipSlowVisualInShort(t)
 	_, lines := readPreview(t)
 	m := newMotionRig(t, "", lines, 880, 580, plainPanes)
 	a := m.a
@@ -293,6 +296,7 @@ func TestLyricMotionPreviewClock(t *testing.T) {
 // The listener scrolling takes the lines: they stay through a change of line
 // and of style, then follow again.
 func TestLyricMotionBrowse(t *testing.T) {
+	skipSlowVisualInShort(t)
 	_, lines := readPreview(t)
 	for _, st := range newStyles {
 		m := newMotionRig(t, string(st), lines, 880, 580, nil)
@@ -641,6 +645,7 @@ func BenchmarkLyricFrame(b *testing.B) {
 // Twice as fast, a song is no row of jumps; its lyrics shifted late begin
 // before it does; and a loop going round to its start is a jump, once.
 func TestLyricMotionSpeedShiftAndLoop(t *testing.T) {
+	skipSlowVisualInShort(t)
 	_, lines := readPreview(t)
 	for _, st := range newStyles {
 		m := newMotionRig(t, string(st), lines, 880, 580, nil)

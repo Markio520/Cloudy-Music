@@ -22,6 +22,7 @@ import (
 )
 
 func TestAdminWebHTTPS(t *testing.T) {
+	t.Parallel()
 	fixture := httptest.NewTLSServer(http.NotFoundHandler())
 	defer fixture.Close()
 	client := fixture.Client()
@@ -151,6 +152,7 @@ func TestAdminWebHTTPS(t *testing.T) {
 }
 
 func TestSafeAdminReturn(t *testing.T) {
+	t.Parallel()
 	allowed := []string{
 		"/admin",
 		"/admin/members",
@@ -197,6 +199,7 @@ func TestSafeAdminReturn(t *testing.T) {
 
 // Forms rendered before the sections had their own pages still land correctly.
 func TestAdminLegacyAnchors(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"/admin#users": "/admin/members", "/admin#approvals": "/admin/approvals", "/admin#defaults": "/admin/defaults",
 		"/admin#packages": "/admin/sources", "/admin#backups": "/admin/backups",
@@ -208,6 +211,7 @@ func TestAdminLegacyAnchors(t *testing.T) {
 }
 
 func TestAdminErrorContextAndUploadHTML(t *testing.T) {
+	t.Parallel()
 	pass := ID()
 	srv, err := StartWithOptions(Options{Dir: t.TempDir(), Addr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0", AdminPasswordHash: HashAdminPassword(pass)})
 	if err != nil {
@@ -392,6 +396,7 @@ func TestAdminErrorContextAndUploadHTML(t *testing.T) {
 }
 
 func TestAdminLoopbackHostAndHelpers(t *testing.T) {
+	t.Parallel()
 	for _, host := range []string{"localhost", "LOCALHOST", "localhost:19764", "127.0.0.1", "127.0.0.1:8080", "[::1]", "[::1]:19764"} {
 		if !isLoopbackHost(host) {
 			t.Fatalf("expected loopback host %q to be allowed", host)
@@ -414,6 +419,7 @@ func TestAdminLoopbackHostAndHelpers(t *testing.T) {
 }
 
 func TestAdminWebFamilyAuthConsole(t *testing.T) {
+	t.Parallel()
 	pass := ID()
 	srv, err := StartWithOptions(Options{
 		Dir:               t.TempDir(),
@@ -681,6 +687,7 @@ func asPendingApproval(err error, target **PendingApprovalError) bool {
 }
 
 func TestAdminFormatUptimeAndResourcesHelpers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		sec  int64
 		want string
@@ -722,6 +729,7 @@ func TestAdminFormatUptimeAndResourcesHelpers(t *testing.T) {
 }
 
 func TestAdminWebLayout(t *testing.T) {
+	t.Parallel()
 	// 1. Static CSS safeguards: both themes, phone tab bar, no script or remote asset.
 	for _, mustContain := range []string{
 		"prefers-color-scheme:dark",
@@ -889,6 +897,7 @@ func TestAdminWebLayout(t *testing.T) {
 }
 
 func TestAdminSidebarCollapse(t *testing.T) {
+	t.Parallel()
 	pass := ID()
 	srv, err := StartWithOptions(Options{Dir: t.TempDir(), Addr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0", AdminPasswordHash: HashAdminPassword(pass)})
 	if err != nil {

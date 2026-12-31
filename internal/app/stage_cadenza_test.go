@@ -118,6 +118,7 @@ func cadenzaStage(lines []lyrics.Line) *app {
 // On 心象 a line, however long, keeps inside the window and above the
 // translation along the foot.
 func TestCadenzaFitsTheStage(t *testing.T) {
+	skipSlowVisualInShort(t)
 	for _, size := range [][2]int{{1200, 800}, {1600, 900}, {960, 640}} {
 		for ti, text := range cadenzaTestTexts {
 			at := 10 * time.Second
@@ -193,6 +194,7 @@ func TestCadenzaFitsTheStage(t *testing.T) {
 // shows: Folia eases each word frame by frame, from where the last frame
 // left it; here the ease follows from where playback is.
 func TestCadenzaSeekShowsThePlayedFrame(t *testing.T) {
+	skipSlowVisualInShort(t)
 	l := cadenzaTestLine("晚风把路灯一盏一盏点亮", 10*time.Second)
 	moment := l.Words[5].Start + 120*time.Millisecond
 	frame := func(path []time.Duration) []byte {

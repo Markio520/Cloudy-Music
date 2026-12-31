@@ -16,6 +16,7 @@ import (
 // Both sides of this transition have user_version=2. Before accounts were
 // added, devices could already be bound to distinct private spaces.
 func TestAccountBackupBeforeAccountTables(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := backupAccountServer(t, dir)
 	password := ID()
@@ -140,6 +141,7 @@ func checkSnapshotPrivacy(t *testing.T, path string, forbidden ...string) {
 }
 
 func TestAccountBackupGrantsAndPrivacy(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := backupAccountServer(t, dir)
 	if err := s.SetServerDefaults(ServerDefaults{DefaultDeviceLimit: 0, DefaultApprovalMode: ApprovalSelf, DefaultAllowSelfRemove: true, DefaultAllowPassword: true}); err != nil {
@@ -241,6 +243,7 @@ func TestAccountBackupGrantsAndPrivacy(t *testing.T) {
 }
 
 func TestAccountBackupLegacyRollback(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, e := openServerDB(filepath.Join(dir, "server.sqlite"))
 	if e != nil {
@@ -290,6 +293,7 @@ func TestAccountBackupLegacyRollback(t *testing.T) {
 }
 
 func TestAccountBackupNeverRestoresObsoletePasswords(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := backupAccountServer(t, dir)
 	if err := s.SetServerDefaults(ServerDefaults{DefaultDeviceLimit: 0, DefaultApprovalMode: ApprovalSelf, DefaultAllowSelfRemove: true, DefaultAllowPassword: true}); err != nil {

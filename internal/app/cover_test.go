@@ -153,6 +153,7 @@ func coverRegionDiff(p, q *image.RGBA, r ui.Rect, scale float32) float64 {
 // to snap between the flat flying cover and the tilted resting cover on both
 // exit and landing, without a transition animation.
 func TestCoverTiltTransitionsOnNowPlayingToggle(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.BarSpin = false

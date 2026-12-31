@@ -198,6 +198,7 @@ func TestChorusFadeFrames(t *testing.T) {
 // fly with the progress, stretching as it does, rather than leave with the
 // bar and show up at once when the view is there (#94).
 func TestChorusFliesWithNowPlaying(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a := playerBarLayoutApp()
 	a.settings.ChorusMarks = true
 	a.motion = motionFull

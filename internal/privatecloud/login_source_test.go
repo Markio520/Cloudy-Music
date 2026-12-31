@@ -67,6 +67,7 @@ func openMember(t *testing.T, s *Server, name string) (Device, AccountInfo) {
 
 // AUTH-03: whoever knows a name can lock out only their own address.
 func TestLoginLocksOnlyTheAddress(t *testing.T) {
+	t.Parallel()
 	for _, tunnel := range []bool{false, true} {
 		t.Run(fmt.Sprint("tunnel=", tunnel), func(t *testing.T) {
 			s := startPlain(t, Options{TrustedProxies: "127.0.0.1"})
@@ -93,6 +94,7 @@ func TestLoginLocksOnlyTheAddress(t *testing.T) {
 }
 
 func TestLoginGroupsIPv6(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{TrustedProxies: "127.0.0.1"})
 	openMember(t, s, "victim")
 	for i := range 5 {
@@ -104,6 +106,7 @@ func TestLoginGroupsIPv6(t *testing.T) {
 
 // A header somebody made up must not buy extra guesses.
 func TestForgedForwardingHeader(t *testing.T) {
+	t.Parallel()
 	t.Run("nobody trusted", func(t *testing.T) {
 		s := startPlain(t, Options{})
 		openMember(t, s, "victim")
@@ -139,6 +142,7 @@ func TestForgedForwardingHeader(t *testing.T) {
 
 // Many addresses at one name slow it down, and lock nobody else out.
 func TestLoginAttackFromManyAddresses(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{TrustedProxies: "127.0.0.1"})
 	device, _ := openMember(t, s, "victim")
 	openMember(t, s, "other")
@@ -195,6 +199,7 @@ func TestLoginAttackFromManyAddresses(t *testing.T) {
 
 // A name nobody has is slowed down just the same, so that says nothing.
 func TestLoginAttackOnUnknownName(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{TrustedProxies: "127.0.0.1"})
 	for i := range loginNameFailures {
 		wantLogin(t, s, 403, "nobody", "wrong-pass", fmt.Sprintf("203.0.113.%d", i))
@@ -209,6 +214,7 @@ func TestLoginAttackOnUnknownName(t *testing.T) {
 
 // One address trying one password on many names is stopped, alone.
 func TestLoginLocksAddressForAllNames(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{TrustedProxies: "127.0.0.1"})
 	openMember(t, s, "member")
 	for i := range loginAddrFailures {
@@ -231,6 +237,7 @@ func TestLoginLocksAddressForAllNames(t *testing.T) {
 
 // Six-digit codes keep one limit for everybody: changing address buys nothing.
 func TestCodesKeepTheirGlobalLimit(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{TrustedProxies: "127.0.0.1"})
 	_, info := openMember(t, s, "victim")
 	for i := range 6 {
@@ -278,6 +285,7 @@ func TestCodesKeepTheirGlobalLimit(t *testing.T) {
 }
 
 func TestLoginLimitTablesAreBounded(t *testing.T) {
+	t.Parallel()
 	s := startPlain(t, Options{})
 	now := time.Now().Unix()
 	tx, err := s.db.Begin()
@@ -353,6 +361,7 @@ func TestLoginLimitTablesAreBounded(t *testing.T) {
 }
 
 func TestClientAddr(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []string{"example.com", "10.0.0.0/33", "0.0.0.0/0", "::/0", "fe80::1%eth0", "*"} {
 		if _, err := parseTrustedProxies(bad); err == nil {
 			t.Error("accepted", bad)
@@ -405,6 +414,7 @@ func TestClientAddr(t *testing.T) {
 
 // The admin port keeps counting by peer: see loginAddr.
 func TestAdminIgnoresTrustedProxies(t *testing.T) {
+	t.Parallel()
 	s := startAuthServer(t, t.TempDir(), HashAdminPassword("pw"))
 	defer s.Close()
 	s.proxies.nets, _ = parseTrustedProxies("172.18.0.1")

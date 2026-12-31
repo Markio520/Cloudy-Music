@@ -29,6 +29,7 @@ func deskScrollApp(text string) *app {
 // color, opaque, so the characters at both edges flashed white as the line
 // slid (#357).
 func TestDeskScrollEdgesFade(t *testing.T) {
+	skipSlowVisualInShort(t)
 	text := strings.Repeat("I wake up kind of wired and I wake up kind of cold ", 2)
 	// Faint there, as it fades, character by character as on the CPU or
 	// as one as on the GPU, edged or not. (Edged and faded character by

@@ -13,6 +13,7 @@ import (
 )
 
 func TestUserIsolation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
 	if err != nil {
@@ -150,6 +151,7 @@ func TestUserIsolation(t *testing.T) {
 	}
 }
 func TestPairingLimits(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
@@ -198,6 +200,7 @@ func TestPairingLimits(t *testing.T) {
 }
 
 func TestUserMigration(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	lib, tok, invite := ID(), ID(), ID()
 	db, err := openServerDB(filepath.Join(dir, "server.sqlite"))
@@ -263,6 +266,7 @@ func TestUserMigration(t *testing.T) {
 }
 
 func TestDeviceIdentity(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
 	if err != nil {
@@ -318,6 +322,7 @@ func TestDeviceIdentity(t *testing.T) {
 }
 
 func TestDeleteMemberScopedAndAtomic(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
 	if err != nil {

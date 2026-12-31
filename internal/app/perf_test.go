@@ -72,6 +72,7 @@ func BenchmarkNowPlayingTransition(b *testing.B) {
 // Closing or reversing Now Playing must restore the scrolled playlist so
 // that clicking its first visible song still plays that song.
 func TestNowPlayingRestoresHiddenPlaylist(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a := transitionPlaylist()
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.Frame()
@@ -204,6 +205,7 @@ func TestBarDiscFrames(t *testing.T) {
 // not change for a while: a frame log of the app (MYGO_FRAME_STATS) measures
 // the rest.
 func TestNowPlayingFrameBudget(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a, tt, _ := playingApp()
 	a.settings.BarSpin = false
 	if n := framesAt(a, tt, 12*time.Second); n > 3 {

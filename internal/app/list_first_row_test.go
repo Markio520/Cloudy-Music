@@ -14,6 +14,7 @@ import (
 // 小窗口放大后，打开歌单不滚动就要完整看到并点中第一首；滚到底时最后一首
 // 完整可见。初始位置由应用决定，测试不替它滚动。
 func TestListFirstAndLastRowVisible(t *testing.T) {
+	skipSlowVisualInShort(t)
 	long := strings.Repeat("测试歌单 · 轻音乐 ", 4)
 	for _, tc := range []struct {
 		w, h, zoom int
@@ -164,6 +165,7 @@ func TestShortHeadOtherPages(t *testing.T) {
 
 // 200% 下收成图标或收进“更多”的按钮：仍能点到，悬停有说明。
 func TestShortHeadButtonsReachable(t *testing.T) {
+	skipSlowVisualInShort(t)
 	hover := func(tt *ui.Tester, label, says string) {
 		t.Helper()
 		r := barElement(t, tt, label)

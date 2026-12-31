@@ -14,6 +14,7 @@ import (
 )
 
 func TestAccountRegistrationAndDevices(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := StartWithOptions(Options{Dir: dir, Addr: "127.0.0.1:0", EnableLocalControl: true})
 	if err != nil {
@@ -116,6 +117,7 @@ func TestAccountRegistrationAndDevices(t *testing.T) {
 }
 
 func TestAccountLimitsAndRedeemRace(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := Start(dir, "127.0.0.1:0", "")
 	if err != nil {
@@ -176,6 +178,7 @@ func TestAccountLimitsAndRedeemRace(t *testing.T) {
 }
 
 func TestAccountBoundary(t *testing.T) {
+	t.Parallel()
 	s, err := Start(t.TempDir(), "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)

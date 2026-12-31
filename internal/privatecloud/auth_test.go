@@ -20,11 +20,18 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// productionCost is captured before init lowers the cost: at full strength one
-// sign-in outlasts the HTTP client timeouts under the race detector.
-var productionCost = adminBcryptCost
+// productionCost and productionPBKDF2Iterations are captured before init lowers
+// the costs: at full strength sign-in and account tests outlast timeouts or add
+// minutes of CPU time without changing protocol behavior.
+var (
+	productionCost             = adminBcryptCost
+	productionPBKDF2Iterations = accountPBKDF2Iterations
+)
 
-func init() { adminBcryptCost = bcrypt.MinCost }
+func init() {
+	adminBcryptCost = bcrypt.MinCost
+	accountPBKDF2Iterations = 1000
+}
 
 func legacyDigest(pass string) string {
 	sum := sha256.Sum256([]byte(pass))
@@ -34,6 +41,9 @@ func legacyDigest(pass string) string {
 func TestAdminPasswordDigest(t *testing.T) {
 	if productionCost != 12 {
 		t.Fatal("production bcrypt cost", productionCost)
+	}
+	if productionPBKDF2Iterations != 600000 {
+		t.Fatal("production PBKDF2 iterations", productionPBKDF2Iterations)
 	}
 	long := strings.Repeat("a", 100)
 	h := HashAdminPassword(long)

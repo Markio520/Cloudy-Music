@@ -42,6 +42,7 @@ func main() {
 	timeout := flag.Duration("timeout", 20*time.Minute, "the time a shard may take")
 	times := flag.Bool("times", false, "print the tests that took a second or more, as weights.txt holds them")
 	dry := flag.Bool("list", false, "print the tests of the shards and run nothing")
+	short := flag.Bool("short", false, "pass -test.short to skip slow frame-by-frame visual tests")
 	flag.Parse()
 	if *n < 1 || *index < 0 || *index > *n {
 		fail(fmt.Errorf("no shard %d of %d", *index, *n))
@@ -52,7 +53,7 @@ func main() {
 	if *parallel == 0 {
 		*parallel = *n
 	}
-	ok, err := run(*n, *index, *parallel, *timeout, *times, *dry)
+	ok, err := run(*n, *index, *parallel, *timeout, *times, *dry, *short)
 	if err != nil {
 		fail(err)
 	}
@@ -68,7 +69,7 @@ func fail(err error) {
 
 // run builds the tests and runs shard index of n, or all of them at 0,
 // saying whether they passed.
-func run(n, index, parallel int, timeout time.Duration, times, dry bool) (bool, error) {
+func run(n, index, parallel int, timeout time.Duration, times, dry, short bool) (bool, error) {
 	dir, err := os.MkdirTemp("", "testshard")
 	if err != nil {
 		return false, err
@@ -127,8 +128,12 @@ func run(n, index, parallel int, timeout time.Duration, times, dry bool) (bool, 
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			start := time.Now()
-			cmd := exec.Command(binary, "-test.v", "-test.timeout", timeout.String(),
-				"-test.run", "^("+strings.Join(shard, "|")+")$")
+			args := []string{"-test.v", "-test.timeout", timeout.String()}
+			if short {
+				args = append(args, "-test.short")
+			}
+			args = append(args, "-test.run", "^("+strings.Join(shard, "|")+")$")
+			cmd := exec.Command(binary, args...)
 			cmd.Dir = pkg
 			out, err := cmd.CombinedOutput()
 			lock.Lock()

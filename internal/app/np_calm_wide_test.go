@@ -29,6 +29,7 @@ func TestNowPlayingCalmKeepsProgressInNarrowerWindow(t *testing.T) {
 }
 
 func checkCalmKeepsProgress(t *testing.T, w, h int) {
+	skipSlowVisualInShort(t)
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.pl.Cue([]model.Track{{ID: 1, Name: "Copines", Duration: 200000, Artists: []model.Artist{{Name: "Aya Nakamura"}}, Album: model.Album{Name: "NAKAMURA (Deluxe Edition)"}}})

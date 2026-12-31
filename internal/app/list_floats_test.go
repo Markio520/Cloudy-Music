@@ -14,6 +14,7 @@ import (
 // while it is out of view, and above it, scrolled well down, one back to
 // the top.
 func TestListFloats(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a := editTestApp()
 	var tracks []model.Track
 	for i := range 80 {

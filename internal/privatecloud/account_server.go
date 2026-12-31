@@ -184,8 +184,11 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request, registrat
 	}
 }
 
+// accountPBKDF2Iterations is a variable only so that tests can run quickly.
+var accountPBKDF2Iterations = 600000
+
 func passwordVerifier(password, salt string) ([]byte, error) {
-	return pbkdf2.Key(sha256.New, password, []byte(salt), 600000, 32)
+	return pbkdf2.Key(sha256.New, password, []byte(salt), accountPBKDF2Iterations, 32)
 }
 
 func (s *Server) registerAccount(req accountRequest, grant string) (accountReply, error) {

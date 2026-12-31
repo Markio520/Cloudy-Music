@@ -275,6 +275,7 @@ func TestCoverStaysAsPageLoads(t *testing.T) {
 // Opening and closing, the cover shows all the way, once, and it is back in
 // the bar exactly where it left it.
 func TestNowPlayingCoverGoesAndComesBack(t *testing.T) {
+	skipSlowVisualInShort(t)
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.Smoke = false
