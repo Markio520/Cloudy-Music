@@ -87,6 +87,8 @@ type window struct {
 	renameDevID, renameDevName      string
 	adapters                        []cloud.LANAdapter
 	adaptersAt                      time.Time
+	adaptersLoading                 bool
+	adaptersRequest                 uint64
 	policyUserID                    string
 	policyLimit                     int
 	policyUnlimited                 bool
@@ -280,6 +282,8 @@ func (w *window) releaseTransientMemory() {
 
 func (w *window) cleanup() {
 	w.closed = true
+	w.adaptersRequest++
+	w.adaptersLoading = false
 	w.stopInviteTimer()
 	for _, t := range []*time.Timer{w.pollTimer, w.resetTimer} {
 		if t != nil {

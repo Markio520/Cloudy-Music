@@ -28,40 +28,63 @@ func init() {
 }
 
 func main() {
-	dir := flag.String("dir", "", "正在运行的 cloudyd 数据目录")
-	backup := flag.Bool("backup", false, "请求运行中的 cloudyd 执行进程内热备份")
-	backupKeep := flag.Int("backup-keep", 0, "保留最近备份数量（0 表示不自动清理；不填则按运行中服务器的设置）")
-	status := flag.Bool("status", false, "查询运行中的 cloudyd 状态")
-	devices := flag.Bool("devices", false, "列出运行中的 cloudyd 已授权设备指纹")
-	revoke := flag.String("revoke", "", "撤销指定设备指纹授权")
-	reset2FA := flag.Bool("reset-admin-2fa", false, "关闭运行中 cloudyd 管理页的二次验证并删除信任设备")
-	unlock := flag.Bool("unlock-admin", false, "清除运行中 cloudyd 管理页的登录锁定，不改动口令和二次验证")
-	stop := flag.Bool("stop", false, "优雅停止运行中的 cloudyd")
-	flag.Parse()
-	if flag.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "无法识别的参数 %q；开关参数请写成 -名称=false\n", flag.Arg(0))
-		os.Exit(2)
+	os.Exit(runCtl(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func runCtl(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("cloudyd-ctl", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", "", "正在运行的 cloudyd 数据目录")
+	backup := fs.Bool("backup", false, "请求运行中的 cloudyd 执行进程内热备份")
+	backupKeep := fs.Int("backup-keep", 0, "保留最近备份数量（0 表示不自动清理；不填则按运行中服务器的设置）")
+	status := fs.Bool("status", false, "查询运行中的 cloudyd 状态")
+	devices := fs.Bool("devices", false, "列出运行中的 cloudyd 已授权设备指纹")
+	revoke := fs.String("revoke", "", "撤销指定设备指纹授权")
+	renameDevice := fs.String("rename-device", "", "重命名指定设备指纹（需配合 -device-name）")
+	deviceName := fs.String("device-name", "", "与 -rename-device 配合指定新的设备名称")
+	reset2FA := fs.Bool("reset-admin-2fa", false, "关闭运行中 cloudyd 管理页的二次验证并删除信任设备")
+	unlock := fs.Bool("unlock-admin", false, "清除运行中 cloudyd 管理页的登录锁定，不改动口令和二次验证")
+	stop := fs.Bool("stop", false, "优雅停止运行中的 cloudyd")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "无法识别的参数 %q；开关参数请写成 -名称=false\n", fs.Arg(0))
+		return 2
 	}
 	keepSet := false
-	flag.Visit(func(f *flag.Flag) { keepSet = keepSet || f.Name == "backup-keep" })
+	fs.Visit(func(f *flag.Flag) { keepSet = keepSet || f.Name == "backup-keep" })
 
 	if *dir == "" {
-		fmt.Fprintln(os.Stderr, "请指定 -dir")
-		os.Exit(2)
+		fmt.Fprintln(stderr, "请指定 -dir")
+		return 2
 	}
 	if *backupKeep < 0 {
-		fmt.Fprintln(os.Stderr, "-backup-keep 不能为负数")
-		os.Exit(2)
+		fmt.Fprintln(stderr, "-backup-keep 不能为负数")
+		return 2
 	}
 	if *revoke != "" && !validHex64(*revoke) {
-		fmt.Fprintln(os.Stderr, "设备指纹格式无效（须为 64 位小写十六进制）")
-		os.Exit(2)
+		fmt.Fprintln(stderr, "设备指纹格式无效（须为 64 位小写十六进制）")
+		return 2
+	}
+	if *renameDevice != "" {
+		if !validHex64(*renameDevice) {
+			fmt.Fprintln(stderr, "设备指纹格式无效（须为 64 位小写十六进制）")
+			return 2
+		}
+		if strings.TrimSpace(*deviceName) == "" {
+			fmt.Fprintln(stderr, "请配合 -device-name 指定新的设备名称")
+			return 2
+		}
+	} else if *deviceName != "" {
+		fmt.Fprintln(stderr, "-device-name 需配合 -rename-device 使用")
+		return 2
 	}
 
 	addr, token, err := readControl(*dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, err)
+		return 1
 	}
 
 	switch {
@@ -72,61 +95,101 @@ func main() {
 		}
 		resp, err := postControl(addr, token, "/control/backup", body)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
 		path := unescapeJSON(extractJSONString(resp, `"path":"`))
 		if path == "" {
-			fmt.Fprintln(os.Stderr, "本机管理通道未返回备份路径")
-			os.Exit(1)
+			fmt.Fprintln(stderr, "本机管理通道未返回备份路径")
+			return 1
 		}
-		fmt.Println(path)
+		fmt.Fprintln(stdout, path)
 	case *status:
 		resp, err := postControl(addr, token, "/control/status", "")
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
-		fmt.Println(strings.TrimSpace(resp))
+		fmt.Fprintln(stdout, strings.TrimSpace(resp))
 	case *devices:
 		resp, err := postControl(addr, token, "/control/devices", "")
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
-		fmt.Println(strings.TrimSpace(resp))
+		fmt.Fprintln(stdout, strings.TrimSpace(resp))
 	case *revoke != "":
 		if _, err := postControl(addr, token, "/control/revoke", `{"hash":"`+*revoke+`"}`); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
-		fmt.Println("已撤销设备授权")
+		fmt.Fprintln(stdout, "已撤销设备授权")
+	case *renameDevice != "":
+		body := `{"hash":"` + *renameDevice + `","name":` + quoteJSONString(*deviceName) + `}`
+		if _, err := postControl(addr, token, "/control/rename-device", body); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "设备名称已更新")
 	case *reset2FA:
 		if _, err := postControl(addr, token, "/control/reset-admin-2fa", ""); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
-		fmt.Println("已关闭管理页二次验证，备用码与信任设备已清除")
+		fmt.Fprintln(stdout, "已关闭管理页二次验证，备用码与信任设备已清除")
 	case *unlock:
 		if _, err := postControl(addr, token, "/control/unlock-admin", ""); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
-		fmt.Println("已清除管理页登录锁定")
+		fmt.Fprintln(stdout, "已清除管理页登录锁定")
 	case *stop:
 		if _, err := postControl(addr, token, "/control/shutdown", ""); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
 		if !waitControlRemoval(*dir, 5*time.Second) {
-			fmt.Fprintln(os.Stderr, "已发送停止请求，但等待本机实例退出超时")
-			os.Exit(1)
+			fmt.Fprintln(stderr, "已发送停止请求，但等待本机实例退出超时")
+			return 1
 		}
-		fmt.Println("已发送优雅停止请求")
+		fmt.Fprintln(stdout, "已发送优雅停止请求")
 	default:
-		fmt.Fprintln(os.Stderr, "请指定操作：-backup / -status / -devices / -revoke / -reset-admin-2fa / -unlock-admin / -stop")
-		os.Exit(2)
+		fmt.Fprintln(stderr, "请指定操作：-backup / -status / -devices / -revoke / -rename-device / -reset-admin-2fa / -unlock-admin / -stop")
+		return 2
 	}
+	return 0
+}
+
+func quoteJSONString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func validHex64(s string) bool {

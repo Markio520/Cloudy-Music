@@ -773,20 +773,27 @@ func (w *window) revokeDevice(u cloud.User, id string) {
 }
 
 func (w *window) renameDevice(u cloud.User, id, name string) {
-	w.performSelection(func() (func(), error) {
-		if err := managed(cloud.LocalRenameDevice(w.dir, id, name)); err != nil {
+	w.performSelection(w.renameDeviceTask(u, id, name, cloud.LocalRenameDevice, w.loadMember))
+}
+
+func (w *window) renameDeviceTask(u cloud.User, id, name string, save func(dir, hash, name string) (bool, error), reload func(cloud.User) task) task {
+	return func() (func(), error) {
+		if err := managed(save(w.dir, id, name)); err != nil {
 			return nil, err
 		}
-		apply, err := w.loadMember(u)()
+		apply, err := reload(u)()
 		if err != nil {
-			return nil, err
+			return func() {
+				w.renameDevID, w.renameDevName = "", ""
+				w.fail("设备名称已保存，但刷新列表失败：" + err.Error())
+			}, nil
 		}
 		return func() {
 			w.renameDevID, w.renameDevName = "", ""
 			apply()
 			w.setNotice("已更新设备名称")
 		}, nil
-	})
+	}
 }
 
 // deviceList shows the devices as rows of one card, with adding at its end.

@@ -34,8 +34,8 @@ func init() {
 			continue
 		}
 		trimmed := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
-		if trimmed == "backup" || trimmed == "status" || trimmed == "devices" || trimmed == "revoke" || trimmed == "stop" ||
-			strings.HasPrefix(trimmed, "revoke=") {
+		if trimmed == "backup" || trimmed == "status" || trimmed == "devices" || trimmed == "revoke" || trimmed == "rename-device" || trimmed == "stop" ||
+			strings.HasPrefix(trimmed, "revoke=") || strings.HasPrefix(trimmed, "rename-device=") {
 			runtime.GOMAXPROCS(1)
 			debug.SetGCPercent(5)
 			debug.SetMemoryLimit(4 << 20)
@@ -188,6 +188,8 @@ type cliConfig struct {
 	status           bool
 	devices          bool
 	revoke           string
+	renameDevice     string
+	deviceName       string
 	stopRunning      bool
 	enableLog        bool
 	logStdout        bool
@@ -297,6 +299,8 @@ func parseConfig(args []string, getenv func(string) string) (cliConfig, error) {
 	fs.BoolVar(&cfg.status, "status", false, "查看服务器库标识、设备数与备份状态后退出")
 	fs.BoolVar(&cfg.devices, "devices", false, "列出设备授权指纹后退出")
 	fs.StringVar(&cfg.revoke, "revoke", "", "撤销设备指纹后退出")
+	fs.StringVar(&cfg.renameDevice, "rename-device", "", "重命名指定设备指纹后退出（需配合 -device-name）")
+	fs.StringVar(&cfg.deviceName, "device-name", "", "与 -rename-device 配合指定新的设备名称")
 	fs.BoolVar(&cfg.stopRunning, "stop", false, "优雅停止正在运行的本机实例后退出")
 	fs.BoolVar(&cfg.enableLog, "log", true, "记录脱敏轮转日志到数据目录 logs/")
 	fs.BoolVar(&cfg.logStdout, "log-stdout", defLogStdout, "将脱敏运行日志同时输出到标准错误（适合容器/systemd）")
@@ -417,6 +421,16 @@ func run() error {
 	if cfg.revoke != "" && !validHex64(cfg.revoke) {
 		return errors.New("设备指纹格式无效（须为 64 位小写十六进制）")
 	}
+	if cfg.renameDevice != "" {
+		if !validHex64(cfg.renameDevice) {
+			return errors.New("设备指纹格式无效（须为 64 位小写十六进制）")
+		}
+		if strings.TrimSpace(cfg.deviceName) == "" {
+			return errors.New("请配合 -device-name 指定新的设备名称")
+		}
+	} else if cfg.deviceName != "" {
+		return errors.New("-device-name 需配合 -rename-device 使用")
+	}
 	if cfg.resetAdmin2FA {
 		if err := privatecloud.ResetAdminTwoFactor(cfg.dir); err != nil {
 			return err
@@ -449,7 +463,7 @@ func run() error {
 
 	// For one-shot management commands against a running server, route through the
 	// authenticated local control channel so we never open a second SQLite instance.
-	if cfg.backup || cfg.status || cfg.devices || cfg.revoke != "" || cfg.stopRunning {
+	if cfg.backup || cfg.status || cfg.devices || cfg.revoke != "" || cfg.renameDevice != "" || cfg.stopRunning {
 		runtime.GOMAXPROCS(1)
 		debug.SetGCPercent(5)
 		debug.FreeOSMemory()
@@ -489,9 +503,17 @@ func run() error {
 		if ok, err := privatecloud.CallLocalRevoke(cfg.dir, cfg.revoke); ok {
 			return err
 		}
+	case cfg.renameDevice != "":
+		if ok, err := privatecloud.LocalRenameDevice(cfg.dir, cfg.renameDevice, cfg.deviceName); ok {
+			if err != nil {
+				return err
+			}
+			fmt.Println("设备名称已更新")
+			return nil
+		}
 	}
 
-	oneShot := cfg.backup || cfg.devices || cfg.revoke != "" || cfg.status
+	oneShot := cfg.backup || cfg.devices || cfg.revoke != "" || cfg.renameDevice != "" || cfg.status
 	if oneShot {
 		dbPath := filepath.Join(cfg.dir, "server.sqlite")
 		if info, err := os.Stat(dbPath); err != nil || info.IsDir() {
@@ -590,6 +612,12 @@ func run() error {
 		return nil
 	case cfg.revoke != "":
 		return srv.Revoke(cfg.revoke)
+	case cfg.renameDevice != "":
+		if err := srv.RenameDevice(cfg.renameDevice, cfg.deviceName); err != nil {
+			return err
+		}
+		fmt.Println("设备名称已更新")
+		return nil
 	}
 
 	if cfg.invite {

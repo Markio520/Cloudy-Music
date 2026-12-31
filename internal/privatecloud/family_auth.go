@@ -1450,7 +1450,7 @@ WHERE a.owner=?`, owner).Scan(&salt, &verifier, &allowPwd)
 			target = hash
 		}
 		name := strings.TrimSpace(req.DeviceName)
-		if !isDeviceHash(target) || !validDeviceName(name) || name == "" {
+		if !validLowerHex64(target) || !validDeviceName(name) || name == "" {
 			w.WriteHeader(400)
 			return
 		}
@@ -1486,6 +1486,7 @@ WHERE a.owner=?`, owner).Scan(&salt, &verifier, &allowPwd)
 			w.WriteHeader(status)
 			return
 		}
+		s.logf("device renamed source=account-self owner=%s prefix=%s", owner, target[:min(12, len(target))])
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
 	case "approvals":

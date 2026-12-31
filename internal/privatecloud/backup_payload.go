@@ -12,8 +12,11 @@ import (
 )
 
 // A SQLite quick_check or integrity_check cannot tell whether the sync
-// protocol can replay a row. Check the same records before publishing a hot
-// snapshot, accepting a restore, or migrating a single-user library.
+// protocol can replay a row. verifyBackupPayloads runs during untrusted
+// external backup verification (VerifyBackup / RestoreServerBackup) and
+// explicit manual backup checks; scheduled online hot backups use lightweight
+// quick_check + schema + streaming fingerprint verification to avoid peak
+// map allocations.
 func verifyBackupPayloads(db *sql.DB, schema, table string, multiUser bool) error {
 	var key string
 	var limit int

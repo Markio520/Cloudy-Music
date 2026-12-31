@@ -705,7 +705,7 @@ func (s *Server) handleOwnDevices(w http.ResponseWriter, r *http.Request, hash s
 			if req.Action == "logout" {
 				req.Hash = hash
 			} else {
-				if !isDeviceHash(req.Hash) || req.Hash == hash {
+				if !validLowerHex64(req.Hash) || req.Hash == hash {
 					status = 400
 					return
 				}

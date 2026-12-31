@@ -70,6 +70,18 @@ const maxSongText = 4096
 func ID() string             { var b [24]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 func digest(v string) string { h := sha256.Sum256([]byte(v)); return hex.EncodeToString(h[:]) }
 func validID(v string) bool  { _, err := hex.DecodeString(v); return len(v) == 48 && err == nil }
+func validLowerHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
 func validBase(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#\\") {
@@ -343,7 +355,8 @@ type pairRequest struct {
 }
 
 func validDeviceName(name string) bool {
-	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= 48 && strings.IndexFunc(name, unicode.IsControl) < 0
+	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= 48 &&
+		strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) }) < 0
 }
 
 func validPlatform(s string) bool {

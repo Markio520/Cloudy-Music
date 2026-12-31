@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
@@ -463,12 +464,32 @@ func (w *window) deleteMemberActions(k *kit, u cloud.User, closeForm func()) {
 	}
 }
 
+func validateDeviceNameInput(raw string) (name, errMsg string) {
+	name = strings.TrimSpace(raw)
+	if name == "" {
+		if raw != "" {
+			return "", "设备名称不能为空"
+		}
+		return "", ""
+	}
+	if !utf8.ValidString(name) || strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) }) >= 0 {
+		return "", "设备名称不能包含控制字符或方向控制符"
+	}
+	if utf8.RuneCountInString(name) > 48 {
+		return "", "设备名称不能超过 48 个字符"
+	}
+	return name, ""
+}
+
 func (w *window) renameDeviceForm(k *kit) bool {
 	c := k.ctx()
 	ui.Text(c, "设备名称（1 到 48 个字符）").FontSize(13).TextColor(k.p.muted)
 	ui.Row(c).Shrink(0).Children(func() {
 		k.input("rename-device-name", "设备名称", "例如：客厅电脑、我的手机", &w.renameDevName, 0, false)
 	})
+	if _, errMsg := validateDeviceNameInput(w.renameDevName); errMsg != "" {
+		ui.Text(c, errMsg).FontSize(12.5).TextColor(k.p.danger).LineHeight(1.4)
+	}
 	return k.entered
 }
 
@@ -477,9 +498,8 @@ func (w *window) renameDeviceActions(k *kit, u cloud.User, devID string, enter b
 		closeForm()
 		return
 	}
-	name := strings.TrimSpace(w.renameDevName)
-	valid := name != "" && utf8.RuneCountInString(name) <= 48
-	disabled := w.busy || !valid
+	name, errMsg := validateDeviceNameInput(w.renameDevName)
+	disabled := w.busy || name == "" || errMsg != ""
 	if (wide(k.primaryAction("rename-save", "保存", nil, disabled)).Clicked() || enter) && !disabled {
 		w.renameDevice(u, devID, name)
 	}

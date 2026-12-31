@@ -3,14 +3,19 @@ package serverui
 import (
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	cloud "github.com/Markio520/Cloudy-Music/internal/privatecloud"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
-var lanAdapters = cloud.LANAdapters
+var (
+	lanAdapters  = cloud.LANAdapters
+	lanRunOnMain = mygo.RunOnMain
+)
 
 // reachable reports whether invitations carry an address other devices can use.
 func (w *window) reachable() bool {
@@ -37,13 +42,39 @@ func localLink(link string) bool {
 	return u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
 }
 
-// adapterList reads the adapters at most every three seconds; views are drawn often.
+// adapterList returns the cached adapters immediately without blocking the
+// render thread, refreshing in a background goroutine at most every three seconds.
 func (w *window) adapterList() []cloud.LANAdapter {
-	if time.Since(w.adaptersAt) > 3*time.Second {
-		w.adapters, _ = lanAdapters()
-		w.adaptersAt = time.Now()
+	if !w.closed && !w.adaptersLoading && (w.adaptersAt.IsZero() || time.Since(w.adaptersAt) > 3*time.Second) {
+		w.refreshAdapters()
 	}
 	return w.adapters
+}
+
+func (w *window) refreshAdapters() {
+	if w.closed || w.adaptersLoading {
+		return
+	}
+	w.adaptersLoading = true
+	w.adaptersRequest++
+	req := w.adaptersRequest
+	go func() {
+		list, _ := lanAdapters()
+		doneAt := time.Now()
+		lanRunOnMain(func() {
+			if w.closed || req != w.adaptersRequest {
+				return
+			}
+			firstLoad := w.adaptersAt.IsZero()
+			w.adaptersLoading = false
+			w.adaptersAt = doneAt
+			changed := firstLoad || !slices.Equal(w.adapters, list)
+			w.adapters = list
+			if changed && w.win != nil {
+				w.win.Invalidate()
+			}
+		})
+	}()
 }
 
 // applyLAN saves the LAN settings, changing the firewall first when asked, and
@@ -133,7 +164,11 @@ func (w *window) lanRows(k *kit) {
 		address = net.JoinHostPort(a.IP, w.effectivePort())
 	}
 	if address == "" {
-		k.warnRow("局域网地址", cloud.ErrNoLANAddress.Error(), nil)
+		if w.adaptersLoading && w.adaptersAt.IsZero() {
+			k.stateRow("局域网地址", "正在检测网卡…", nil)
+		} else {
+			k.warnRow("局域网地址", cloud.ErrNoLANAddress.Error(), nil)
+		}
 	} else {
 		k.stateRow("局域网地址", address, nil)
 	}

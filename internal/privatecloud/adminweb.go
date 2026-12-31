@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -160,19 +159,6 @@ func parseQuotaMB(s string) (int64, bool) {
 	return int64(mb)*1_000_000 + int64(remainder), true
 }
 
-func validLowerHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
-
 // Confirmation pages for destructive actions have an address of their own and
 // only show the question, so that going back or reloading is harmless. The POST
 // behind the button goes through the session, origin and CSRF checks.
@@ -185,32 +171,32 @@ func renameDevicePath(id, hash string) string { return adminMemberPrefix + id + 
 func removeSourcePath(id string) string { return adminSourcePrefix + id + "/remove" }
 
 // confirmPath splits the address of a confirmation page into the action, its
-// target and the page it is shown over.
-func confirmPath(path string) (action, target, ret string) {
+// member owner (when scoped to a member), target and the page it is shown over.
+func confirmPath(path string) (action, owner, target, ret string) {
 	if rest, ok := strings.CutPrefix(path, adminSourcePrefix); ok {
 		if id, ok := strings.CutSuffix(rest, "/remove"); ok {
-			return "packages/delete", id, "/admin/sources"
+			return "packages/delete", "", id, "/admin/sources"
 		}
 	}
 	rest, _ := strings.CutPrefix(path, adminMemberPrefix)
 	id, rest, _ := strings.Cut(rest, "/")
 	if !validMemberID(id) {
-		return "", "", ""
+		return "", "", "", ""
 	}
 	if rest == "disable" || rest == "delete-member" {
-		return rest, id, adminMemberPrefix + id
+		return rest, id, id, adminMemberPrefix + id
 	}
 	if hash, ok := strings.CutPrefix(rest, "remove/"); ok {
-		return "revoke", hash, adminMemberPrefix + id
+		return "revoke", id, hash, adminMemberPrefix + id
 	}
 	if hash, ok := strings.CutPrefix(rest, "rename/"); ok {
-		return "rename-device", hash, adminMemberPrefix + id
+		return "rename-device", id, hash, adminMemberPrefix + id
 	}
-	return "", "", ""
+	return "", "", "", ""
 }
 
-func (a *adminServer) serveConfirm(w http.ResponseWriter, r *http.Request, csrf, action, target, ret string) {
-	dialog, status, _ := a.confirmDialog(r, csrf, action, target, ret)
+func (a *adminServer) serveConfirm(w http.ResponseWriter, r *http.Request, csrf, action, owner, target, ret string) {
+	dialog, status, _ := a.confirmDialog(r, csrf, action, owner, target, ret)
 	if status != 200 {
 		// Already done, or gone since: show where it was.
 		http.Redirect(w, r, ret, http.StatusSeeOther)
@@ -221,8 +207,8 @@ func (a *adminServer) serveConfirm(w http.ResponseWriter, r *http.Request, csrf,
 
 // reviewAction is the same step for forms that post to it.
 func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
-	action, target := r.PostForm.Get("action"), r.PostForm.Get("id")
-	if action == "revoke" {
+	action, owner, target := r.PostForm.Get("action"), strings.TrimSpace(r.PostForm.Get("id")), r.PostForm.Get("id")
+	if action == "revoke" || action == "rename-device" {
 		target = r.PostForm.Get("hash")
 	}
 	defaultRet := adminSection("/admin/" + action)
@@ -230,7 +216,7 @@ func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
 		defaultRet = "/admin"
 	}
 	ret, csrf := adminReturnFor(r, defaultRet), r.PostForm.Get("csrf")
-	dialog, status, msg := a.confirmDialog(r, csrf, action, target, ret)
+	dialog, status, msg := a.confirmDialog(r, csrf, action, owner, target, ret)
 	if status != 200 {
 		a.actionError(w, r, status, msg, ret)
 		return
@@ -240,7 +226,7 @@ func (a *adminServer) reviewAction(w http.ResponseWriter, r *http.Request) {
 
 // confirmDialog asks before action; without a valid target it returns the
 // status and message to answer with instead.
-func (a *adminServer) confirmDialog(r *http.Request, csrf, action, target, ret string) (dialog string, status int, msg string) {
+func (a *adminServer) confirmDialog(r *http.Request, csrf, action, owner, target, ret string) (dialog string, status int, msg string) {
 	field := "id"
 	switch action {
 	case "delete-member":
@@ -253,15 +239,27 @@ func (a *adminServer) confirmDialog(r *http.Request, csrf, action, target, ret s
 		if !validLowerHex64(target) {
 			return "", 400, "设备标识无效"
 		}
-		var name string
+		if owner != "" && !validMemberID(owner) {
+			return "", 400, "成员标识无效"
+		}
+		var devOwner, ownerName, name string
 		a.srv.dbRW.RLock()
-		err := a.srv.db.QueryRowContext(r.Context(), `SELECT COALESCE(n.name,'')
-FROM devices d LEFT JOIN device_names n ON n.hash=d.token_hash WHERE d.token_hash=?`, target).Scan(&name)
+		var err error
+		if owner != "" {
+			err = a.srv.db.QueryRowContext(r.Context(), `SELECT d.owner, COALESCE(NULLIF(up.nickname,''), u.name), COALESCE(n.name,'')
+FROM devices d JOIN users u ON u.id=d.owner LEFT JOIN user_policies up ON up.owner=u.id
+LEFT JOIN device_names n ON n.hash=d.token_hash WHERE d.token_hash=? AND d.owner=?`, target, owner).Scan(&devOwner, &ownerName, &name)
+		} else {
+			err = a.srv.db.QueryRowContext(r.Context(), `SELECT d.owner, COALESCE(NULLIF(up.nickname,''), u.name), COALESCE(n.name,'')
+FROM devices d JOIN users u ON u.id=d.owner LEFT JOIN user_policies up ON up.owner=u.id
+LEFT JOIN device_names n ON n.hash=d.token_hash WHERE d.token_hash=?`, target).Scan(&devOwner, &ownerName, &name)
+		}
 		a.srv.dbRW.RUnlock()
 		if err != nil {
 			return "", 404, "该设备不存在或已移除。"
 		}
-		return renameDeviceDialog(csrf, ret, target, strings.TrimSpace(name), ""), 200, ""
+		trimmed := strings.TrimSpace(name)
+		return renameDeviceDialog(csrf, ret, devOwner, target, ownerName, trimmed, trimmed, ""), 200, ""
 	}
 	var icon, title, sub, label string
 	var facts []fact
@@ -353,17 +351,34 @@ func deleteMemberDialog(csrf, ret, id, name, typed string) string {
 			`<div class="acts"><a class="btn" href="`+back+`">取消</a><button class="btn p">删除成员</button></div></form>`)
 }
 
-func renameDeviceDialog(csrf, ret, hash, name, errMsg string) string {
+func renameDeviceDialog(csrf, ret, owner, hash, ownerName, currentName, draftName, errMsg string) string {
 	invalid := ""
 	if errMsg != "" {
 		invalid = ` aria-invalid="true"`
 	}
+	displayName := strings.TrimSpace(currentName)
+	if displayName == "" && len(hash) >= 12 {
+		displayName = "未命名设备 " + hash[:12]
+	}
+	var parts []string
+	if ownerName = strings.TrimSpace(ownerName); ownerName != "" {
+		parts = append(parts, ownerName)
+	}
+	if displayName != "" {
+		parts = append(parts, displayName)
+	}
+	sub := ""
+	if len(parts) > 0 {
+		sub = `<p class="sub"><bdi>` + html.EscapeString(strings.Join(parts, " · ")) + `</bdi></p>`
+	}
 	back := html.EscapeString(ret)
 	return adminDialog("", "重命名设备", ret,
-		adminPostForm("rename-device", csrf, ret, "", "hash", hash)+
-			`<label class="field"><span>设备名称</span><input class="input" name="name" value="`+html.EscapeString(name)+`" placeholder="例如：客厅电脑、我的手机" autocomplete="off" maxlength="48" required autofocus`+invalid+`></label>`+fieldError(errMsg)+
+		sub+adminPostForm("rename-device", csrf, ret, "", "id", owner, "hash", hash)+
+			`<label class="field"><span>设备名称</span><input class="input" name="name" value="`+html.EscapeString(draftName)+`" placeholder="例如：客厅电脑、我的手机" autocomplete="off" maxlength="48" required autofocus`+invalid+`></label>`+fieldError(errMsg)+
 			`<div class="acts"><a class="btn" href="`+back+`">取消</a><button class="btn p">保存</button></div></form>`)
 }
+
+const maxAdminSubmitted = 256
 
 // firstSubmit takes the number of a one-time form. Forms without one are not
 // limited. A number is given back with forgetSubmit when the action failed.
@@ -371,6 +386,9 @@ func (a *adminServer) firstSubmit(r *http.Request) bool {
 	once := r.PostForm.Get("once")
 	if once == "" {
 		return true
+	}
+	if !validID(once) {
+		return false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -382,6 +400,18 @@ func (a *adminServer) firstSubmit(r *http.Request) bool {
 	}
 	if _, used := a.submitted[once]; used {
 		return false
+	}
+	if len(a.submitted) >= maxAdminSubmitted {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, until := range a.submitted {
+			if oldestKey == "" || until.Before(oldestTime) {
+				oldestKey, oldestTime = k, until
+			}
+		}
+		if oldestKey != "" {
+			delete(a.submitted, oldestKey)
+		}
 	}
 	if a.submitted == nil {
 		a.submitted = make(map[string]time.Time)
@@ -423,7 +453,7 @@ func (a *adminServer) renderLogin(w http.ResponseWriter, r *http.Request, msg st
 	if ret == "" {
 		if ret = adminSection(r.URL.Path); ret == "" {
 			ret = r.URL.Path
-			if _, _, over := confirmPath(ret); over != "" {
+			if _, _, _, over := confirmPath(ret); over != "" {
 				ret = over
 			}
 		}
@@ -571,14 +601,34 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 			a.actionError(w, r, 400, "设备标识无效", ret)
 			return
 		}
+		owner := strings.TrimSpace(id)
+		if owner == "" {
+			if memberID, ok := strings.CutPrefix(ret, adminMemberPrefix); ok && validMemberID(memberID) {
+				owner = memberID
+			}
+		}
+		if !validMemberID(owner) {
+			a.actionError(w, r, 400, "成员标识无效", ret)
+			return
+		}
+		var ownerName, currentName string
+		a.srv.dbRW.RLock()
+		ownerErr := a.srv.db.QueryRowContext(r.Context(), `SELECT COALESCE(NULLIF(up.nickname,''), u.name), COALESCE(n.name,'')
+FROM devices d JOIN users u ON u.id=d.owner LEFT JOIN user_policies up ON up.owner=u.id
+LEFT JOIN device_names n ON n.hash=d.token_hash WHERE d.token_hash=? AND d.owner=?`, hash, owner).Scan(&ownerName, &currentName)
+		a.srv.dbRW.RUnlock()
+		if ownerErr != nil {
+			a.actionError(w, r, 404, "该设备不存在或已移除。", ret)
+			return
+		}
 		name := strings.TrimSpace(r.PostForm.Get("name"))
-		if name == "" || !validDeviceName(name) || strings.IndexFunc(name, func(c rune) bool { return unicode.In(c, unicode.Bidi_Control) }) >= 0 {
+		if name == "" || !validDeviceName(name) {
 			csrf := r.PostForm.Get("csrf")
-			a.respond(w, csrf, ret, 400, renameDeviceDialog(csrf, ret, hash, name, "设备名称需为 1 到 48 个字符"))
+			a.respond(w, csrf, ret, 400, renameDeviceDialog(csrf, ret, owner, hash, ownerName, strings.TrimSpace(currentName), name, "设备名称需为 1 到 48 个字符"))
 			return
 		}
 		message = "设备名称已更新"
-		err = a.srv.RenameDevice(hash, name)
+		err = a.srv.RenameDeviceBy(owner, hash, name, "admin-web")
 	case "/admin/quota":
 		limit, ok := parseQuotaMB(r.PostForm.Get("mb"))
 		if !ok {

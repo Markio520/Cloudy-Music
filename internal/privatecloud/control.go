@@ -337,7 +337,7 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if err := lc.srv.RenameDevice(req.Hash, req.Name); err != nil {
+		if err := lc.srv.RenameDeviceBy("", req.Hash, req.Name, "local-control"); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": ErrorText(err)})
 			return

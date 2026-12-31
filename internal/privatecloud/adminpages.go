@@ -82,8 +82,8 @@ func (a *adminServer) servePage(w http.ResponseWriter, r *http.Request, sess adm
 		adminError(w, http.StatusNotFound, "找不到该页面。", "/admin")
 		return
 	}
-	if action, target, ret := confirmPath(r.URL.Path); action != "" {
-		a.serveConfirm(w, r, sess.csrf, action, target, ret)
+	if action, owner, target, ret := confirmPath(r.URL.Path); action != "" {
+		a.serveConfirm(w, r, sess.csrf, action, owner, target, ret)
 		return
 	}
 	// Addresses that only take forms, reached from the history or the address bar.
@@ -827,7 +827,7 @@ func memberDetail(csrf, ret string, u adminUserRow) (string, string) {
 		}
 		fmt.Fprintf(&b, `<div class="row device"><span class="ico">%s</span><div class="t"><b><bdi>%s</bdi></b><span>%s<bdi>%s</bdi></span></div>%s%s</div>`,
 			adminIcon(icon), html.EscapeString(label), dot, html.EscapeString(platform),
-			`<a class="ask" href="`+renameDevicePath(html.EscapeString(u.ID), d.Hash)+`" aria-label="重命名 `+html.EscapeString(label)+`" title="改名">`+adminIcon("edit")+`</a>`,
+			`<a class="ask edit" href="`+renameDevicePath(html.EscapeString(u.ID), d.Hash)+`" aria-label="重命名 `+html.EscapeString(label)+`" title="改名">`+adminIcon("edit")+`</a>`,
 			`<a class="ask" href="`+revokePath(html.EscapeString(u.ID), d.Hash)+`" aria-label="移除 `+html.EscapeString(label)+`" title="移除">`+adminIcon("x")+`</a>`)
 	}
 	if !u.Disabled {

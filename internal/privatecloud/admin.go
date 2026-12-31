@@ -75,11 +75,13 @@ func startAdmin(srv *Server, addr, passHash string, configs ...*tls.Config) (*ad
 		sessions:  make(map[string]adminSession),
 	}
 	a.httpSrv = &http.Server{
-		Handler: a, ErrorLog: log.New(io.Discard, "", 0),
-		ReadTimeout:    10 * time.Second,
-		WriteTimeout:   60 * time.Second,
-		IdleTimeout:    20 * time.Second,
-		MaxHeaderBytes: 8192,
+		Handler:           a,
+		ErrorLog:          log.New(io.Discard, "", 0),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       20 * time.Second,
+		MaxHeaderBytes:    8192,
 	}
 	scheme := "http"
 	if cfg != nil {
@@ -290,10 +292,23 @@ func (a *adminServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 		refuse(400, "签名或格式校验失败，请重新选择文件")
 		return
 	}
-	target := filepath.Join(a.srv.PackageDir(), p.ID+".cloudysource")
-	if old, e := os.ReadFile(target); e == nil {
-		if was, e := sourcepack.Parse(old); e == nil && was.Version != p.Version {
-			message = "已将 " + was.Version + " 替换为 " + p.Version
+	name := p.ID + ".cloudysource"
+	target := filepath.Join(a.srv.PackageDir(), name)
+	if info, statErr := os.Stat(target); statErr == nil && info.Mode().IsRegular() {
+		sz, mt := info.Size(), info.ModTime().UnixNano()
+		a.srv.pkgMu.Lock()
+		cached, hit := a.srv.pkgCache[name]
+		a.srv.pkgMu.Unlock()
+		if hit && cached.size == sz && cached.modTime == mt {
+			if cached.valid && cached.info.Version != "" && cached.info.Version != p.Version {
+				message = "已将 " + cached.info.Version + " 替换为 " + p.Version
+			}
+		} else if sz <= sourcepack.MaxSize {
+			if old, e := os.ReadFile(target); e == nil {
+				if was, e := sourcepack.Parse(old); e == nil && was.Version != p.Version {
+					message = "已将 " + was.Version + " 替换为 " + p.Version
+				}
+			}
 		}
 	}
 	tmp, err := os.CreateTemp(a.srv.PackageDir(), ".upload-*")

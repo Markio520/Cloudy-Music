@@ -54,9 +54,12 @@ WHERE token_hash=? AND disabled=0`, cutoff, hash).Scan(
 
 func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request, hash string) {
 	var in OrderBatch
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxSyncRequest))
+	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.After < 0 || len(in.Updates) > MaxOrderUpdates {
+	decErr := dec.Decode(&in)
+	trailingErr := dec.Decode(new(any))
+	r.Body = http.NoBody
+	if decErr != nil || trailingErr != io.EOF || in.After < 0 || len(in.Updates) > MaxOrderUpdates {
 		w.WriteHeader(400)
 		return
 	}
@@ -162,9 +165,12 @@ func (s *Server) exchangeOrder(hash string, in OrderBatch) (OrderBatch, error) {
 
 func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request, hash string) {
 	var in ExtrasBatch
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.After < 0 || len(in.Items) > 8 {
+	decErr := dec.Decode(&in)
+	trailingErr := dec.Decode(new(any))
+	r.Body = http.NoBody
+	if decErr != nil || trailingErr != io.EOF || in.After < 0 || len(in.Items) > 8 {
 		w.WriteHeader(400)
 		return
 	}

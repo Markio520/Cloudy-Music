@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 )
 
 const legacySchema = `CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY);
@@ -526,13 +525,26 @@ func (s *Server) DeviceName(hash string) (string, error) {
 }
 
 func (s *Server) RenameDevice(hash, name string) error {
+	return s.RenameDeviceBy("", hash, name, "admin")
+}
+
+// RenameDeviceBy updates a device's display name. When owner is non-empty, it
+// verifies that the device belongs to that member before updating.
+func (s *Server) RenameDeviceBy(owner, hash, name, source string) error {
+	owner = strings.TrimSpace(owner)
 	hash = strings.TrimSpace(hash)
-	if !isDeviceHash(hash) {
+	if !validLowerHex64(hash) {
 		return errors.New("设备标识无效")
 	}
+	if owner != "" && !validMemberID(owner) {
+		return errors.New("成员标识无效")
+	}
 	name = strings.TrimSpace(name)
-	if name == "" || !validDeviceName(name) || strings.IndexFunc(name, func(c rune) bool { return unicode.In(c, unicode.Bidi_Control) }) >= 0 {
+	if name == "" || !validDeviceName(name) {
 		return errors.New("设备名称需为 1 到 48 个字符")
+	}
+	if source == "" {
+		source = "admin"
 	}
 	s.dbRW.RLock()
 	defer s.dbRW.RUnlock()
@@ -541,12 +553,17 @@ func (s *Server) RenameDevice(hash, name string) error {
 		return err
 	}
 	defer tx.Rollback()
-	var exists int
-	if err := tx.QueryRow("SELECT COUNT(*) FROM devices WHERE token_hash=?", hash).Scan(&exists); err != nil {
-		return err
+	var actualOwner string
+	if owner != "" {
+		err = tx.QueryRow("SELECT owner FROM devices WHERE token_hash=? AND owner=?", hash, owner).Scan(&actualOwner)
+	} else {
+		err = tx.QueryRow("SELECT owner FROM devices WHERE token_hash=?", hash).Scan(&actualOwner)
 	}
-	if exists != 1 {
+	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("该设备不存在或已移除")
+	}
+	if err != nil {
+		return err
 	}
 	if _, err := tx.Exec("INSERT INTO device_names(hash,name) VALUES(?,?) ON CONFLICT(hash) DO UPDATE SET name=excluded.name", hash, name); err != nil {
 		return err
@@ -554,7 +571,7 @@ func (s *Server) RenameDevice(hash, name string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.logf("device renamed prefix=%s", hash[:min(12, len(hash))])
+	s.logf("device renamed source=%s owner=%s prefix=%s", source, actualOwner, hash[:min(12, len(hash))])
 	return nil
 }
 

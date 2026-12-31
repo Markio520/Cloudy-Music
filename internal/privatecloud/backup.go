@@ -3,7 +3,9 @@
 package privatecloud
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -215,7 +218,7 @@ func VerifyBackup(path string) (BackupInfo, error) {
 	case 0:
 		// Earlier single-user databases may lack extension tables, but any
 		// that do exist must be readable before migration is attempted.
-		if err := verifyTables(db, "main", false, []backupTable{
+		if err := verifyTables(db, "main", false, true, []backupTable{
 			{"devices", "hash", false},
 			{"changes", "seq,id,data", false},
 			{"invite", "hash,expires", true},
@@ -259,7 +262,11 @@ func VerifyBackup(path string) (BackupInfo, error) {
 // file may still be missing a table or a revision required by the protocol.
 // Optional tables introduced after user_version 2 are initialized on start.
 func verifySpaceSchema(db *sql.DB, schema string) error {
-	if err := verifyTables(db, schema, true, []backupTable{
+	return verifySpaceSchemaWithPayloads(db, schema, true)
+}
+
+func verifySpaceSchemaWithPayloads(db *sql.DB, schema string, checkPayloads bool) error {
+	if err := verifyTables(db, schema, true, checkPayloads, []backupTable{
 		{"invite", "hash,expires,owner,code", false},
 		{"changes", "owner,id,seq,data", false},
 		{"playlist_orders", "owner,list,version,updated_at,data", false},
@@ -300,7 +307,7 @@ type backupTable struct {
 	optional      bool
 }
 
-func verifyTables(db *sql.DB, schema string, multiUser bool, tables []backupTable) error {
+func verifyTables(db *sql.DB, schema string, multiUser, checkPayloads bool, tables []backupTable) error {
 	for _, table := range tables {
 		if table.optional {
 			var present bool
@@ -318,8 +325,10 @@ func verifyTables(db *sql.DB, schema string, multiUser bool, tables []backupTabl
 		if e = rows.Close(); e != nil {
 			return e
 		}
-		if e = verifyBackupPayloads(db, schema, table.name, multiUser); e != nil {
-			return e
+		if checkPayloads {
+			if e = verifyBackupPayloads(db, schema, table.name, multiUser); e != nil {
+				return e
+			}
 		}
 	}
 	return nil
@@ -341,74 +350,123 @@ func publishSnapshot(tmp, dest string) error {
 // backupStateFingerprint captures committed live DB state across all core tables
 // so snapshot verification can detect stale or partial backups, not just changes.seq.
 type backupStateFingerprint struct {
-	UsersDigest    string
-	Library        string
-	ChangeMaxSeq   int64
-	ChangeCount    int64
-	DevicesCount   int64
-	DevicesDigest  string
-	OrdersCount    int64
-	OrdersDigest   string
-	OrderOpsCount  int64
-	OrderOpsMax    int64
-	ExtrasCount    int64
-	ExtrasDigest   string
-	ProfilesCount  int64
-	ProfilesDigest string
-	AccountsCount  int64
-	AccountsDigest string
-	PoliciesDigest string
-	DefaultsDigest string
+	UsersDigest       string
+	Library           string
+	ChangeMaxSeq      int64
+	ChangeCount       int64
+	DevicesCount      int64
+	DevicesDigest     string
+	DeviceNamesCount  int64
+	DeviceNamesDigest string
+	OrdersCount       int64
+	OrdersDigest      string
+	OrderOpsCount     int64
+	OrderOpsMax       int64
+	ExtrasCount       int64
+	ExtrasDigest      string
+	ProfilesCount     int64
+	ProfilesDigest    string
+	AccountsCount     int64
+	AccountsDigest    string
+	PoliciesDigest    string
+	DefaultsDigest    string
+}
+
+func hashQueryRows(db *sql.DB, query string, cols int) (int64, string, error) {
+	rows, err := db.Query(query)
+	if err != nil {
+		return 0, "", err
+	}
+	defer rows.Close()
+	vals := make([]sql.NullString, cols)
+	ptrs := make([]any, cols)
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	h := sha256.New()
+	var count int64
+	var lenBuf [16]byte
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return 0, "", err
+		}
+		count++
+		for _, v := range vals {
+			if !v.Valid {
+				h.Write([]byte("N;"))
+				continue
+			}
+			b := strconv.AppendInt(lenBuf[:0], int64(len(v.String)), 10)
+			h.Write(b)
+			h.Write([]byte{':'})
+			_, _ = io.WriteString(h, v.String)
+			h.Write([]byte{';'})
+		}
+		h.Write([]byte{'\n'})
+	}
+	if err := rows.Err(); err != nil {
+		return 0, "", err
+	}
+	if count == 0 {
+		return 0, "", nil
+	}
+	return count, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func readStateFingerprint(db *sql.DB, schema string) (backupStateFingerprint, error) {
 	var fp backupStateFingerprint
-	if err := db.QueryRow("SELECT COALESCE(GROUP_CONCAT(id || ':' || library || ':' || disabled, ','), '') FROM (SELECT id,library,disabled FROM " + schema + ".users ORDER BY id)").Scan(&fp.UsersDigest); err != nil {
+	var err error
+	if _, fp.UsersDigest, err = hashQueryRows(db, "SELECT id, library, disabled FROM "+schema+".users ORDER BY id", 3); err != nil {
 		return fp, err
 	}
-	if err := db.QueryRow("SELECT id FROM " + schema + ".library LIMIT 1").Scan(&fp.Library); err != nil {
+	if err = db.QueryRow("SELECT id FROM " + schema + ".library LIMIT 1").Scan(&fp.Library); err != nil {
 		return fp, fmt.Errorf("缺少曲库标识: %w", err)
 	}
-	if err := db.QueryRow("SELECT COALESCE(MAX(seq),0), COUNT(*) FROM "+schema+".changes").Scan(&fp.ChangeMaxSeq, &fp.ChangeCount); err != nil {
+	if err = db.QueryRow("SELECT COALESCE(MAX(seq),0), COUNT(*) FROM "+schema+".changes").Scan(&fp.ChangeMaxSeq, &fp.ChangeCount); err != nil {
 		return fp, fmt.Errorf("变更记录不可读: %w", err)
 	}
-	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(hash, ','), '') FROM (SELECT owner || ':' || token_hash AS hash FROM "+schema+".devices ORDER BY token_hash)").Scan(&fp.DevicesCount, &fp.DevicesDigest); err != nil {
+	if fp.DevicesCount, fp.DevicesDigest, err = hashQueryRows(db, "SELECT owner, token_hash FROM "+schema+".devices ORDER BY token_hash", 2); err != nil {
 		return fp, fmt.Errorf("设备列表不可读: %w", err)
 	}
-	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(list || ':' || version || ':' || updated_at || ':' || LENGTH(data), ','), '') FROM (SELECT list, version, updated_at, data FROM "+schema+".playlist_orders ORDER BY owner,list)").Scan(&fp.OrdersCount, &fp.OrdersDigest); err != nil {
+	if fp.OrdersCount, fp.OrdersDigest, err = hashQueryRows(db, "SELECT owner, list, version, updated_at, LENGTH(data) FROM "+schema+".playlist_orders ORDER BY owner, list", 5); err != nil {
 		return fp, fmt.Errorf("排序表不可读: %w", err)
 	}
-	if err := db.QueryRow("SELECT COUNT(*), COALESCE(MAX(version),0) FROM "+schema+".order_ops").Scan(&fp.OrderOpsCount, &fp.OrderOpsMax); err != nil {
+	if err = db.QueryRow("SELECT COUNT(*), COALESCE(MAX(version),0) FROM "+schema+".order_ops").Scan(&fp.OrderOpsCount, &fp.OrderOpsMax); err != nil {
 		return fp, fmt.Errorf("排序操作表不可读: %w", err)
 	}
-	if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(kind || ':' || version || ':' || updated_at || ':' || device_hash || ':' || LENGTH(data), ','), '') FROM (SELECT kind, version, updated_at, device_hash, data FROM "+schema+".extras ORDER BY owner,kind)").Scan(&fp.ExtrasCount, &fp.ExtrasDigest); err != nil {
+	if fp.ExtrasCount, fp.ExtrasDigest, err = hashQueryRows(db, "SELECT owner, kind, version, updated_at, device_hash, LENGTH(data) FROM "+schema+".extras ORDER BY owner, kind", 6); err != nil {
 		return fp, fmt.Errorf("附加状态表不可读: %w", err)
 	}
-	var hasProfiles, hasAccounts bool
-	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='profiles'), EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='accounts')").Scan(&hasProfiles, &hasAccounts); err != nil {
+	var hasDeviceNames, hasProfiles, hasAccounts bool
+	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='device_names'), EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='profiles'), EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='accounts')").Scan(&hasDeviceNames, &hasProfiles, &hasAccounts); err != nil {
 		return fp, fmt.Errorf("表结构不可读: %w", err)
 	}
+	if hasDeviceNames {
+		if fp.DeviceNamesCount, fp.DeviceNamesDigest, err = hashQueryRows(db, "SELECT hash, name FROM "+schema+".device_names ORDER BY hash", 2); err != nil {
+			return fp, fmt.Errorf("设备名称表不可读: %w", err)
+		}
+	}
 	if hasProfiles {
-		if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(owner || ':' || LENGTH(data), ','), '') FROM (SELECT owner, data FROM "+schema+".profiles ORDER BY owner)").Scan(&fp.ProfilesCount, &fp.ProfilesDigest); err != nil {
+		if fp.ProfilesCount, fp.ProfilesDigest, err = hashQueryRows(db, "SELECT owner, LENGTH(data) FROM "+schema+".profiles ORDER BY owner", 2); err != nil {
 			return fp, fmt.Errorf("个人配置表不可读: %w", err)
 		}
 	}
 	if hasAccounts {
-		if err := db.QueryRow("SELECT COUNT(*), COALESCE(GROUP_CONCAT(owner || ':' || LENGTH(salt) || ':' || LENGTH(verifier), ','), '') FROM (SELECT owner, salt, verifier FROM "+schema+".accounts ORDER BY owner)").Scan(&fp.AccountsCount, &fp.AccountsDigest); err != nil {
+		if fp.AccountsCount, fp.AccountsDigest, err = hashQueryRows(db, "SELECT owner, LENGTH(salt), LENGTH(verifier) FROM "+schema+".accounts ORDER BY owner", 3); err != nil {
 			return fp, fmt.Errorf("账号表不可读: %w", err)
 		}
 	}
 	var hasPolicies, hasDefaults bool
-	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='user_policies'), EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='server_defaults')").Scan(&hasPolicies, &hasDefaults); err != nil {
+	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='user_policies'), EXISTS(SELECT 1 FROM "+schema+".sqlite_master WHERE type='table' AND name='server_defaults')").Scan(&hasPolicies, &hasDefaults); err != nil {
 		return fp, fmt.Errorf("策略表结构不可读: %w", err)
 	}
 	if hasPolicies {
-		if err := db.QueryRow("SELECT COALESCE(GROUP_CONCAT(owner || ':' || device_limit || ':' || approval_mode || ':' || allow_self_remove || ':' || allow_password, ','), '') FROM (SELECT owner, device_limit, approval_mode, allow_self_remove, allow_password FROM " + schema + ".user_policies ORDER BY owner)").Scan(&fp.PoliciesDigest); err != nil {
+		if _, fp.PoliciesDigest, err = hashQueryRows(db, "SELECT owner, device_limit, approval_mode, allow_self_remove, allow_password FROM "+schema+".user_policies ORDER BY owner", 5); err != nil {
 			return fp, fmt.Errorf("成员策略表不可读: %w", err)
 		}
 	}
 	if hasDefaults {
-		if err := db.QueryRow("SELECT COALESCE(public_registration || ':' || default_device_limit || ':' || default_approval_mode || ':' || default_allow_self_remove || ':' || default_allow_password, '') FROM " + schema + ".server_defaults WHERE id=1").Scan(&fp.DefaultsDigest); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if _, fp.DefaultsDigest, err = hashQueryRows(db, "SELECT public_registration, default_device_limit, default_approval_mode, default_allow_self_remove, default_allow_password FROM "+schema+".server_defaults WHERE id=1", 5); err != nil {
 			return fp, fmt.Errorf("默认策略表不可读: %w", err)
 		}
 	}
@@ -418,10 +476,21 @@ func readStateFingerprint(db *sql.DB, schema string) (backupStateFingerprint, er
 // BackupWithRetention creates an integrity-checked SQLite snapshot and prunes
 // oldest backups beyond keep when keep > 0.
 func (s *Server) BackupWithRetention(keep int) (string, error) {
-	return s.backupWithRetention(keep, io.CopyBuffer)
+	return s.backupWithRetentionMode(keep, io.CopyBuffer, true)
+}
+
+// scheduledBackupWithRetention runs the periodic online hot backup using
+// lightweight quick_check + schema + streaming fingerprint verification without
+// re-decoding every stored payload into heap maps.
+func (s *Server) scheduledBackupWithRetention(keep int) (string, error) {
+	return s.backupWithRetentionMode(keep, io.CopyBuffer, false)
 }
 
 func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reader, []byte) (int64, error)) (string, error) {
+	return s.backupWithRetentionMode(keep, copyData, true)
+}
+
+func (s *Server) backupWithRetentionMode(keep int, copyData func(io.Writer, io.Reader, []byte) (int64, error), checkPayloads bool) (string, error) {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
 	select {
@@ -443,7 +512,11 @@ func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reade
 	// SQLite VACUUM INTO which snapshots the latest committed WAL state consistently.
 	expected, snapErr := func() (backupStateFingerprint, error) {
 		s.dbRW.Lock()
-		defer s.dbRW.Unlock()
+		s.backupActive.Store(true)
+		defer func() {
+			s.backupActive.Store(false)
+			s.dbRW.Unlock()
+		}()
 
 		expected, err := readStateFingerprint(s.db, "main")
 		if err != nil {
@@ -487,7 +560,7 @@ func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reade
 		s.releaseMemNow()
 		return "", fmt.Errorf("备份完整性校验失败: %w", err)
 	}
-	if err := verifyBackupSnapshot(tmp, expected); err != nil {
+	if err := verifyBackupSnapshotMode(tmp, expected, checkPayloads); err != nil {
 		s.releaseMemNow()
 		return "", err
 	}
@@ -506,6 +579,10 @@ func (s *Server) backupWithRetention(keep int, copyData func(io.Writer, io.Reade
 // verifyBackupSnapshot opens tmp read-only outside s.dbRW with low-memory PRAGMAs
 // and ensures the snapshot is structurally sound and matches the live DB fingerprint.
 func verifyBackupSnapshot(path string, expected backupStateFingerprint) error {
+	return verifyBackupSnapshotMode(path, expected, true)
+}
+
+func verifyBackupSnapshotMode(path string, expected backupStateFingerprint, checkPayloads bool) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -529,7 +606,7 @@ func verifyBackupSnapshot(path string, expected backupStateFingerprint) error {
 	if !strings.EqualFold(integrity, "ok") {
 		return fmt.Errorf("备份损坏: %s", integrity)
 	}
-	if err := verifySpaceSchema(vdb, "main"); err != nil {
+	if err := verifySpaceSchemaWithPayloads(vdb, "main", checkPayloads); err != nil {
 		return err
 	}
 	actual, err := readStateFingerprint(vdb, "main")
@@ -537,10 +614,11 @@ func verifyBackupSnapshot(path string, expected backupStateFingerprint) error {
 		return fmt.Errorf("备份状态校验失败: %w", err)
 	}
 	if actual != expected {
-		return fmt.Errorf("备份快照内容过旧或不一致: rev %d/%d changes %d/%d devices %d/%d orders %d/%d extras %d/%d profiles %d/%d accounts %d/%d",
+		return fmt.Errorf("备份快照内容过旧或不一致: rev %d/%d changes %d/%d devices %d/%d device_names %d/%d orders %d/%d extras %d/%d profiles %d/%d accounts %d/%d",
 			actual.ChangeMaxSeq, expected.ChangeMaxSeq,
 			actual.ChangeCount, expected.ChangeCount,
 			actual.DevicesCount, expected.DevicesCount,
+			actual.DeviceNamesCount, expected.DeviceNamesCount,
 			actual.OrdersCount, expected.OrdersCount,
 			actual.ExtrasCount, expected.ExtrasCount,
 			actual.ProfilesCount, expected.ProfilesCount,

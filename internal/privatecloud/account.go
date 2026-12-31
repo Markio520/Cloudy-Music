@@ -3,14 +3,12 @@ package privatecloud
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -74,8 +72,6 @@ type accountRecoveryRequest struct {
 	RequestedLimit int    `json:"requestedLimit,omitempty"`
 	Reason         string `json:"reason,omitempty"`
 }
-
-func isDeviceHash(s string) bool { _, err := hex.DecodeString(s); return len(s) == 64 && err == nil }
 
 type AccountDevice struct {
 	Hash, Name string
@@ -254,9 +250,9 @@ func validPassword(pw string) bool {
 }
 
 func (r accountRequest) valid() bool {
-	return strings.TrimSpace(r.Name) != "" && validDeviceName(r.Name) && strings.IndexFunc(r.Name, func(c rune) bool { return unicode.In(c, unicode.Bidi_Control) }) < 0 &&
+	return strings.TrimSpace(r.Name) != "" && validDeviceName(r.Name) &&
 		validDeviceName(r.DeviceName) && validPassword(r.Password) &&
-		(r.Nickname == "" || (validDeviceName(r.Nickname) && strings.IndexFunc(r.Nickname, func(c rune) bool { return unicode.In(c, unicode.Bidi_Control) }) < 0)) &&
+		(r.Nickname == "" || validDeviceName(r.Nickname)) &&
 		(r.Platform == "" || validPlatform(r.Platform))
 }
 
@@ -473,7 +469,7 @@ func (d Device) MyDevices(ctx context.Context) ([]AccountDevice, error) {
 		return nil, err
 	}
 	for _, dev := range list {
-		if !isDeviceHash(dev.Hash) || !validDeviceName(dev.Name) {
+		if !validLowerHex64(dev.Hash) || !validDeviceName(dev.Name) {
 			return nil, errors.New("设备信息无效")
 		}
 	}
@@ -495,7 +491,7 @@ func (d Device) InviteDevice(ctx context.Context) (Pairing, error) {
 }
 
 func (d Device) RemoveDevice(ctx context.Context, hash string) error {
-	if !isDeviceHash(hash) {
+	if !validLowerHex64(hash) {
 		return errors.New("设备标识无效")
 	}
 	return d.accountDevices(ctx, "remove", hash, &struct{}{})
@@ -574,7 +570,7 @@ func (d Device) RenameDevice(ctx context.Context, hash, name string) error {
 	if name == "" || !validDeviceName(name) {
 		return errors.New("设备名称需为 1 到 48 个字符")
 	}
-	if hash != "" && !isDeviceHash(hash) {
+	if hash != "" && !validLowerHex64(hash) {
 		return errors.New("设备标识无效")
 	}
 	return d.callAccountSelf(ctx, accountSelfRequest{Action: "rename-device", Hash: hash, DeviceName: name}, nil)

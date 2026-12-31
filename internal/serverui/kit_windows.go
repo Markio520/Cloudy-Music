@@ -615,7 +615,7 @@ func (k *kit) pick(key, name string, selected *int, disabled bool, labels ...str
 func (k *kit) input(key, label, placeholder string, val *string, width float32, password bool) bool {
 	c := k.ctx()
 	box := ui.Row(c.Key(key)).Height(34).PaddingX(12).Radius(9).AlignItems(ui.Center).Background(k.p.hover)
-	if key == "invite-name" || key == "confirm-nickname" {
+	if key == "invite-name" || key == "confirm-nickname" || key == "rename-device-name" {
 		box.Height(42).Radius(11)
 	}
 	if width > 0 {

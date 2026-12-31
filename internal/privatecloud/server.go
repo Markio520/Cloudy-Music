@@ -71,16 +71,18 @@ type Server struct {
 	proxies        trustedProxies
 	lan            lanState
 
-	syncSem     chan struct{}
-	pkgSem      chan struct{} // component and package downloads
-	listSem     chan struct{} // small lists, never queued behind a download
-	backupMu    sync.Mutex
-	backupWg    sync.WaitGroup
-	dbRW        sync.RWMutex
-	pkgMu       sync.Mutex
-	pkgCache    map[string]pkgMeta
-	bridgeMu    sync.Mutex
-	bridgeCache map[string]bridgeManifestMeta
+	syncSem      chan struct{}
+	syncReadSem  chan struct{} // bounds concurrent pre-read sync bodies before syncSem
+	pkgSem       chan struct{} // component and package downloads
+	listSem      chan struct{} // small lists, never queued behind a download
+	backupMu     sync.Mutex
+	backupWg     sync.WaitGroup
+	backupActive atomic.Bool
+	dbRW         sync.RWMutex
+	pkgMu        sync.Mutex
+	pkgCache     map[string]pkgMeta
+	bridgeMu     sync.Mutex
+	bridgeCache  map[string]bridgeManifestMeta
 
 	stopOnce     sync.Once
 	stopCh       chan struct{}
@@ -217,6 +219,7 @@ func StartWithOptions(opts Options) (*Server, error) {
 		backupEvery: opts.BackupInterval,
 		proxies:     trustedProxies{nets: proxies},
 		syncSem:     make(chan struct{}, opts.MaxSyncWorkers),
+		syncReadSem: make(chan struct{}, max(2, opts.MaxSyncWorkers)),
 		pkgSem:      make(chan struct{}, opts.MaxPackageWorkers),
 		listSem:     make(chan struct{}, 1),
 		pkgCache:    make(map[string]pkgMeta),
@@ -306,7 +309,7 @@ END;`)
 	if opts.Tunnel {
 		handler = tunnelGateway(gatewayHost, s)
 	}
-	s.http = &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0), ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	s.http = &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	served := ln
 	if opts.LAN {
 		served = s.startLAN(ln, lanCert)
@@ -365,12 +368,14 @@ func (s *Server) releaseMemNow() {
 	s.lastFree.Store(time.Now().UnixMilli())
 }
 
+const releaseMemCooldownMs = 5000
+
 // maybeReleaseMem runs in the background so the response it follows is not
-// held back by a collection.
+// held back by a collection, and throttles full STW GC bursts.
 func (s *Server) maybeReleaseMem() {
 	now := time.Now().UnixMilli()
 	prev := s.lastFree.Load()
-	if now-prev < 250 || !s.lastFree.CompareAndSwap(prev, now) {
+	if now-prev < releaseMemCooldownMs || !s.lastFree.CompareAndSwap(prev, now) {
 		return
 	}
 	go s.releaseMemNow()
@@ -412,7 +417,7 @@ func (s *Server) backupLoop(interval time.Duration) {
 			case <-t.C:
 			}
 		}
-		if _, err := s.BackupWithRetention(s.backupKeep); err != nil {
+		if _, err := s.scheduledBackupWithRetention(s.backupKeep); err != nil {
 			s.logf("scheduled backup failed: %v", err)
 			wait = min(interval, backupRetryDelay)
 			continue
@@ -551,8 +556,10 @@ func writeBusy(w http.ResponseWriter) {
 }
 
 // admitSync checks the device and reads the whole body before taking a worker,
-// so neither unknown tokens nor slow uploads can occupy one. The caller must
-// release s.syncSem when it returns true.
+// so neither unknown tokens nor slow uploads can occupy one. Concurrent body
+// reads are bounded by s.syncReadSem so high concurrency cannot exceed the
+// memory budget before acquiring s.syncSem. The caller must release s.syncSem
+// when it returns true.
 func (s *Server) admitSync(w http.ResponseWriter, r *http.Request, hash string, limit int64) bool {
 	var owner string
 	s.dbRW.RLock()
@@ -569,16 +576,25 @@ func (s *Server) admitSync(w http.ResponseWriter, r *http.Request, hash string, 
 	if key, vouched := s.clientAddr(r); vouched {
 		s.accounts.familiar.add(owner, key)
 	}
+	if r.ContentLength > limit {
+		w.WriteHeader(400)
+		return false
+	}
+	if !acquireSem(r.Context(), s.syncReadSem) {
+		writeBusy(w)
+		return false
+	}
+	defer func() { <-s.syncReadSem }()
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		w.WriteHeader(400)
 		return false
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
 	if !acquireSem(r.Context(), s.syncSem) {
 		writeBusy(w)
 		return false
 	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	return true
 }
 
@@ -586,6 +602,8 @@ func (s *Server) releaseSync() {
 	<-s.syncSem
 	s.maybeReleaseMem()
 }
+
+const faultLogMaxEntries = 256
 
 // faultLog limits repeated 500 records so a broken disk cannot flood the log.
 type faultLog struct {
@@ -596,7 +614,15 @@ type faultLog struct {
 func (f *faultLog) allow(key string, now time.Time) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if now.Sub(f.last[key]) < time.Minute {
+	for k, ts := range f.last {
+		if now.Sub(ts) >= time.Minute {
+			delete(f.last, k)
+		}
+	}
+	if ts, ok := f.last[key]; ok && now.Sub(ts) < time.Minute {
+		return false
+	}
+	if len(f.last) >= faultLogMaxEntries {
 		return false
 	}
 	if f.last == nil {
@@ -642,6 +668,17 @@ func (s *Server) failSync(w http.ResponseWriter, r *http.Request, err error) {
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
+	if s.backupActive.Load() {
+		select {
+		case <-s.stopCh:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "unavailable"})
+			return
+		default:
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "backup": "active", "version": ServerVersion})
+		return
+	}
 	s.dbRW.RLock()
 	var err error
 	if s.db == nil {
@@ -782,9 +819,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var b Batch
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxSyncRequest))
+	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	if dec.Decode(&b) != nil || dec.Decode(new(any)) != io.EOF || b.After < 0 || len(b.Changes) > 100 {
+	decErr := dec.Decode(&b)
+	trailingErr := dec.Decode(new(any))
+	r.Body = http.NoBody
+	if decErr != nil || trailingErr != io.EOF || b.After < 0 || len(b.Changes) > 100 {
 		w.WriteHeader(400)
 		return
 	}
