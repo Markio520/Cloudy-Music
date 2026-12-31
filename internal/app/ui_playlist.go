@@ -991,7 +991,7 @@ func (a *app) playlistTop(c *ui.Context) {
 	maxNameW := min(float32(320), max(120, a.pageWidth(c)-280))
 	// Reserve the window controls, both navigation buttons when present,
 	// and the playlist's own cover and play button before fitting its text.
-	room := a.pageWidth(c) - c.TitleBar().Right - 20 - 80 - 84
+	room := a.pageWidth(c) - a.titleBarRight(c) - 20 - 80 - 84
 	if len(a.history) > 0 || len(a.forward) > 0 {
 		room -= 42
 		if len(a.forward) > 0 {

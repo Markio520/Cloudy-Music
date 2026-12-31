@@ -565,7 +565,8 @@ func Run() error {
 			StateKey:      "main",
 			TitleBarStyle: mygo.TitleBarHidden,
 			// As tall as the edge over a page (Linux, Windows).
-			TitleBarHeight: buttonsHeight,
+			TitleBarHeight:    buttonsHeight,
+			HideWindowButtons: runtime.GOOS == "windows",
 			// Inset from the corner, within the sidebar, as macOS 26's
 			// apps with a sidebar place them.
 			TrafficLightPosition: &mygo.Point{X: 20, Y: 20},

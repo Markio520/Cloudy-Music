@@ -79,7 +79,11 @@ func (a *app) npTopButtons(c *ui.Context, shown, groupClose bool) {
 		icon, label = iconLeaveFull, "退出全屏 (Esc)"
 	}
 	bar := c.TitleBar()
+	showWinButtons := !full && a.customWindowButtons(c)
 	right, height := bar.Right+14, topBar(c)
+	if showWinButtons {
+		right = 10
+	}
 	if groupClose {
 		right = bar.Right + npTopGap
 		if bar.Height > 0 {
@@ -102,11 +106,17 @@ func (a *app) npTopButtons(c *ui.Context, shown, groupClose bool) {
 			a.openSettingsAt(a.npSettingsAt())
 			a.settingsView.fromNp = true
 		}
+		if showWinButtons {
+			a.windowButtons(c, true)
+		}
 	})
 	if hint {
 		// Keep the tip in the title strip, clear of the first lyric and
 		// of the centered close button even on a narrow, zoomed window.
 		gap := right + 2*(npTopButton+npTopGap) + 6
+		if showWinButtons {
+			gap += customWindowButtonsWidth
+		}
 		if groupClose {
 			gap += 22 + 16 + npTopGap
 		}

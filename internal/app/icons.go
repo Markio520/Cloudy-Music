@@ -110,4 +110,8 @@ var (
 	iconSignOut     = strokeIcon(`<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>`)
 	iconFilter      = strokeIcon(`<path d="M3 4h18l-7 8.5V19l-4 2v-8.5z"/>`)
 	iconMinusCircle = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>`)
+	iconWinMin      = strokeIcon(`<path d="M6 12h12"/>`)
+	iconWinMax      = strokeIcon(`<rect x="6" y="6" width="12" height="12" rx="2.5"/>`)
+	iconWinRestore  = strokeIcon(`<rect x="5.5" y="8" width="10.5" height="10.5" rx="2"/><path d="M9 8V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-1"/>`)
+	iconWinClose    = strokeIcon(`<path d="m7 7 10 10M17 7 7 17"/>`)
 )
