@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -182,8 +183,10 @@ func (s *motionStage) dots() (dot, room float32) {
 
 // motionView is where the reading is in the lines laid out, at a time.
 type motionView struct {
-	frame motion.Frame
-	pos   time.Duration
+	frame      motion.Frame
+	fc         motion.FrameContext
+	anchorPose motion.LinePose
+	pos        time.Duration
 	// view is how far down the lines the reading goes to, and way how far
 	// before it it comes from: a line shows Lag of way lower.
 	view, way float32
@@ -245,6 +248,8 @@ func (s *motionStage) viewAt(cfg motion.Config, pos time.Duration, high, focus f
 	if f.Anchor < 0 {
 		return v
 	}
+	v.fc = s.track.FrameContextAt(cfg, pos)
+	v.anchorPose = v.fc.Line(f.Anchor)
 	of := func(i int) float32 { return focus + s.laid[i].top - s.place(cfg, i, high, focus) }
 	v.view = of(f.Anchor)
 	from := of(f.From)
@@ -306,7 +311,7 @@ func (s *motionStage) paint(p *ui.Painter, cfg motion.Config, pos time.Duration,
 	if v.frame.Anchor < 0 {
 		return
 	}
-	lag := float32(s.track.Line(cfg, pos, v.frame.Anchor).Lag)
+	lag := float32(v.anchorPose.Lag)
 	view := v.view - v.way*lag
 	if o.browse {
 		view = o.scroll
@@ -320,7 +325,30 @@ func (s *motionStage) paint(p *ui.Painter, cfg motion.Config, pos time.Duration,
 		s.last = motionShown{ok: true, at: now, pos: pos, view: view + off, browse: o.browse, style: cfg.Style}
 	}
 
-	for i := range s.laid {
+	start, end := 0, len(s.laid)
+	if cfg.Style != motion.Pair && len(s.laid) > 0 {
+		size := s.look.size
+		_, room := s.dots()
+		base := o.focus - v.view - off
+		if o.browse {
+			base = o.focus - o.scroll - off
+		}
+		minDelta := base - size
+		maxDelta := base + size
+		if v.dots >= 0 {
+			maxDelta += v.open * room
+		}
+		if !o.browse {
+			if v.way > 0 {
+				maxDelta += v.way + motionClose*size
+			} else {
+				minDelta += v.way
+			}
+		}
+		start = sort.Search(len(s.laid), func(i int) bool { return s.laid[i].top+s.laid[i].h >= -maxDelta })
+		end = sort.Search(len(s.laid), func(i int) bool { return s.laid[i].top > o.box.H-minDelta })
+	}
+	for i := start; i < end; i++ {
 		s.paintLine(p, cfg, v, i, off, o)
 	}
 	s.paintDots(p, cfg, v, off, o)
@@ -380,7 +408,7 @@ func (s *motionStage) pose(cfg motion.Config, v motionView, i int, off float32, 
 	if ln.blank {
 		return posed{}
 	}
-	q := posed{LinePose: s.track.Line(cfg, v.pos, i), originY: 0.5, shown: true}
+	q := posed{LinePose: v.fc.Line(i), originY: 0.5, shown: true}
 	if o.rest > 0 {
 		q.Scale *= float64(lerp(o.rest, 1, float32(q.Focus)))
 	}
@@ -398,7 +426,7 @@ func (s *motionStage) pose(cfg motion.Config, v motionView, i int, off float32, 
 		if cfg.Style == motion.LineWave && i < v.frame.Anchor {
 			// However far it goes, the line sung comes no closer to those it
 			// leaves than this.
-			late = min(late, v.way*float32(s.track.Line(cfg, v.pos, v.frame.Anchor).Lag)+motionClose*size)
+			late = min(late, v.way*float32(v.anchorPose.Lag)+motionClose*size)
 		}
 		list += late
 	}
@@ -411,7 +439,7 @@ func (s *motionStage) pose(cfg motion.Config, v motionView, i int, off float32, 
 	_, gap := s.pads()
 	at := s.place(cfg, f.Anchor, o.box.H, o.focus)
 	if f.From != f.Anchor {
-		at = lerp(at, s.place(cfg, f.From, o.box.H, o.focus), float32(s.track.Line(cfg, v.pos, f.Anchor).Lag))
+		at = lerp(at, s.place(cfg, f.From, o.box.H, o.focus), float32(v.anchorPose.Lag))
 	}
 	over := s.laid[f.Anchor].h
 	if i == f.Anchor && f.From != f.Anchor {
@@ -428,7 +456,7 @@ func (s *motionStage) pose(cfg motion.Config, v motionView, i int, off float32, 
 	}
 	if i != f.Anchor && i == f.Next && f.From != f.Anchor {
 		// Under the main line while that is still on its way up, not across.
-		seat += max(0, float32(s.track.Line(cfg, v.pos, f.Anchor).Slot)) * (s.laid[f.From].h + gap)
+		seat += max(0, float32(v.anchorPose.Slot)) * (s.laid[f.From].h + gap)
 	}
 	pair := at + seat + low - off
 	if i == f.Next && f.Next >= 0 && at+over+gap+ln.h > o.box.H {
@@ -474,10 +502,10 @@ func (s *motionStage) paintLine(p *ui.Painter, cfg motion.Config, v motionView, 
 	}
 	padY, _ := s.pads()
 	x, y := box.X+motionPadX, box.Y+padY
-	draw := func(light float32) {
-		s.paintText(p, cfg, v, i, x, y, light, q, o)
+	draw := func(light float32, taps []ui.Point) {
+		s.paintText(p, cfg, v, i, x, y, light, q, o, taps)
 		if ln.sub != nil {
-			paintSoft(p, ln.sub, x, y+ln.text.h+motionSubGap, light*motionSub, float32(q.Blur)*o.blur)
+			paintSoftTaps(p, ln.sub, x, y+ln.text.h+motionSubGap, light*motionSub, float32(q.Blur)*o.blur, taps)
 		}
 	}
 	if scale := float32(q.Scale); scale != 1 {
@@ -492,41 +520,46 @@ func (s *motionStage) paintLine(p *ui.Painter, cfg motion.Config, v motionView, 
 		if q.originY == 0 {
 			oy = y
 		}
-		draw = func(light float32) {
-			p.Transform(ui.Scaling(scale, scale), ox, oy, func() { at(light) })
+		draw = func(light float32, taps []ui.Point) {
+			p.Transform(ui.Scaling(scale, scale), ox, oy, func() { at(light, taps) })
 		}
 	}
 	if !o.edges || q.y >= motionEdge && q.y+ln.h <= o.box.H-motionEdge {
-		draw(light)
+		draw(light, softTaps[:])
 		return
 	}
 	// By the pane's top and foot it fades within, for a row not to be cut
-	// through: in strips, each fainter.
+	// through: in strips, each fainter. When blur is active on an edge-clipped
+	// line, use fewer strips and a 4-tap blur kernel to avoid 7×12 TextLayout
+	// redraw amplification while keeping the fade smooth and uniform.
+	n, taps := 6, softTaps[:]
+	if float32(q.Blur)*o.blur*p.Scale() >= 0.35 {
+		n, taps = 3, softTapsEdge[:]
+	}
 	strip := func(y, h, light float32) {
 		if y < q.y+ln.h && y+h > q.y {
-			p.Clip(ui.Rect{X: o.box.X, Y: o.box.Y + y, W: o.box.W, H: h}, 0, func() { draw(light) })
+			p.Clip(ui.Rect{X: o.box.X, Y: o.box.Y + y, W: o.box.W, H: h}, 0, func() { draw(light, taps) })
 		}
 	}
-	const n = 6
-	high := min(motionEdge, o.box.H/4) / n
+	high := min(motionEdge, o.box.H/4) / float32(n)
 	for i := range n {
-		at := (float32(i) + 0.5) / n
+		at := (float32(i) + 0.5) / float32(n)
 		strip(float32(i)*high, high, light*ease01(at))
 		strip(o.box.H-float32(i+1)*high, high, light*ease01(at))
 	}
-	strip(n*high, o.box.H-2*n*high, light)
+	strip(float32(n)*high, o.box.H-2*float32(n)*high, light)
 }
 
 // paintText paints line i with its corner at (x, y): in one light, or lit as
 // far as it is sung.
-func (s *motionStage) paintText(p *ui.Painter, cfg motion.Config, v motionView, i int, x, y, light float32, q posed, o motionPaint) {
+func (s *motionStage) paintText(p *ui.Painter, cfg motion.Config, v motionView, i int, x, y, light float32, q posed, o motionPaint, taps []ui.Point) {
 	ln := &s.laid[i]
 	focus := float32(q.Focus)
 	if focus <= 0 || q.Unsung == q.Sung {
-		paintSoft(p, ln.text.layout, x, y, light*lerp(1, float32(q.Sung), focus), float32(q.Blur)*o.blur)
+		paintSoftTaps(p, ln.text.layout, x, y, light*lerp(1, float32(q.Sung), focus), float32(q.Blur)*o.blur, taps)
 		return
 	}
-	s.words = s.track.Words(cfg, v.pos, i, s.words)
+	s.words = v.fc.Words(i, s.words)
 	if ln.ink == nil {
 		ln.ink = inkOf(ln.text, s.lines[i].Words, s.track, i, s.font())
 	}
@@ -547,20 +580,34 @@ var softTaps = func() (out [12]ui.Point) {
 	return
 }()
 
+// softTapsEdge is a lighter 4-tap kernel used for blurred lines clipped by
+// the top/bottom edge fade band.
+var softTapsEdge = func() (out [4]ui.Point) {
+	for i := range out {
+		r, a := math.Sqrt((float64(i)+0.5)/float64(len(out))), float64(i)*2.39996
+		out[i] = ui.Point{X: float32(r * math.Cos(a)), Y: float32(r * math.Sin(a))}
+	}
+	return
+}()
+
 // paintSoft paints text in white of light, out of focus by blur, in DIPs:
 // again and again about its place, which takes no picture of it, for a blur
 // as slight as these.
 func paintSoft(p *ui.Painter, l *ui.TextLayout, x, y, light, blur float32) {
+	paintSoftTaps(p, l, x, y, light, blur, softTaps[:])
+}
+
+func paintSoftTaps(p *ui.Painter, l *ui.TextLayout, x, y, light, blur float32, taps []ui.Point) {
 	if light < 0.004 {
 		return
 	}
-	if blur*p.Scale() < 0.35 {
+	if blur*p.Scale() < 0.35 || len(taps) == 0 {
 		p.TextLayout(l, x, y, white.Alpha(light))
 		return
 	}
 	// Each a share that adds up to light where all lie over each other.
-	each := 1 - float32(math.Pow(float64(1-min(light, 0.98)), 1/float64(len(softTaps))))
-	for _, t := range softTaps {
+	each := 1 - float32(math.Pow(float64(1-min(light, 0.98)), 1/float64(len(taps))))
+	for _, t := range taps {
 		p.TextLayout(l, x+t.X*blur, y+t.Y*blur, white.Alpha(each))
 	}
 }
@@ -658,7 +705,7 @@ func (s *motionStage) schedule(p *ui.Painter, cfg motion.Config, v motionView, m
 // changing reports whether the lines are on their way to their places.
 func (s *motionStage) changing(cfg motion.Config, v motionView) bool {
 	f := v.frame
-	if s.track.Line(cfg, v.pos, f.Anchor).Lag > 0 {
+	if v.anchorPose.Lag > 0 {
 		return true
 	}
 	// The farthest of a wave comes last.
@@ -780,7 +827,10 @@ func (a *app) motionLyrics(c *ui.Context, tr *model.Track, lines []lyrics.Line, 
 	_, room := s.dots()
 	foot := max(0, win.H-focus)
 	scroll.Children(func() {
-		lines := ui.Column(c.Key("motion")).Gap(gap).Padding(focus, 0, foot, 0)
+		// Keep a non-identity world transform on the motion lyrics column so
+		// mygo uses grayscale glyph masks consistently for plain segments, CPU
+		// fallback slices, and ShaderFill (preventing Windows ClearType jumps).
+		lines := ui.Column(c.Key("motion")).Gap(gap).Padding(focus, 0, foot, 0).Scale(1, 1+1e-6)
 		lines.Draw(func(p *ui.Painter, r ui.Rect) {
 			o := o
 			o.scroll = a.lyricScroll.Y

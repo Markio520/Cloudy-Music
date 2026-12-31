@@ -139,6 +139,19 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 var silkShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(silkSource) })
 
+var silkUniforms = sync.OnceValue(func() (u struct {
+	v                                                 *shader.Values
+	time, bass, high, deep, c1, c2, c3, c4, ptr, pull shader.Uniform
+}) {
+	s := silkShader()
+	u.v = s.NewValues()
+	u.time, u.bass, u.high = s.Uniform("Time"), s.Uniform("Bass"), s.Uniform("High")
+	u.deep = s.Uniform("Deep")
+	u.c1, u.c2, u.c3, u.c4 = s.Uniform("C1"), s.Uniform("C2"), s.Uniform("C3"), s.Uniform("C4")
+	u.ptr, u.pull = s.Uniform("Pointer"), s.Uniform("Pull")
+	return u
+})
+
 // silkTones are how light the silk's colors are, as luminance: its
 // ground, its three broad colors, and its fine strand.
 var silkTones = [5]float64{0.12, 0.26, 0.35, 0.45, 0.74}
@@ -325,9 +338,10 @@ func drawSilk(p *ui.Painter, r ui.Rect, tint ui.Color, drift, bass float32, in *
 		}
 	}
 	deep, cs := silkColors(tint, pal)
-	silkShader().Draw(p, r, shader.Options{Uniforms: map[string]any{
-		"Time": drift, "Bass": min(bass, 1), "High": min(high, 1),
-		"Deep": deep, "C1": cs[0], "C2": cs[1], "C3": cs[2], "C4": cs[3],
-		"Pointer": pointer, "Pull": pull,
-	}})
+	u := silkUniforms()
+	u.v.Float(u.time, drift).Float(u.bass, min(bass, 1)).Float(u.high, min(high, 1)).
+		Color(u.deep, deep).Color(u.c1, cs[0]).Color(u.c2, cs[1]).Color(u.c3, cs[2]).Color(u.c4, cs[3]).
+		Vec4(u.ptr, pointer[0], pointer[1], pointer[2], pointer[3]).
+		Vec2(u.pull, pull[0], pull[1])
+	silkShader().Draw(p, r, shader.Options{Values: u.v})
 }

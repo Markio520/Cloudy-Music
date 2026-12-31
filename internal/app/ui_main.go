@@ -65,6 +65,7 @@ func (a *app) view(c *ui.Context) {
 	a.syncThumbs()
 	// The bar says where its button is, if it shows it this frame.
 	a.deskBtn = ui.Rect{}
+	a.npTopShown = false
 
 	if c.Vibrancy() {
 		c.Root().Background(ui.Transparent)
@@ -197,6 +198,7 @@ func (a *app) view(c *ui.Context) {
 
 	a.paneToasts(c)
 
+	a.windowControlsOverlay(c, npOpen)
 	a.menuOverlay(c)
 	a.shortcuts(c)
 	if wasEditing != a.editing {
@@ -709,27 +711,34 @@ func (a *app) topShade(el ui.Element) float32 {
 // back to.
 func (a *app) pageTop(c *ui.Context, foreground float32) {
 	top, _ := a.insets(c)
+	full := a.isNpFull()
 	if a.pageBacked() && !a.settings.TopVeil {
 		// The scrolling list fades its own top via scrollEdgeFade when content
 		// scrolls under the strip, avoiding a pale colored band over the cover
 		// backdrop while preventing rows from bleeding behind the top controls.
-		ui.Box(c.Key("top-drag")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow()
+		drag := ui.Box(c.Key("top-drag")).Absolute().Top(0).Left(0).Right(0).Height(top)
+		if !full {
+			drag.DragWindow()
+		}
 	} else if a.pageBacked() || a.settings.barFloats() {
 		edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top + 24).PassThrough()
 		edge.Material(glass.ScrollEdge{Background: a.pal.bg})
 		edge.Opacity(a.topShade(edge))
-		ui.Box(c.Key("top-drag")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow()
+		drag := ui.Box(c.Key("top-drag")).Absolute().Top(0).Left(0).Right(0).Height(top)
+		if !full {
+			drag.DragWindow()
+		}
 	} else {
-		edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top).DragWindow().
+		edge := ui.Box(c.Key("top-edge")).Absolute().Top(0).Left(0).Right(0).Height(top).
 			Material(glass.ScrollEdge{Hard: true, Background: a.pal.bg})
+		if !full {
+			edge.DragWindow()
+		}
 		edge.Opacity(a.topShade(edge))
 	}
 	// The settings, left of the window's own buttons, where apps keep them;
 	// the mini window beside them, at any width (PR #11, kept in 1.3.2).
-	topRight := c.TitleBar().Right + 10
-	if a.customWindowButtons(c) {
-		topRight = 10
-	}
+	topRight := a.titleBarRight(c) + 10
 	ui.Row(c.Key("top-settings")).Absolute().Top(0).Right(topRight).Height(topBar(c)).Gap(4).AlignItems(ui.Center).Opacity(foreground).Children(func() {
 		if iconButton(c.Key("mini"), iconMiniWin, 17, a.pal.muted, "迷你窗口").Tooltip("迷你窗口").Clicked() {
 			a.showMini()
@@ -739,9 +748,6 @@ func (a *app) pageTop(c *ui.Context, foreground float32) {
 		if gear.Clicked() {
 			a.growFrom("settings", gear, 14)
 			a.openSettings()
-		}
-		if a.customWindowButtons(c) {
-			a.windowButtons(c, false)
 		}
 	})
 	hasNav := len(a.history) > 0 || len(a.forward) > 0

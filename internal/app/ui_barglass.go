@@ -327,6 +327,26 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 var barGlassShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(barGlassSource) })
 
+var barGlassUniforms = sync.OnceValue(func() (u struct {
+	v                                             *shader.Values
+	bend, bezel, light, sheen                     shader.Uniform
+	toneThin, toneDense, ink, inkLum, veil, sides shader.Uniform
+	corner, surface, film, base                   shader.Uniform
+}) {
+	s := barGlassShader()
+	u.v = s.NewValues()
+	u.bend, u.bezel = s.Uniform("Bend"), s.Uniform("Bezel")
+	u.light, u.sheen = s.Uniform("Light"), s.Uniform("Sheen")
+	u.toneThin, u.toneDense = s.Uniform("ToneThin"), s.Uniform("ToneDense")
+	u.ink, u.inkLum = s.Uniform("Ink"), s.Uniform("InkLum")
+	u.veil, u.sides = s.Uniform("Veil"), s.Uniform("Sides")
+	u.corner, u.surface, u.film, u.base = s.Uniform("Corner"), s.Uniform("Surface"), s.Uniform("Film"), s.Uniform("Base")
+	u.v.Float(s.Uniform("Spread"), barGlassSpread).
+		Float(s.Uniform("RimWide"), barGlassRimWide).
+		Float(s.Uniform("Keeps"), barBaseKeeps)
+	return u
+})
+
 // tones returns the tone of the glass over what is calm (thin) and
 // over what is busy (dense): the lightness black and white show at through
 // it, how it bends between them, and how much of its colors it keeps.
@@ -404,14 +424,16 @@ func (g barGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
 	if now := min(box.W, box.H); g.basis > 0 && now > 0 {
 		bezel = min(bezel*g.basis/now, 1)
 	}
-	options := shader.Options{Radius: radii[0], BackdropBlur: blur, Uniforms: map[string]any{
-		"Bend": bend, "Bezel": bezel, "Spread": barGlassSpread,
-		"Light": light, "Sheen": sheen, "RimWide": barGlassRimWide,
-		"ToneThin": thin[:], "ToneDense": dense[:], "Ink": ink[:], "InkLum": inkLum, "Veil": veil[:], "Sides": g.sides[:],
-		"Corner": radii[0], "Surface": surface, "Film": film,
-		"Base":  []float32{float32(g.base.R) / 255, float32(g.base.G) / 255, float32(g.base.B) / 255, float32(g.base.A) / 255},
-		"Keeps": float32(barBaseKeeps),
-	}}
-
-	barGlassShader().Draw(p, box, options)
+	u := barGlassUniforms()
+	u.v.Float(u.bend, bend).Float(u.bezel, bezel).
+		Float(u.light, light).Float(u.sheen, sheen).
+		Vec4(u.toneThin, thin[0], thin[1], thin[2], thin[3]).
+		Vec4(u.toneDense, dense[0], dense[1], dense[2], dense[3]).
+		Vec4(u.ink, ink[0], ink[1], ink[2], ink[3]).
+		Float(u.inkLum, inkLum).
+		Vec2(u.veil, veil[0], veil[1]).
+		Vec2(u.sides, g.sides[0], g.sides[1]).
+		Float(u.corner, radii[0]).Float(u.surface, surface).Float(u.film, film).
+		Vec4(u.base, float32(g.base.R)/255, float32(g.base.G)/255, float32(g.base.B)/255, float32(g.base.A)/255)
+	barGlassShader().Draw(p, box, shader.Options{Radius: radii[0], BackdropBlur: blur, Values: u.v})
 }

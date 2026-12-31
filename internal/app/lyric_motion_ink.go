@@ -412,7 +412,7 @@ func paintPiece(p *ui.Painter, l *sweepLayout, c *inkPiece, x, y float32, box ui
 		if c.dir < 0 {
 			front, back = back, front
 		}
-		lo, hi = max(c.lo, c.edge-back), min(c.hi, c.edge+front)
+		lo, hi = min(lo, max(c.lo, c.edge-back)), max(hi, min(c.hi, c.edge+front))
 	}
 	if c.glow > 0 {
 		lo, hi = min(lo, max(c.lo, c.glowX-c.glowR)), max(hi, min(c.hi, c.glowX+c.glowR))

@@ -236,6 +236,7 @@ type app struct {
 	keys                  shortcutState      // the global keys and the menu keys
 	spin                  discState          // how far the bar's cover has turned
 	npPointer             bool               // the pointer is over Now Playing
+	npTopShown            bool               // Now Playing top bar controls are visible this frame
 	headAt                ui.Rect            // where the cover of the page's header is
 	cameFrom              cardOrigin         // the card this page was opened from
 	restoreY              float32            // how far to scroll the page coming back
@@ -727,6 +728,9 @@ func (a *app) cleanupOnQuit() {
 	}
 	a.cleanedUp = true
 	a.opened.stop()
+	a.privateCloud.stopAutoTimers()
+	a.privateCloud.stopAccountPolling()
+	a.stopMoveRest()
 
 	// Out of full screen before the window's state is kept, or the next run
 	// opens in it.
@@ -745,8 +749,11 @@ func (a *app) cleanupOnQuit() {
 		a.lib.changed.Stop()
 		a.lib.changed = nil
 	}
-	if a.art != nil && a.art.disk != nil {
-		a.art.disk.stop()
+	if a.art != nil {
+		a.art.stop()
+		if a.art.disk != nil {
+			a.art.disk.stop()
+		}
 	}
 	a.endMiniResize()
 	a.stopDeskWatch()
@@ -774,6 +781,7 @@ func (a *app) cleanupOnQuit() {
 	a.sources.lx.stop()
 	a.shutdownOffline()
 	a.flushCloudProgressOnQuit(500 * time.Millisecond)
+	a.privateCloud.cancelPending()
 	a.stopManagedBridge()
 	a.flushLibrary()
 	if srv := a.privateCloud.server; srv != nil {

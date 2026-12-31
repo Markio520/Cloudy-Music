@@ -77,6 +77,9 @@ const movedPause = 250 * time.Millisecond
 // rests there: never while the listener still holds it, so only where that
 // can be told.
 func (a *app) mainMoved() {
+	if a.quitting {
+		return
+	}
 	if _, known := primaryButtonDown(); !known {
 		return
 	}
@@ -87,7 +90,17 @@ func (a *app) mainMoved() {
 	a.moveRest.Reset(movedPause)
 }
 
+func (a *app) stopMoveRest() {
+	if a.moveRest != nil {
+		a.moveRest.Stop()
+		a.moveRest = nil
+	}
+}
+
 func (a *app) fitMoved() {
+	if a.quitting {
+		return
+	}
 	if down, _ := primaryButtonDown(); down {
 		a.mainMoved()
 		return

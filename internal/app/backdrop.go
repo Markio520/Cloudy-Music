@@ -103,6 +103,17 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 var fogShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(fogSource) })
 
+var fogUniforms = sync.OnceValue(func() (u struct {
+	v                    *shader.Values
+	time, bass, deep, fg shader.Uniform
+}) {
+	s := fogShader()
+	u.v = s.NewValues()
+	u.time, u.bass = s.Uniform("Time"), s.Uniform("Bass")
+	u.deep, u.fg = s.Uniform("Deep"), s.Uniform("Fog")
+	return u
+})
+
 // backdropFrame is how often the fog is painted while it moves.
 const backdropFrame = time.Second / 30
 
@@ -413,9 +424,9 @@ func backdropColors(tint ui.Color) (top, foot ui.Color) {
 // drawFog paints the fog of tint in r at drift seconds, lit by bass.
 func drawFog(p *ui.Painter, r ui.Rect, tint ui.Color, drift, bass float32) {
 	deep, fog := fogColors(tint)
-	fogShader().Draw(p, r, shader.Options{Uniforms: map[string]any{
-		"Time": drift, "Bass": min(bass, 1), "Deep": deep, "Fog": fog,
-	}})
+	u := fogUniforms()
+	u.v.Float(u.time, drift).Float(u.bass, min(bass, 1)).Color(u.deep, deep).Color(u.fg, fog)
+	fogShader().Draw(p, r, shader.Options{Values: u.v})
 }
 
 // fogColors returns the deep shade behind the fog and the fog's own for a

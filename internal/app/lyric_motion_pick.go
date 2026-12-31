@@ -236,7 +236,7 @@ func (a *app) motionCards(c *ui.Context, ink paneInk, room float32) {
 				line, thick = a.pal.accent, 2
 			}
 			b.Children(func() {
-				ui.Box(c.Key("preview")).Height(88).Radius(14).Background(ui.Hex("#262a33")).Border(thick, line).PassThrough().
+				ui.Box(c.Key("preview")).Height(88).Radius(14).Background(ui.Hex("#262a33")).Border(thick, line).PassThrough().Scale(1, 1+1e-6).
 					Draw(func(p *ui.Painter, r ui.Rect) { a.paintMotionDemo(p, r, st.ID) })
 				ui.Column(c).Padding(7, 4, 6, 4).Gap(2).AlignItems(ui.Start).Children(func() {
 					ui.Text(c, st.Label).FontSize(13).FontWeight(600).TextColor(ink.text).SingleLine()

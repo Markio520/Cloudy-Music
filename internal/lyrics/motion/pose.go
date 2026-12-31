@@ -129,16 +129,45 @@ func (t *Track) rest(c Config, i, k int, lit float64) LinePose {
 	return p
 }
 
-// Line returns how line i shows at pos.
-func (t *Track) Line(c Config, pos time.Duration, i int) LinePose {
-	if len(t.stops) == 0 || t.plain {
+// FrameContext caches per-frame turn state at a playback position so querying
+// Line and Words across many lines avoids repeating turnAt binary searches.
+type FrameContext struct {
+	track *Track
+	cfg   Config
+	at    float64
+	u     turn
+	hand  float64
+	plain bool
+}
+
+// FrameContextAt prepares per-frame turn state for querying multiple lines at pos.
+func (t *Track) FrameContextAt(c Config, pos time.Duration) FrameContext {
+	at := ms(pos)
+	fc := FrameContext{
+		track: t,
+		cfg:   c,
+		at:    at,
+		plain: len(t.stops) == 0 || t.plain,
+	}
+	if !fc.plain {
+		fc.u = t.turnAt(c, at)
+		if fc.u.k >= 0 {
+			fc.hand = fc.u.hand()
+		}
+	}
+	return fc
+}
+
+// Line returns how line i shows in this frame context.
+func (fc FrameContext) Line(i int) LinePose {
+	if fc.plain {
 		return LinePose{Alpha: 1, Scale: 1, Unsung: 1, Sung: 1}
 	}
-	u := t.turnAt(c, ms(pos))
+	t, c, u := fc.track, fc.cfg, fc.u
 	p := t.rest(c, i, max(u.k, 0), u.lit)
 	if u.k >= 0 {
 		was := t.rest(c, i, max(u.k-1, 0), u.before)
-		hand := u.hand()
+		hand := fc.hand
 		e := t.travel(c, u, i)
 		ink := e
 		switch {
@@ -163,6 +192,11 @@ func (t *Track) Line(c Config, pos time.Duration, i int) LinePose {
 		p.Unsung, p.Sung = c.tone()
 	}
 	return p
+}
+
+// Line returns how line i shows at pos.
+func (t *Track) Line(c Config, pos time.Duration, i int) LinePose {
+	return t.FrameContextAt(c, pos).Line(i)
 }
 
 // travel is how far line i is on its way in a change of line.
@@ -220,28 +254,25 @@ func FitScale(scale, width float64) float64 {
 	return min(scale, 1+0.12/width)
 }
 
-// Words returns how the words of line i show at pos, in dst if it is long
-// enough. They matter only while the line's Focus is above 0.
-func (t *Track) Words(c Config, pos time.Duration, i int, dst []WordPose) []WordPose {
+// Words returns how the words of line i show in this frame context, in dst if
+// it is long enough.
+func (fc FrameContext) Words(i int, dst []WordPose) []WordPose {
+	t, c, at, u := fc.track, fc.cfg, fc.at, fc.u
 	ws := t.lines[i].words
 	if cap(dst) < len(ws) {
 		dst = make([]WordPose, len(ws))
 	}
 	dst = dst[:len(ws)]
-	at := ms(pos)
-	var u turn
 	line := -1
-	if len(t.stops) > 0 && !t.plain {
-		if u = t.turnAt(c, at); u.k >= 0 {
-			line = t.stops[u.k]
-		}
+	if !fc.plain && u.k >= 0 {
+		line = t.stops[u.k]
 	}
 	live, light := false, 0.0
 	if t.reason(c, i) == ByWord && u.k >= 0 {
 		if i == line {
 			live, light = true, u.lit
-		} else if u.k > 0 && i == t.stops[u.k-1] && u.hand() < 1 {
-			live, light = true, (1-u.hand())*u.before
+		} else if u.k > 0 && i == t.stops[u.k-1] && fc.hand < 1 {
+			live, light = true, (1-fc.hand)*u.before
 		}
 	}
 	for w := range dst {
@@ -258,6 +289,12 @@ func (t *Track) Words(c Config, pos time.Duration, i int, dst []WordPose) []Word
 		dst[w] = p
 	}
 	return dst
+}
+
+// Words returns how the words of line i show at pos, in dst if it is long
+// enough. They matter only while the line's Focus is above 0.
+func (t *Track) Words(c Config, pos time.Duration, i int, dst []WordPose) []WordPose {
+	return t.FrameContextAt(c, pos).Words(i, dst)
 }
 
 // fill is lyrics.SungAt, asked of a word.

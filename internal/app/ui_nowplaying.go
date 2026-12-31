@@ -47,8 +47,8 @@ func (a *app) npState(c *ui.Context) (open, settled bool) {
 	if open != a.npOpen {
 		a.npOpen, a.npChangedAt = open, now
 		// The window buttons light over its dark backdrop, and as the
-		// theme over the pages (Windows).
-		if a.win != nil {
+		// theme over the pages (non-Windows with native window buttons).
+		if a.win != nil && runtime.GOOS != "windows" {
 			buttons := mygo.ThemeSystem
 			if open {
 				buttons = mygo.ThemeDark
@@ -241,7 +241,7 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *model.Track, art *artwork, accen
 		// showing only while the pointer is in the window, as the pane tabs do.
 		// In full screen there is no window to drag.
 		strip := ui.Row(c).Height(topBar(c)).Justify(ui.Center).AlignItems(ui.Center)
-		if !a.npFull {
+		if !a.isNpFull() {
 			strip.DragWindow()
 		}
 		groupClose := runtime.GOOS == "linux"

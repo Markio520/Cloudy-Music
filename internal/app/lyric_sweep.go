@@ -322,6 +322,21 @@ func Fragment(dst vec4, pos vec2) vec4 {
 `)
 })
 
+var sweepUniforms = sync.OnceValue(func() (u struct {
+	v                                                           *shader.Values
+	bounds, fill, feather, dim, bright                          shader.Uniform
+	swellRow, swellX, swell, trail, rest, row, rowFill, prevEnd shader.Uniform
+}) {
+	s := sweepShader()
+	u.v = s.NewValues()
+	u.bounds, u.fill, u.feather = s.Uniform("Bounds"), s.Uniform("Fill"), s.Uniform("Feather")
+	u.dim, u.bright = s.Uniform("Dim"), s.Uniform("Bright")
+	u.swellRow, u.swellX, u.swell = s.Uniform("SwellRow"), s.Uniform("SwellX"), s.Uniform("Swell")
+	u.trail, u.rest = s.Uniform("Trail"), s.Uniform("Rest")
+	u.row, u.rowFill, u.prevEnd = s.Uniform("Row"), s.Uniform("RowFill"), s.Uniform("PrevEnd")
+	return u
+})
+
 // paintSweep paints line l with its corner at (x, y), lit as far as row and
 // x across it: bright up to there, dim past it. On the GPU the edge is
 // soft (sweepShader); elsewhere, where a shader runs pixel by pixel on the
@@ -343,21 +358,14 @@ func paintSweep(p *ui.Painter, l *sweepLayout, at ui.Point, row int, x float32, 
 			bounds[k] += pad
 			fill[k] += pad
 		}
-		sweepShader().Fill(p, box, shader.Options{Uniforms: map[string]any{
-			"Bounds":   bounds[:],
-			"Fill":     fill[:],
-			"Feather":  max(sp.feather, 0.5),
-			"Dim":      dim,
-			"Bright":   bright,
-			"SwellRow": float32(sp.swellRow),
-			"SwellX":   []float32{sp.swellX0 + pad, sp.swellX1 + pad},
-			"Swell":    sp.swell,
-			"Trail":    sp.trail,
-			"Rest":     sp.rest,
-			"Row":      float32(min(row, sweepRows-1)),
-			"RowFill":  x + pad,
-			"PrevEnd":  l.rowEnd(row-1) + pad,
-		}}, func() { p.TextLayout(l.layout, at.X, at.Y, white) })
+		u := sweepUniforms()
+		u.v.Floats(u.bounds, bounds[:]...).Floats(u.fill, fill[:]...).
+			Float(u.feather, max(sp.feather, 0.5)).Color(u.dim, dim).Color(u.bright, bright).
+			Float(u.swellRow, float32(sp.swellRow)).Vec2(u.swellX, sp.swellX0+pad, sp.swellX1+pad).
+			Float(u.swell, sp.swell).Float(u.trail, sp.trail).Float(u.rest, sp.rest).
+			Float(u.row, float32(min(row, sweepRows-1))).Float(u.rowFill, x+pad).
+			Float(u.prevEnd, l.rowEnd(row-1)+pad)
+		sweepShader().Fill(p, box, shader.Options{Values: u.v}, func() { p.TextLayout(l.layout, at.X, at.Y, white) })
 		return
 	}
 	if dim.A > 0 {

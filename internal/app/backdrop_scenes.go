@@ -486,9 +486,94 @@ type backdropScene struct {
 	latent bool
 	// lights is what its shader takes as Lights, if it takes any.
 	lights func() []float32
+
+	cache *sceneUniformCache
+}
+
+type sceneUniformCache struct {
+	valsOnce sync.Once
+	vals     *sceneShaderVals
+	overOnce sync.Once
+	overVals *overShaderVals
+}
+
+type sceneShaderVals struct {
+	v                         *shader.Values
+	time, bass, deep, a, b, c shader.Uniform
+	drops, lights, leaves     shader.Uniform
+}
+
+type overShaderVals struct {
+	v                                     *shader.Values
+	time, bass, c, opacity, drops, leaves shader.Uniform
+}
+
+func init() {
+	for i := range backdropScenes {
+		backdropScenes[i].cache = &sceneUniformCache{}
+	}
+}
+
+func (sc *backdropScene) shaderVals() *sceneShaderVals {
+	c := sc.cache
+	c.valsOnce.Do(func() {
+		s := sc.shader()
+		u := &sceneShaderVals{
+			v:    s.NewValues(),
+			time: s.Uniform("Time"),
+			bass: s.Uniform("Bass"),
+			deep: s.Uniform("Deep"),
+			a:    s.Uniform("A"),
+			b:    s.Uniform("B"),
+			c:    s.Uniform("C"),
+		}
+		if sc.drops {
+			u.drops = s.Uniform("Drops")
+		}
+		if sc.lights != nil {
+			u.lights = s.Uniform("Lights")
+		}
+		if sc.lights != nil {
+			u.v.Floats(u.lights, sc.lights()...)
+		}
+		if sc.over != nil {
+			u.leaves = s.Uniform("Leaves")
+		}
+		c.vals = u
+	})
+	return c.vals
+}
+
+func (sc *backdropScene) overShaderVals() *overShaderVals {
+	c := sc.cache
+	c.overOnce.Do(func() {
+		s := sc.over()
+		c.overVals = &overShaderVals{
+			v:       s.NewValues(),
+			time:    s.Uniform("Time"),
+			bass:    s.Uniform("Bass"),
+			c:       s.Uniform("C"),
+			opacity: s.Uniform("Opacity"),
+			drops:   s.Uniform("Drops"),
+			leaves:  s.Uniform("Leaves"),
+		}
+	})
+	return c.overVals
 }
 
 var starsOverShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(starsOverSource) })
+
+var starsOverUniforms = sync.OnceValue(func() (u struct {
+	v                                                   *shader.Values
+	time, bass, c, opacity, dense, horizon, shoot, moon shader.Uniform
+}) {
+	s := starsOverShader()
+	u.v = s.NewValues()
+	u.time, u.bass, u.c = s.Uniform("Time"), s.Uniform("Bass"), s.Uniform("C")
+	u.opacity, u.dense, u.horizon = s.Uniform("Opacity"), s.Uniform("Dense"), s.Uniform("Horizon")
+	u.shoot, u.moon = s.Uniform("Shoot"), s.Uniform("Moon")
+	return u
+})
 
 // backdropScenes are the scenes, the fog first: the one a listener has
 // who chose none.
@@ -634,26 +719,26 @@ func drawSceneDrops(p *ui.Painter, r ui.Rect, style string, tint ui.Color, drift
 		return
 	}
 	deep, a, b, c := sceneColors(sc, tint)
-	uniforms := map[string]any{
-		"Time": drift, "Bass": min(bass, 1), "Deep": deep, "A": a, "B": b, "C": c,
-	}
+	u := sc.shaderVals()
+	u.v.Float(u.time, drift).Float(u.bass, min(bass, 1)).
+		Color(u.deep, deep).Color(u.a, a).Color(u.b, b).Color(u.c, c)
 	if sc.drops {
 		if drops == nil {
 			drops = demoDrops(drift)
 		}
-		uniforms["Drops"] = drops
+		u.v.Floats(u.drops, drops...)
 	}
 	if sc.lights != nil {
-		uniforms["Lights"] = sc.lights()
+		u.v.Floats(u.lights, sc.lights()...)
 	}
 	if sc.over != nil {
 		// What is afloat on it, whose shadows it has.
 		if leaves == nil {
 			leaves = demoLeaves(drift)
 		}
-		uniforms["Leaves"] = leaves
+		u.v.Floats(u.leaves, leaves...)
 	}
-	sc.shader().Draw(p, r, shader.Options{Uniforms: uniforms})
+	sc.shader().Draw(p, r, shader.Options{Values: u.v})
 }
 
 // drawSceneOver paints over the scene of style, in r at the window's
@@ -673,9 +758,10 @@ func drawSceneOver(p *ui.Painter, r ui.Rect, style string, tint ui.Color, drift,
 		if leaves == nil {
 			leaves = demoLeaves(drift)
 		}
-		sc.over().Draw(p, r, shader.Options{Uniforms: map[string]any{
-			"Time": drift, "Bass": min(bass, 1), "C": c, "Opacity": opacity, "Drops": drops, "Leaves": leaves,
-		}})
+		ou := sc.overShaderVals()
+		ou.v.Float(ou.time, drift).Float(ou.bass, min(bass, 1)).Color(ou.c, c).
+			Float(ou.opacity, opacity).Floats(ou.drops, drops...).Floats(ou.leaves, leaves...)
+		sc.over().Draw(p, r, shader.Options{Values: ou.v})
 	}
 	if sc.stars <= 0 {
 		return
@@ -684,10 +770,11 @@ func drawSceneOver(p *ui.Painter, r ui.Rect, style string, tint ui.Color, drift,
 	if sc.shoot {
 		shoot = 1
 	}
-	starsOverShader().Draw(p, r, shader.Options{Uniforms: map[string]any{
-		"Time": drift, "Bass": min(bass, 1), "C": c, "Opacity": opacity,
-		"Dense": sc.stars, "Horizon": sc.horizon, "Shoot": shoot, "Moon": sc.moon[:],
-	}})
+	su := starsOverUniforms()
+	su.v.Float(su.time, drift).Float(su.bass, min(bass, 1)).Color(su.c, c).
+		Float(su.opacity, opacity).Float(su.dense, sc.stars).Float(su.horizon, sc.horizon).
+		Float(su.shoot, shoot).Vec4(su.moon, sc.moon[0], sc.moon[1], sc.moon[2], sc.moon[3])
+	starsOverShader().Draw(p, r, shader.Options{Values: su.v})
 }
 
 // sceneDrops is how many drops a scene's water holds at once.

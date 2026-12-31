@@ -970,11 +970,6 @@ func (a *app) playlistTop(c *ui.Context) {
 	if a.batchActive(pl.ID) {
 		return
 	}
-	p := a.pal
-	bar := ui.Row(c.Key("list-top")).Gap(10).AlignItems(ui.Center).Padding(4, 4, 4, 4)
-	if len(a.history) > 0 || len(a.forward) > 0 {
-		bar.Margin(0, 0, 0, 8)
-	}
 	k := easeRange(a.headGone, 220, 280)
 	if a.motion == motionOff {
 		k = b2f(a.headGone > 250)
@@ -982,13 +977,6 @@ func (a *app) playlistTop(c *ui.Context) {
 	if k <= 0 {
 		return
 	}
-	// On a pane of its own: the songs scroll under it.
-	a.pane(bar, 20, false).Opacity(k)
-	if a.motion == motionFull {
-		bar.Translate(0, 6*(1-k))
-	}
-	shown := a.listShown(pl.Tracks)
-	maxNameW := min(float32(320), max(120, a.pageWidth(c)-280))
 	// Reserve the window controls, both navigation buttons when present,
 	// and the playlist's own cover and play button before fitting its text.
 	room := a.pageWidth(c) - a.titleBarRight(c) - 20 - 80 - 84
@@ -998,6 +986,21 @@ func (a *app) playlistTop(c *ui.Context) {
 			room -= 34
 		}
 	}
+	if room < 0 {
+		return
+	}
+	p := a.pal
+	bar := ui.Row(c.Key("list-top")).Gap(10).AlignItems(ui.Center).Padding(4, 4, 4, 4)
+	if len(a.history) > 0 || len(a.forward) > 0 {
+		bar.Margin(0, 0, 0, 8)
+	}
+	// On a pane of its own: the songs scroll under it.
+	a.pane(bar, 20, false).Opacity(k)
+	if a.motion == motionFull {
+		bar.Translate(0, 6*(1-k))
+	}
+	shown := a.listShown(pl.Tracks)
+	maxNameW := min(float32(320), max(120, a.pageWidth(c)-280))
 	maxNameW = min(maxNameW, room)
 	bar.Children(func() {
 		up := actionBase(c.Key("up")).Gap(10).AlignItems(ui.Center).Label("回到歌单开头").Tooltip("回到歌单开头")

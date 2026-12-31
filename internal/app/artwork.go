@@ -67,6 +67,15 @@ type artCache struct {
 	// disk keeps the bytes fetched, for them to come back without the
 	// network (art_disk.go); nil keeps none.
 	disk *artDisk
+
+	releaseMu    sync.Mutex
+	releaseQueue []artReleaseItem
+	releaseTimer *time.Timer
+}
+
+type artReleaseItem struct {
+	bmp *ui.Bitmap
+	at  time.Time
 }
 
 // artLimit is how many bytes of covers the cache keeps. A cover keeps its
@@ -249,8 +258,69 @@ func (c *artCache) loadAsked(ask artAsk) {
 		}
 		// Shown by the frame post draws, the cover drops its pixels,
 		// which its data decodes again if they are needed.
-		time.AfterFunc(artRelease, func() { mygo.RunOnMain(a.bmp.ReleasePixels) })
+		c.scheduleRelease(a.bmp)
 	})
+}
+
+func (c *artCache) scheduleRelease(bmp *ui.Bitmap) {
+	if bmp == nil {
+		return
+	}
+	due := c.now().Add(artRelease)
+	c.releaseMu.Lock()
+	c.releaseQueue = append(c.releaseQueue, artReleaseItem{bmp: bmp, at: due})
+	if c.releaseTimer == nil {
+		c.releaseTimer = time.AfterFunc(artRelease, func() {
+			mygo.RunOnMain(c.flushReleases)
+		})
+	}
+	c.releaseMu.Unlock()
+}
+
+func (c *artCache) flushReleases() {
+	now := c.now()
+	c.releaseMu.Lock()
+	var due []*ui.Bitmap
+	var nextWait time.Duration
+	n := 0
+	for _, item := range c.releaseQueue {
+		if !item.at.After(now) {
+			due = append(due, item.bmp)
+		} else {
+			c.releaseQueue[n] = item
+			n++
+			if wait := item.at.Sub(now); nextWait == 0 || wait < nextWait {
+				nextWait = wait
+			}
+		}
+	}
+	clear(c.releaseQueue[n:])
+	c.releaseQueue = c.releaseQueue[:n]
+	if n > 0 {
+		if nextWait < 50*time.Millisecond {
+			nextWait = 50 * time.Millisecond
+		}
+		c.releaseTimer = time.AfterFunc(nextWait, func() {
+			mygo.RunOnMain(c.flushReleases)
+		})
+	} else {
+		c.releaseTimer = nil
+	}
+	c.releaseMu.Unlock()
+	for _, bmp := range due {
+		bmp.ReleasePixels()
+	}
+}
+
+func (c *artCache) stop() {
+	c.releaseMu.Lock()
+	if c.releaseTimer != nil {
+		c.releaseTimer.Stop()
+		c.releaseTimer = nil
+	}
+	clear(c.releaseQueue)
+	c.releaseQueue = nil
+	c.releaseMu.Unlock()
 }
 
 const (
@@ -358,45 +428,46 @@ func loadArtVia(disk *artDisk, url string, backdrop bool) (*artwork, error) {
 const maxArtworkPixels = 8192 * 8192
 
 func reserveArtwork(b []byte, _ int) (func(), error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(stillCover(b)))
+	_, release, err := reserveArtworkStill(stillCover(b))
+	return release, err
+}
+
+func reserveArtworkStill(still []byte) (image.Config, func(), error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(still))
 	if err != nil {
-		return nil, err
+		return image.Config{}, nil, err
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxArtworkPixels/cfg.Height {
-		return nil, errors.New("cover exceeds pixel limit")
+		return image.Config{}, nil, errors.New("cover exceeds pixel limit")
 	}
-	return coverfile.ReserveLarge(context.Background(), cfg.Width*cfg.Height)
+	release, err := coverfile.ReserveLarge(context.Background(), cfg.Width*cfg.Height)
+	if err != nil {
+		return image.Config{}, nil, err
+	}
+	return cfg, release, nil
 }
 
 // artOf makes the artwork of b, the bytes of the picture at url.
 func artOf(b []byte, url string, backdrop bool) (*artwork, error) {
 	_, n := coverfile.LocalSize(url)
-	release, err := reserveArtwork(b, n)
+	still := stillCover(b)
+	cfg, release, err := reserveArtworkStill(still)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	var bmp *ui.Bitmap
 	var img image.Image
 	if n > 0 {
-		var thumbImg image.Image
-		b, thumbImg = thumbnailImage(b, n)
-		if thumbImg != nil {
-			// Reuse the already-scaled RGBA image so we skip a second image.Decode.
-			bmp, err = ui.DecodeBitmap(b)
-			if err != nil {
-				return nil, err
-			}
-			img = thumbImg
-		}
+		b, img = thumbnailImageWithConfig(b, still, cfg, n)
 	}
-	if bmp == nil {
-		bmp, img, err = decodeArt(b)
+	if img == nil {
+		b = stripPNGAlphaTransparency(still)
+		img, _, err = image.Decode(bytes.NewReader(b))
 		if err != nil {
 			return nil, err
 		}
 	}
-	a := &artwork{bmp: bmp, tint: dominantColor(img), size: len(b)}
+	a := &artwork{tint: dominantColor(img), size: len(b)}
 	if backdrop {
 		blurred := blurImage(img)
 		a.backdrop = ui.NewBitmap(blurred)
@@ -405,6 +476,14 @@ func artOf(b []byte, url string, backdrop bool) (*artwork, error) {
 		a.light = meanLight(img)
 		a.scene = scene.CoverOf(img)
 	}
+	// Release the full-size decoded image before decoding the bitmap so 4K covers
+	// do not hold two full pixel buffers simultaneously.
+	img = nil
+	bmp, err := ui.DecodeBitmap(b)
+	if err != nil {
+		return nil, err
+	}
+	a.bmp = bmp
 	return a, nil
 }
 
@@ -423,7 +502,14 @@ func thumbnail(b []byte, n int) []byte {
 func thumbnailImage(b []byte, n int) ([]byte, image.Image) {
 	still := stillCover(b)
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(still))
-	if err != nil || cfg.Width <= n && cfg.Height <= n {
+	if err != nil {
+		return b, nil
+	}
+	return thumbnailImageWithConfig(b, still, cfg, n)
+}
+
+func thumbnailImageWithConfig(b, still []byte, cfg image.Config, n int) ([]byte, image.Image) {
+	if cfg.Width <= n && cfg.Height <= n {
 		return b, nil
 	}
 	img, _, err := image.Decode(bytes.NewReader(still))
