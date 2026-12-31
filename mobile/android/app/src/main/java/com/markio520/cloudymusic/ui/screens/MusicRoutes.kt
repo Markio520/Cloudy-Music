@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -23,8 +24,8 @@ import kotlinx.coroutines.flow.map
 
 @Composable
 fun SmartHub(vm: MainViewModel, bottomContentPadding: androidx.compose.ui.unit.Dp) {
-    val context by vm.discovery.context.collectAsState()
-    val custom by vm.discovery.custom.collectAsState()
+    val context by vm.discovery.context.collectAsStateWithLifecycle()
+    val custom by vm.discovery.custom.collectAsStateWithLifecycle()
     SmartPlaylistsHubScreen(
         context, custom, vm::closeOverlay,
         onOpenAutoPlaylist = { vm.openMusicPage(MusicPage.Auto(it)) },
@@ -42,7 +43,7 @@ fun MusicDetail(
     onMore: (TrackItem) -> Unit, onAdd: (TrackItem) -> Unit, onAddAll: (List<TrackItem>) -> Unit,
     bottomContentPadding: androidx.compose.ui.unit.Dp,
 ) {
-    val context = vm.discovery.context.collectAsState().value
+    val context = vm.discovery.context.collectAsStateWithLifecycle().value
     // The 最近播放 list keeps the queue like the other places showing recent plays.
     val recent = (page as? MusicPage.Auto)?.type == AutoSmartPlaylistType.RECENT_PLAYED
     val play: (TrackItem, List<TrackItem>) -> Unit = { track, list -> vm.tapSong(list, list.indexOf(track), keepsQueue = recent) }
@@ -66,7 +67,7 @@ fun MusicDetail(
             is MusicPage.Album -> {
                 val emptyLibrary = remember(vm) {
                     vm.ui.map { it.libraryReady && it.localTracks.isEmpty() }.distinctUntilChanged()
-                }.collectAsState(false).value
+                }.collectAsStateWithLifecycle(false).value
                 val data by rememberLoaded<AlbumDetailModel?>(null, vm, page, SnapshotRef(context), emptyLibrary) {
                     if (context.tracks.isEmpty()) {
                         if (emptyLibrary && vm.ui.value.libraryReady && vm.ui.value.localTracks.isEmpty()) {
@@ -102,8 +103,8 @@ fun MusicDetail(
             }
             is MusicPage.Auto, is MusicPage.Custom -> {
                 val auto = (page as? MusicPage.Auto)?.type
-                val saved by vm.discovery.custom.collectAsState()
-                val loaded by vm.discovery.loaded.collectAsState()
+                val saved by vm.discovery.custom.collectAsStateWithLifecycle()
+                val loaded by vm.discovery.loaded.collectAsStateWithLifecycle()
                 val custom = (page as? MusicPage.Custom)?.let { open -> saved.firstOrNull { it.id == open.id } }
                 if (auto == null && custom == null) {
                     if (loaded) LaunchedEffect(Unit) { vm.closeOverlay() }

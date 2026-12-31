@@ -162,16 +162,22 @@ fun rememberBackdrop(): Backdrop {
 }
 
 /** Records this node's content into [backdrop] (and still draws it normally). */
-fun Modifier.backdropSource(backdrop: Backdrop): Modifier = this
+fun Modifier.backdropSource(backdrop: Backdrop, recordLayer: Boolean = true): Modifier = this
     .onGloballyPositioned {
         backdrop.origin = it.positionOnScreen()
         backdrop.size = it.size
     }
-    .drawWithContent {
-        backdrop.layer.record { this@drawWithContent.drawContent() }
-        backdrop.recorded = true
-        drawLayer(backdrop.layer)
-    }
+    .then(
+        if (recordLayer) {
+            Modifier.drawWithContent {
+                backdrop.layer.record { this@drawWithContent.drawContent() }
+                backdrop.recorded = true
+                drawLayer(backdrop.layer)
+            }
+        } else {
+            Modifier
+        },
+    )
 
 /** A `.glass` recipe: tint, 0.5dp inner edge, outer shadows, backdrop blur radius and saturation. */
 @Stable
@@ -184,6 +190,7 @@ data class GlassStyle(
     /** Colour laid over the blurred backdrop before the tint (CSS: a scrim between page and pane). */
     val scrim: Color = Color.Transparent,
     val edgeWidth: Dp = 0.5.dp,
+    val blurMarginFactor: Float = 3f,
 )
 
 object GlassStyles {
@@ -195,6 +202,7 @@ object GlassStyles {
         SurfaceMaterial.FROSTED -> GlassStyle(
             tint = c.surfaceElevated.copy(alpha = if (c.isDark) 0.86f else 0.88f),
             edge = c.hairline, blur = 36.dp, saturation = 1.08f,
+            blurMarginFactor = 2f,
         )
         SurfaceMaterial.LIQUID -> GlassStyle(
             tint = c.pillSurface.copy(alpha = if (c.isDark) 0.68f else 0.70f),
@@ -236,7 +244,7 @@ fun Modifier.glass(shape: Shape, style: GlassStyle, source: Backdrop? = null): M
             val outline = shape.createOutline(size, layoutDirection, this)
             val path = Path().apply { addOutline(outline) }
             val radius = style.blur.toPx() / 2f // CSS blur(r) is a Gaussian with sigma r/2
-            val margin = (radius * 3f).roundToInt()
+            val margin = (radius * style.blurMarginFactor).roundToInt()
             val blurSize = IntSize(size.width.roundToInt() + margin * 2, size.height.roundToInt() + margin * 2)
             blurLayer?.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
             blurLayer?.colorFilter = saturationFilter(style.saturation)

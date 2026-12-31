@@ -47,7 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -185,10 +185,10 @@ fun DownloadsScreen(
     /** A row was removed with ×: what to say, and how to take it back. */
     onRemoved: (message: String, undo: () -> Unit) -> Unit = { _, _ -> },
 ) {
-    val tasks by downloadManager.tasks.collectAsState()
-    val settings by downloadManager.settings.collectAsState()
-    val cacheStats by downloadManager.cacheStats.collectAsState()
-    val mobileDataPrompt by downloadManager.mobileDataPrompt.collectAsState()
+    val tasks by downloadManager.tasks.collectAsStateWithLifecycle()
+    val settings by downloadManager.settings.collectAsStateWithLifecycle()
+    val cacheStats by downloadManager.cacheStats.collectAsStateWithLifecycle()
+    val mobileDataPrompt by downloadManager.mobileDataPrompt.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     DownloadsScreen(

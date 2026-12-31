@@ -611,9 +611,9 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         }
         settingsLoaded = viewModelScope.launch {
             withContext(preferences) {
+                app.proAudio.ensureLoaded()
                 val savedDevice = repo.loadSavedCloudDevice()
                 if (savedDevice == null) repo.takeCredentialError()?.let(::showMessage)
-                val extraMeta = repo.loadPlaylistExtraMeta()
                 val importRecords = repo.loadPlaylistImportRecords()
                 if (importRecords == null || importRecords.dropped) showMessage("部分导入明细无法读取，歌单和喜欢的歌曲不受影响")
                 val lyricsPrefs = repo.loadLyricsPrefs()
@@ -636,7 +636,6 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                         cloudDevice = savedDevice,
                         cloudVersion = repo.cloud.connectionVersion,
                         lastSyncAt = repo.getLastSyncTimestamp(),
-                        playlistExtraMeta = extraMeta,
                         playlistImportRecords = importRecords?.records.orEmpty(),
                         lyricsPrefs = lyricsPrefs,
                         scanConfig = scanCfg,
@@ -653,7 +652,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             app.consent.accepted.first { it }
             playback.connect()
             settingsLoaded.join()
-            refreshLibrary()
+            refreshLibrary(reloadImports = false)
             refreshSourcePacks()
             external.pruneCopies()
             releaseUnusedGrants()
@@ -972,8 +971,27 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         showMessage(if (fileWritten) "已写入原文件并更新曲库" else "已在 Cloudy 保存，原文件未修改")
     }
 
+    private data class PlaylistsSnapshot(
+        val playlists: List<PlaylistItem>,
+        val extraMeta: Map<String, com.markio520.cloudymusic.model.PlaylistExtraMeta>,
+        val open: PlaylistItem?,
+        val current: PlaylistItem?,
+        val songs: List<TrackItem>,
+    )
+
+    private data class FavoritesSnapshot(
+        val times: Map<String, Long>,
+        val tracks: List<TrackItem>,
+    )
+
+    private data class RecentsSnapshot(
+        val recent: List<TrackItem>,
+        val entries: List<Pair<TrackItem, Long>>,
+        val count: Int,
+    )
+
     /** Reads the whole library. Playing a song or tapping a heart uses the two narrower reads below. */
-    fun refreshLibrary() {
+    fun refreshLibrary(reloadImports: Boolean = true) {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             reorderJob?.join()
@@ -986,14 +1004,20 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                 val device = _ui.value.cloudDevice
                 val connection = repo.cloud.connectionVersion
                 val conflicts = if (device == null) emptyList() else repo.getConflictNotices()
-                val imports = withContext(Dispatchers.IO) { repo.loadPlaylistImportRecords() }?.records
+                val imports = if (reloadImports) withContext(Dispatchers.IO) { repo.loadPlaylistImportRecords() }?.records else null
                 // The MediaStore details only change with a scan, which clears them.
                 val msExtra = _ui.value.mediaStoreExtra.takeIf { mediaStoreRead } ?: readMediaStoreExtra()
-                readPlaylists()
-                readFavorites()
-                readRecents()
+                val playlistsSnap = fetchPlaylistsSnapshot()
+                val favoritesSnap = fetchFavoritesSnapshot()
+                val recentsSnap = fetchRecentsSnapshot()
                 _ui.update {
                     val col = it.activeCollection
+                    val updatedCollection = when (col?.id) {
+                        "virtual_local" -> col.copy(tracks = local, subtitle = "${local.size} 首本地音频")
+                        "virtual_likes" -> col.copy(tracks = favoritesSnap.tracks, subtitle = "${favoritesSnap.tracks.size} 首红心私藏")
+                        "virtual_recent" -> col.copy(tracks = recentsSnap.recent, subtitle = "${recentsSnap.recent.size} 首聆听足迹")
+                        else -> col
+                    }
                     it.copy(
                         localTracks = local,
                         libraryReady = true,
@@ -1002,9 +1026,17 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
                             conflicts
                         } else it.syncConflicts,
                         playlistImportRecords = imports ?: it.playlistImportRecords,
-                        activeCollection = if (col?.id == "virtual_local") {
-                            col.copy(tracks = local, subtitle = "${local.size} 首本地音频")
-                        } else col,
+                        playlists = playlistsSnap.playlists,
+                        playlistExtraMeta = playlistsSnap.extraMeta,
+                        activePlaylist = if (it.activePlaylist == playlistsSnap.open) playlistsSnap.current else it.activePlaylist,
+                        activePlaylistTracks = if (it.activePlaylist == playlistsSnap.open) playlistsSnap.songs else it.activePlaylistTracks,
+                        favoriteTimes = favoritesSnap.times,
+                        favoriteKeys = favoritesSnap.times.keys,
+                        favoriteTracks = favoritesSnap.tracks,
+                        recentTracks = recentsSnap.recent,
+                        recentEntries = recentsSnap.entries,
+                        recentRecordCount = recentsSnap.count,
+                        activeCollection = updatedCollection,
                     )
                 }
             }
@@ -1020,18 +1052,29 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         }
     }
 
-    private suspend fun readPlaylists() {
+    private suspend fun fetchPlaylistsSnapshot(): PlaylistsSnapshot {
         val all = repo.getPlaylists()
         val playlists = arranged(all.filterNot { it.id in deletedPlaylists })
         val open = _ui.value.activePlaylist
         val current = open?.let { cur -> playlists.firstOrNull { it.id == cur.id } ?: cur }
         val songs = current?.let { playlistWithTags(it.id) }.orEmpty()
+        return PlaylistsSnapshot(
+            playlists = playlists,
+            extraMeta = all.associate { pl -> pl.id to pl.extraMeta() },
+            open = open,
+            current = current,
+            songs = songs,
+        )
+    }
+
+    private suspend fun readPlaylists() {
+        val snap = fetchPlaylistsSnapshot()
         _ui.update {
             it.copy(
-                playlists = playlists,
-                playlistExtraMeta = all.associate { pl -> pl.id to pl.extraMeta() },
-                activePlaylist = if (it.activePlaylist == open) current else it.activePlaylist,
-                activePlaylistTracks = if (it.activePlaylist == open) songs else it.activePlaylistTracks,
+                playlists = snap.playlists,
+                playlistExtraMeta = snap.extraMeta,
+                activePlaylist = if (it.activePlaylist == snap.open) snap.current else it.activePlaylist,
+                activePlaylistTracks = if (it.activePlaylist == snap.open) snap.songs else it.activePlaylistTracks,
             )
         }
     }
@@ -1065,37 +1108,54 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         favoriteRead = viewModelScope.launch { libraryReads.withLock { readFavorites() } }
     }
 
-    private suspend fun readRecents() {
+    private suspend fun fetchRecentsSnapshot(): RecentsSnapshot {
         val (entries, count) = withContext(Dispatchers.IO) {
             val rows = repo.getRecentTracksWithTimestamps()
             val entries = app.proAudio.applyTagOverrides(rows.map { it.first }).zip(rows.map { it.second })
             entries to repo.db.recentPlayCount()
         }
         val recent = entries.take(60).map { it.first }
+        return RecentsSnapshot(recent = recent, entries = entries, count = count)
+    }
+
+    private suspend fun readRecents() {
+        val snap = fetchRecentsSnapshot()
         _ui.update {
             val col = it.activeCollection
             it.copy(
-                recentTracks = recent,
-                recentEntries = entries,
-                recentRecordCount = count,
+                recentTracks = snap.recent,
+                recentEntries = snap.entries,
+                recentRecordCount = snap.count,
                 activeCollection = if (col?.id == "virtual_recent") {
-                    col.copy(tracks = recent, subtitle = "${recent.size} 首聆听足迹")
+                    col.copy(tracks = snap.recent, subtitle = "${snap.recent.size} 首聆听足迹")
                 } else col,
             )
         }
     }
 
+    private suspend fun fetchFavoritesSnapshot(): FavoritesSnapshot {
+        val (favs, times) = withContext(Dispatchers.IO) {
+            val rows = repo.getFavoriteTracksWithTimes()
+            val tracks = app.proAudio.applyTagOverrides(rows.map { it.first })
+            val timeMap = LinkedHashMap<String, Long>(rows.size)
+            for (i in rows.indices) {
+                timeMap[tracks[i].identityKey] = rows[i].second
+            }
+            tracks to timeMap
+        }
+        return FavoritesSnapshot(times = times, tracks = favs)
+    }
+
     private suspend fun readFavorites() {
-        val times = withContext(Dispatchers.IO) { repo.db.favoriteTimes() }
-        val favs = withContext(Dispatchers.IO) { app.proAudio.applyTagOverrides(repo.getFavoriteTracks()) }
+        val snap = fetchFavoritesSnapshot()
         _ui.update {
             val col = it.activeCollection
             it.copy(
-                favoriteTimes = times,
-                favoriteKeys = times.keys,
-                favoriteTracks = favs,
+                favoriteTimes = snap.times,
+                favoriteKeys = snap.times.keys,
+                favoriteTracks = snap.tracks,
                 activeCollection = if (col?.id == "virtual_likes") {
-                    col.copy(tracks = favs, subtitle = "${favs.size} 首红心私藏")
+                    col.copy(tracks = snap.tracks, subtitle = "${snap.tracks.size} 首红心私藏")
                 } else col,
             )
         }

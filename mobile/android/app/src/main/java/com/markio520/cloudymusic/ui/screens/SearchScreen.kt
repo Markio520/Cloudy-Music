@@ -208,11 +208,23 @@ fun SearchScreen(
         onSearchSubmit()
     }
 
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as? com.markio520.cloudymusic.CloudyApp
     val searchingLocal = q.isNotEmpty() && ui.searchScope != SearchScope.REMOTE
     val local = if (searchingLocal) {
         rememberProjection(q, SnapshotRef(discoveryContext), sortBy, qualityFilter, sourceFilter, debounceMs = 150L) {
+            val matchedLyrics = app?.repository?.db?.searchLocalLyrics(q).orEmpty()
+            val searchContext = if (matchedLyrics.isEmpty()) {
+                discoveryContext
+            } else {
+                discoveryContext.copy(
+                    tracks = discoveryContext.tracks.map { tr ->
+                        val lrc = matchedLyrics[tr.identityKey]
+                        if (lrc != null && tr.lyricsText.isBlank()) tr.copy(lyricsText = lrc) else tr
+                    },
+                )
+            }
             val result = SmartDiscoveryEngine.searchEnhanced(
-                query = q, context = discoveryContext, sortBy = sortBy,
+                query = q, context = searchContext, sortBy = sortBy,
                 qualityFilter = qualityFilter,
                 sourceFilter = sourceFilter.singleOrNull() ?: SearchSourceFilter.ALL,
             )

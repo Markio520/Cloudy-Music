@@ -267,7 +267,7 @@ object CloudyWidgetUpdater {
     /** 画出当前歌曲。封面还没取到时先画其余内容，取到后自己补上。 */
     internal suspend fun show(context: Context, state: PlaybackUiState, isFavorite: Boolean) {
         val track = state.currentTrack
-        val live = (context.applicationContext as? CloudyApp)?.playback?.state?.value
+        val live = (context.applicationContext as? CloudyApp)?.playback?.stateWithLiveProgress()
         val source = live?.takeIf { it.currentTrack?.identityKey == track?.identityKey } ?: state
         updates(context).update {
             if (track == null) WidgetState() else WidgetState(
@@ -295,7 +295,7 @@ object CloudyWidgetUpdater {
     /** 系统要求重画。进程刚起来还没有恢复队列时，画上次留下的内容。 */
     internal suspend fun redraw(context: Context) {
         pushed = null // A new widget has nothing yet, so progress alone would not do.
-        val live = (context.applicationContext as? CloudyApp)?.playback?.state?.value
+        val live = (context.applicationContext as? CloudyApp)?.playback?.stateWithLiveProgress()
         updates(context).update { shown ->
             if (live?.currentTrack?.identityKey != shown.trackKey) shown
             else shown.copy(

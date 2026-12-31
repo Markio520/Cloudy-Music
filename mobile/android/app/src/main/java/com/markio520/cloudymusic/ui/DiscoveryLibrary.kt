@@ -1,6 +1,7 @@
 package com.markio520.cloudymusic.ui
 
 import com.markio520.cloudymusic.CloudyApp
+import com.markio520.cloudymusic.data.audio.TrackTagOverride
 import com.markio520.cloudymusic.data.discovery.*
 import com.markio520.cloudymusic.model.AlbumSummary
 import com.markio520.cloudymusic.model.TrackItem
@@ -11,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed interface MusicPage {
     data class Artist(val name: String) : MusicPage
@@ -36,12 +38,17 @@ class DiscoveryLibrary(private val app: CloudyApp, private val vm: MainViewModel
     private val _loaded = MutableStateFlow(false)
     /** False until the saved lists are read; a list missing after that is really gone. */
     val loaded = _loaded.asStateFlow()
+    private val tags = MutableStateFlow<Map<String, TrackTagOverride>>(emptyMap())
     private val key = "custom_smart_playlists_v1"
 
     init {
         scope.launch(storage) {
             lists.value = SmartDiscoveryEngine.deserializeCustomSmartPlaylists(app.repository.db.getState(key))
             _loaded.value = true
+        }
+        scope.launch {
+            val overrides = withContext(Dispatchers.IO) { app.proAudio.tagOverrides }
+            overrides.collect { tags.value = it }
         }
     }
 
@@ -64,7 +71,7 @@ class DiscoveryLibrary(private val app: CloudyApp, private val vm: MainViewModel
             a.recentEntries === b.recentEntries && a.playlists === b.playlists &&
             a.mediaStoreExtra === b.mediaStoreExtra
     }
-    val context = combine(library, vm.music.stats, vm.music.daily, vm.downloadedKeys, app.proAudio.tagOverrides) {
+    val context = combine(library, vm.music.stats, vm.music.daily, vm.downloadedKeys, tags) {
             ui, stats, daily, downloads, tags ->
         val recent = ui.recentEntries.associate { it.first.identityKey to it.second }
         val metadata = ui.mediaStoreExtra

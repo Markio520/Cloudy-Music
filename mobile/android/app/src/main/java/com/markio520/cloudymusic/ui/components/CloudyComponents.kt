@@ -14,7 +14,6 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -70,6 +69,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
@@ -91,8 +93,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -114,44 +118,58 @@ import kotlin.math.abs
 @Composable
 fun TopMistWash(modifier: Modifier = Modifier) {
     val c = CloudyTheme.colors
-    Canvas(
+    Spacer(
         modifier = modifier
             .fillMaxWidth()
-            .height(TopMistHeight),
-    ) {
-        drawTopMist(c, size)
-    }
+            .height(TopMistHeight)
+            .drawWithCache {
+                val brushes = if (size.width > 0f && size.height > 0f) createTopMistBrushes(c, size) else null
+                onDrawBehind {
+                    if (brushes != null) drawTopMistBrushes(brushes)
+                }
+            },
+    )
 }
 
 val TopMistHeight = 260.dp
 
+private class TopMistBrushes(
+    val vertical: Brush,
+    val strongRadial: Brush,
+    val softRadial: Brush,
+    val mistSize: Size,
+)
+
+private fun createTopMistBrushes(c: CloudyColors, mistSize: Size): TopMistBrushes = TopMistBrushes(
+    vertical = Brush.verticalGradient(
+        0.0f to c.mistTop,
+        0.65f to c.mistTop.copy(alpha = c.mistTop.alpha * 0.25f),
+        1.0f to Color.Transparent,
+        endY = mistSize.height,
+    ),
+    strongRadial = Brush.radialGradient(
+        colors = listOf(c.mistStrong, Color.Transparent),
+        center = Offset(mistSize.width * 0.86f, -mistSize.height * 0.14f),
+        radius = minOf(mistSize.width * 0.92f, mistSize.height * 1.14f),
+    ),
+    softRadial = Brush.radialGradient(
+        colors = listOf(c.mistSoft, Color.Transparent),
+        center = Offset(mistSize.width * 0.12f, -mistSize.height * 0.10f),
+        radius = minOf(mistSize.width * 0.78f, mistSize.height * 1.10f),
+    ),
+    mistSize = mistSize,
+)
+
+private fun DrawScope.drawTopMistBrushes(brushes: TopMistBrushes) {
+    drawRect(brush = brushes.vertical, size = brushes.mistSize)
+    drawRect(brush = brushes.strongRadial, size = brushes.mistSize)
+    drawRect(brush = brushes.softRadial, size = brushes.mistSize)
+}
+
 /** Draws the [TopMistWash] gradients into an area of [mistSize] starting at the current origin. */
 fun DrawScope.drawTopMist(c: CloudyColors, mistSize: Size) {
-    drawRect(
-        brush = Brush.verticalGradient(
-            0.0f to c.mistTop,
-            0.65f to c.mistTop.copy(alpha = c.mistTop.alpha * 0.25f),
-            1.0f to Color.Transparent,
-            endY = mistSize.height,
-        ),
-        size = mistSize,
-    )
-    drawRect(
-        brush = Brush.radialGradient(
-            colors = listOf(c.mistStrong, Color.Transparent),
-            center = Offset(mistSize.width * 0.86f, -mistSize.height * 0.14f),
-            radius = minOf(mistSize.width * 0.92f, mistSize.height * 1.14f),
-        ),
-        size = mistSize,
-    )
-    drawRect(
-        brush = Brush.radialGradient(
-            colors = listOf(c.mistSoft, Color.Transparent),
-            center = Offset(mistSize.width * 0.12f, -mistSize.height * 0.10f),
-            radius = minOf(mistSize.width * 0.78f, mistSize.height * 1.10f),
-        ),
-        size = mistSize,
-    )
+    if (mistSize.width <= 0f || mistSize.height <= 0f) return
+    drawTopMistBrushes(createTopMistBrushes(c, mistSize))
 }
 
 /**
@@ -159,11 +177,17 @@ fun DrawScope.drawTopMist(c: CloudyColors, mistSize: Size) {
  * page colour plus the same slice of the mist, so the header blends into the page (no seam) yet still
  * hides rows scrolling underneath it.
  */
-fun Modifier.mistHeaderBackground(c: CloudyColors, topOffsetPx: Float): Modifier = drawBehind {
-    drawRect(c.background)
-    clipRect {
-        translate(top = -topOffsetPx) {
-            drawTopMist(c, Size(size.width, TopMistHeight.toPx()))
+fun Modifier.mistHeaderBackground(c: CloudyColors, topOffsetPx: Float): Modifier = drawWithCache {
+    val mistSize = Size(size.width, TopMistHeight.toPx())
+    val brushes = if (mistSize.width > 0f && mistSize.height > 0f) createTopMistBrushes(c, mistSize) else null
+    onDrawBehind {
+        drawRect(c.background)
+        if (brushes != null) {
+            clipRect {
+                translate(top = -topOffsetPx) {
+                    drawTopMistBrushes(brushes)
+                }
+            }
         }
     }
 }
@@ -549,6 +573,48 @@ val TrackRowPadding = PaddingValues(start = 20.dp, end = 6.dp)
 private const val TITLE_MIN_CHARS = 6
 
 private val BadgeGap = 6.dp
+private val MinTitleSample = "汉".repeat(TITLE_MIN_CHARS)
+private val badgeMeasurePaint = android.text.TextPaint()
+private val badgeMeasureTypefaces = mutableMapOf<Int, android.graphics.Typeface>()
+
+private fun measureTypeface(weight: Int): android.graphics.Typeface =
+    if (weight == FontWeight.Normal.weight) {
+        android.graphics.Typeface.DEFAULT
+    } else {
+        badgeMeasureTypefaces.getOrPut(weight) {
+            android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, weight, false)
+        }
+    }
+
+private fun measureSingleLineWidthPx(text: String, style: TextStyle, density: Density): Float {
+    if (text.isEmpty()) return 0f
+    val fontSizePx = with(density) {
+        (if (style.fontSize.isSpecified) style.fontSize else 14.sp).toPx()
+    }
+    val paint = badgeMeasurePaint
+    paint.reset()
+    paint.textSize = fontSizePx
+    paint.typeface = measureTypeface(style.fontWeight?.weight ?: FontWeight.Normal.weight)
+    if (style.letterSpacing.isSp && style.fontSize.isSp && style.fontSize.value > 0f) {
+        paint.letterSpacing = style.letterSpacing.value / style.fontSize.value
+    }
+    return paint.measureText(text)
+}
+
+private fun shouldMoveBadgeToArtistLine(
+    title: String,
+    titleStyle: TextStyle,
+    badge: String,
+    badgeStyle: TextStyle,
+    maxWidthPx: Int,
+    density: Density,
+): Boolean {
+    val badgeWidth = measureSingleLineWidthPx(badge, badgeStyle, density)
+    val room = maxWidthPx - badgeWidth - with(density) { (BadgeGap + QualityBadgePadding * 2).toPx() }
+    val minTitleWidth = measureSingleLineWidthPx(MinTitleSample, titleStyle, density)
+    if (room >= minTitleWidth) return false
+    return measureSingleLineWidthPx(title, titleStyle, density) > room
+}
 
 /**
  * Lays out a song's title and artist lines. [content] gets the badge that follows the title, or else
@@ -565,16 +631,30 @@ internal fun BadgePlacement(
         Column { content(null, null) }
         return
     }
-    val measurer = rememberTextMeasurer()
     val badgeStyle = LocalTextStyle.current.merge(QualityBadgeStyle)
-    BoxWithConstraints {
-        val moved = with(LocalDensity.current) {
-            fun widthOf(text: String, style: TextStyle) = measurer.measure(text, style, maxLines = 1).size.width
-            val room = constraints.maxWidth - widthOf(badge, badgeStyle) - (BadgeGap + QualityBadgePadding * 2).roundToPx()
-            room < widthOf("汉".repeat(TITLE_MIN_CHARS), titleStyle) && widthOf(title, titleStyle) > room
+    var moved by remember { mutableStateOf(false) }
+    val measurePolicy = remember(title, titleStyle, badge, badgeStyle) {
+        MeasurePolicy { measurables, constraints ->
+            val nextMoved = if (constraints.hasBoundedWidth) {
+                shouldMoveBadgeToArtistLine(title, titleStyle, badge, badgeStyle, constraints.maxWidth, this)
+            } else {
+                false
+            }
+            if (moved != nextMoved) {
+                moved = nextMoved
+            }
+            val placeable = measurables.first().measure(constraints)
+            layout(placeable.width, placeable.height) {
+                placeable.placeRelative(0, 0)
+            }
         }
-        Column { content(badge.takeUnless { moved }, badge.takeIf { moved }) }
     }
+    Layout(
+        content = {
+            Column { content(badge.takeUnless { moved }, badge.takeIf { moved }) }
+        },
+        measurePolicy = measurePolicy,
+    )
 }
 
 /** Measure the badge first and let the title use the remaining row, without stretching short titles. */
@@ -1289,7 +1369,7 @@ private fun EmptyStateAction(label: String, onClick: () -> Unit) {
 fun TrackRowSkeleton(modifier: Modifier = Modifier) {
     val c = CloudyTheme.colors
     val infinite = rememberInfiniteTransition(label = "shimmer")
-    val alpha by infinite.animateFloat(
+    val shimmerAlpha = infinite.animateFloat(
         initialValue = 0.6f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -1299,18 +1379,19 @@ fun TrackRowSkeleton(modifier: Modifier = Modifier) {
         label = "shimmerAlpha",
     )
     // One step darker than the page (lighter in the dark theme), so the bars read while loading.
-    val fill = c.inkPrimary.copy(alpha = (if (c.isDark) 0.14f else 0.10f) * alpha)
+    val baseFill = c.inkPrimary.copy(alpha = if (c.isDark) 0.14f else 0.10f)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .graphicsLayer { alpha = shimmerAlpha.value },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(13.dp))
-                .background(fill),
+                .background(baseFill),
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1319,14 +1400,14 @@ fun TrackRowSkeleton(modifier: Modifier = Modifier) {
                     .fillMaxWidth(0.58f)
                     .height(14.dp)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(fill),
+                    .background(baseFill),
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.38f)
                     .height(11.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(fill),
+                    .background(baseFill),
             )
         }
     }

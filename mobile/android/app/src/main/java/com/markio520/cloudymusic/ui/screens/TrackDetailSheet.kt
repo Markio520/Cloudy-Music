@@ -101,12 +101,14 @@ fun TrackDetailSheet(
             isLoading = true
             val app = context.applicationContext as CloudyApp
             val detail = LibraryManager.inspectTrackDetails(context, track, isDownloaded)
-            val info = withContext(Dispatchers.IO) {
+            val (info, hasDbLyrics) = withContext(Dispatchers.IO) {
                 val pref = app.repository.getAudioQualityPreference()
                 val local = RealAudioProbe.probeUri(context, track.uri, pref)
-                if (local.isActualStreamVerified) local else {
+                val resolved = if (local.isActualStreamVerified) local else {
                     app.playback.streamInfo.value?.takeIf { it.first == track.identityKey }?.second?.copy(userPreference = pref) ?: local
                 }
+                val lyricsInDb = detail.hasLyrics || app.repository.db.getTrack(track.identityKey)?.lyricsText?.isNotBlank() == true
+                resolved to lyricsInDb
             }
             verified = info
             val edit = app.proAudio.getTagOverride(track.identityKey)
@@ -122,6 +124,7 @@ fun TrackDetailSheet(
                 sampleRateHz = info.sampleRateHz.takeIf { it > 0 } ?: detail.sampleRateHz,
                 bitDepth = info.bitDepth.takeIf { it > 0 } ?: detail.bitDepth,
                 channelCount = info.channelCount.takeIf { it > 0 } ?: detail.channelCount,
+                hasLyrics = hasDbLyrics,
             )
             isLoading = false
         }

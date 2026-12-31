@@ -76,8 +76,9 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
@@ -212,17 +213,13 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
-    val ui by viewModel.ui.collectAsState()
-    // The position ticks ~16×/s: the root only follows everything else, position readers take [playbackNow].
-    val playbackNow = viewModel.playbackState.collectAsState()
-    val playback by remember(playbackNow) {
-        androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
-            playbackNow.value.copy(positionMs = 0L, bufferedPositionMs = 0L)
-        }
-    }
-    val sleepTimer by viewModel.sleepTimerState.collectAsState()
-    val downloadCounts by viewModel.downloadCounts.collectAsState()
-    val downloadedKeys by viewModel.downloadedKeys.collectAsState()
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    // Low-frequency playback state and ~16Hz progress are split so progress ticks never churn CloudyRoot.
+    val playbackState = viewModel.playbackState.collectAsStateWithLifecycle()
+    val playback by playbackState
+    val playbackProgress = viewModel.playback.progress.collectAsStateWithLifecycle()
+    val downloadCounts by viewModel.downloadCounts.collectAsStateWithLifecycle()
+    val downloadedKeys by viewModel.downloadedKeys.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val app = context.applicationContext as CloudyApp
     var audioPanel by rememberSaveable { mutableStateOf(false) }
@@ -603,12 +600,12 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
         )
         LaunchedEffect(barLook) { (context as? ComponentActivity)?.applySystemBars(barLook) }
 
-        val currentProgress: () -> Float = remember {
+        val currentProgress: () -> Float = remember(playbackState, playbackProgress) {
             {
-                val now = playbackNow.value
-                now.currentTrack?.let { cur ->
-                    val dur = now.durationMs.coerceAtLeast(cur.durationMs).coerceAtLeast(1L)
-                    (now.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                val st = playbackState.value
+                st.currentTrack?.let { cur ->
+                    val dur = st.durationMs.coerceAtLeast(cur.durationMs).coerceAtLeast(1L)
+                    (playbackProgress.value.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 } ?: 0f
             }
         }
@@ -623,10 +620,8 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
         val isPrimaryPage = ui.activeOverlay == AppOverlay.NONE
         val navigationPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val primaryBottomPadding = 100.dp + navigationPadding
-        val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        val showsMiniPlayer: (AppOverlay) -> Boolean = { it.miniPlayer && currentTrack != null && !keyboard }
         val bottomPaddingOf: (AppOverlay) -> androidx.compose.ui.unit.Dp = {
-            (if (showsMiniPlayer(it)) 96.dp else 12.dp) + navigationPadding
+            (if (it.miniPlayer && currentTrack != null) 96.dp else 12.dp) + navigationPadding
         }
 
         val openFavorites = {
@@ -649,7 +644,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
         }
         // Search is both the 搜索 tab (onBack = null) and a pushable sub-page.
         val searchPage: @Composable (ui: MainUiState, onBack: (() -> Unit)?) -> Unit = { ui, onBack ->
-                    val discovery by viewModel.discovery.context.collectAsState()
+                    val discovery by viewModel.discovery.context.collectAsStateWithLifecycle()
                     SearchScreen(
                         discoveryContext = discovery,
                         onOpenArtist = viewModel::openArtist,
@@ -743,6 +738,8 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
         // Glass chrome (capsule nav, mini player, sheets) blurs whatever page is behind it.
         val backdrop = rememberBackdrop()
         val screenBackdrop = rememberBackdrop()
+        val canBlur = remember(context) { com.markio520.cloudymusic.ui.components.supportsRenderEffectBlur(context) }
+        val recordPageBackdrop = canBlur && ui.surfaceMaterial != com.markio520.cloudymusic.model.SurfaceMaterial.SOLID && !ui.isPlayerExpanded
         val installedSources = remember(ui.sourcePacks, ui.sourcesReady) {
             if (ui.sourcesReady) ui.sourcePacks.flatMapTo(hashSetOf()) { it.sourceIds } else null
         }
@@ -751,14 +748,14 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                 .fillMaxSize()
                 .background(c.background)
                 // Only the first-run consent card blurs the whole screen; stop recording it afterwards.
-                .then(if (ui.consentAccepted) Modifier else Modifier.backdropSource(screenBackdrop)),
+                .then(if (ui.consentAccepted) Modifier else Modifier.backdropSource(screenBackdrop, recordLayer = canBlur)),
         ) {
           CompositionLocalProvider(LocalInstalledSources provides installedSources, LocalBackdrop provides null, LocalSheetBackdrop provides screenBackdrop, LocalSceneFallbackSink provides backdrop, LocalCoveredByPlayer provides playerCovers) {
             NavigationPages(
                 state = ui,
                 backEnabled = !showQrScanner && !ui.isPlayerExpanded,
                 onBack = { expected -> if (viewModel.ui.value.pageKey == expected) viewModel.navigateBack() },
-                modifier = Modifier.fillMaxSize().backdropSource(backdrop),
+                modifier = Modifier.fillMaxSize().backdropSource(backdrop, recordLayer = recordPageBackdrop),
             ) { ui ->
             val isPrimaryPage = ui.activeOverlay == AppOverlay.NONE
             val subPageBottomPadding = bottomPaddingOf(ui.activeOverlay)
@@ -768,14 +765,14 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                 when (ui.selectedTab) {
                     MainTab.HOME -> {
                         DiscoverScreen(
-                            home = viewModel.homeLibrary.collectAsState().value,
+                            home = viewModel.homeLibrary.collectAsStateWithLifecycle().value,
                             ui = ui,
                             currentPlayingKey = currentTrack?.identityKey,
                             isPlaying = playback.isPlaying,
                             bottomContentPadding = primaryBottomPadding,
                             sceneSource = sceneSource,
                             sceneDynamic = ui.scene.dynamic,
-                            recommendedTracks = viewModel.music.daily.collectAsState().value,
+                            recommendedTracks = viewModel.music.daily.collectAsStateWithLifecycle().value,
                             avatarFile = if (ui.avatarStamp > 0L) viewModel.sceneStore.avatarFile else null,
                             onOpenMine = { viewModel.selectTab(MainTab.MINE) },
                             onPlayDaily = { tracks -> viewModel.playTracksFrom(tracks, 0, "daily") },
@@ -893,7 +890,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                             onOpenSources = { viewModel.openOverlay(AppOverlay.SOURCES) },
                             downloadedCount = downloadCounts.completed,
                             onOpenDownloaded = { showDownloads(Unit) },
-                            listeningEvents = viewModel.music.ledger.collectAsState().value.events,
+                            listeningEvents = viewModel.music.ledger.collectAsStateWithLifecycle().value.events,
                             avatarFile = if (ui.avatarStamp > 0L) viewModel.sceneStore.avatarFile else null,
                             onPickAvatar = { avatarPicker.launch(imageOnly) },
                             onClearAvatar = viewModel::clearAvatar,
@@ -977,7 +974,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                 }
 
                 AppOverlay.SETTINGS -> {
-                    val cacheStats by viewModel.downloadManager.cacheStats.collectAsState()
+                    val cacheStats by viewModel.downloadManager.cacheStats.collectAsStateWithLifecycle()
                     LaunchedEffect(Unit) { viewModel.downloadManager.scanCacheStats() }
                     SettingsScreen(
                         cacheBytes = cacheStats.totalCacheBytes,
@@ -997,7 +994,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                         onSetFadeOnPlayPause = viewModel.playback::setFadeOnPlayPause,
                         onExportDiagnostics = { scope.launch { diagnostics = viewModel.diagnostics() } },
                         onOpenPrivateCloud = { viewModel.openOverlay(AppOverlay.PRIVATE_CLOUD) },
-                        sleepSummary = sleepTimer.summaryText.takeIf { sleepTimer.active },
+                        sleepTimerFlow = viewModel.sleepTimerState,
                         onOpenSleepTimer = { settingsSheet = "sleep" },
                         desktopLyricsOn = lyrics?.enabled == true,
                         onOpenDesktopLyrics = { viewModel.openOverlay(AppOverlay.DESKTOP_LYRICS_SETTINGS) },
@@ -1207,7 +1204,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                     viewModel.removeTracksFromLibrary(tracks.map { it.identityKey })
                 }
                 AppOverlay.ABOUT -> {
-                    val updateState by viewModel.updates.state.collectAsState()
+                    val updateState by viewModel.updates.state.collectAsStateWithLifecycle()
                     AboutScreen(
                         versionName = BuildConfig.VERSION_NAME,
                         updateState = updateState,
@@ -1222,7 +1219,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                     )
                 }
                 AppOverlay.CHANGELOG -> {
-                    val updateState by viewModel.updates.state.collectAsState()
+                    val updateState by viewModel.updates.state.collectAsStateWithLifecycle()
                     ChangelogRoute(updateState, viewModel::closeOverlay)
                 }
                 AppOverlay.LICENSES -> LicensesRoute(viewModel::closeOverlay)
@@ -1235,60 +1232,34 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
           }
           CompositionLocalProvider(LocalInstalledSources provides installedSources, LocalBackdrop provides backdrop, LocalSheetBackdrop provides screenBackdrop) {
 
-            AnimatedVisibility(
-                visible = isPrimaryPage && !keyboard,
-                enter = slideInVertically(Motion.tween(Motion.LONG, Motion.Decelerate)) { it / 2 } + fadeIn(Motion.tween(Motion.MEDIUM)),
-                exit = slideOutVertically(Motion.tween(Motion.SHORT, Motion.Accelerate)) { it / 2 } + fadeOut(Motion.tween(Motion.QUICK)),
-                modifier = Modifier.align(Alignment.BottomCenter).sideInsets(),
-            ) {
-                CompositionLocalProvider(LocalCoveredByPlayer provides playerCovers) {
-                    CapsuleBottomBar(
-                        selectedTab = ui.selectedTab, onSelectTab = viewModel::selectTab,
-                        track = currentTrack, hasLocalTracks = ui.localTracks.isNotEmpty(),
-                        isPlaying = playback.isPlaying, progress = currentProgress,
-                        onOpenPlayer = {
-                            playerOrigin = discBounds
-                            viewModel.openPlayer()
-                        },
-                        onCoverBounds = { discBounds = it },
-                        onTogglePlay = viewModel.playback::togglePlayPause,
-                        onPrevious = { viewModel.playback.skipToPrevious(restart = false) },
-                        onNext = viewModel.playback::skipToNext,
-                        onAddMusic = { showAddMusic = true },
-                        onShuffle = { viewModel.playTracksFrom(ui.localTracks.shuffled(), 0, "local") },
-                    )
-                }
-            }
-            AnimatedVisibility(
-                visible = showsMiniPlayer(ui.activeOverlay),
-                enter = slideInVertically(Motion.tween(Motion.LONG, Motion.Decelerate)) { it } + fadeIn(Motion.tween(Motion.MEDIUM)),
-                exit = slideOutVertically(Motion.tween(Motion.SHORT, Motion.Accelerate)) { it } + fadeOut(Motion.tween(Motion.QUICK)),
-                modifier = Modifier.align(Alignment.BottomCenter).sideInsets(),
-            ) {
-                val miniTrack = currentTrack ?: return@AnimatedVisibility
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding(),
-                ) {
-                    CompositionLocalProvider(LocalCoveredByPlayer provides playerCovers) {
-                        FloatingMiniPlayer(
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                            track = miniTrack, isPlaying = playback.isPlaying, progress = currentProgress,
-                            onOpenPlayer = {
-                                playerOrigin = miniCoverBounds
-                                viewModel.openPlayer()
-                            },
-                            onCoverBounds = { miniCoverBounds = it },
-                            onTogglePlay = viewModel.playback::togglePlayPause,
-                            onNext = viewModel.playback::skipToNext,
-                            onOpenQueue = { queueOpen = true },
-                        )
-                    }
-                }
-            }
+            BottomChromeOverlay(
+                isPrimaryPage = isPrimaryPage,
+                activeOverlay = ui.activeOverlay,
+                selectedTab = ui.selectedTab,
+                onSelectTab = viewModel::selectTab,
+                currentTrack = currentTrack,
+                hasLocalTracks = ui.localTracks.isNotEmpty(),
+                isPlaying = playback.isPlaying,
+                progress = currentProgress,
+                playerCovers = playerCovers,
+                onOpenPlayerFromNav = {
+                    playerOrigin = discBounds
+                    viewModel.openPlayer()
+                },
+                onOpenPlayerFromMini = {
+                    playerOrigin = miniCoverBounds
+                    viewModel.openPlayer()
+                },
+                onDiscBounds = { discBounds = it },
+                onMiniCoverBounds = { miniCoverBounds = it },
+                onTogglePlay = viewModel.playback::togglePlayPause,
+                onPrevious = { viewModel.playback.skipToPrevious(restart = false) },
+                onNext = viewModel.playback::skipToNext,
+                onAddMusic = { showAddMusic = true },
+                onShuffle = { viewModel.playTracksFrom(ui.localTracks.shuffled(), 0, "local") },
+                onOpenQueue = { queueOpen = true },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
 
             // Refined Desktop-Style Floating Pill Toast
             PageMessages(
@@ -1330,10 +1301,10 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
             ) {
                 NowPlayingScreen(
                     dragState = playerDrag,
-                    sleepTimer = sleepTimer,
+                    sleepTimerFlow = viewModel.sleepTimerState,
                     playback = playback,
-                    position = { playbackNow.value.positionMs },
-                    bufferedPosition = { playbackNow.value.bufferedPositionMs },
+                    position = { playbackProgress.value.positionMs },
+                    bufferedPosition = { playbackProgress.value.bufferedPositionMs },
                     onFmDislike = { viewModel.music.dislike(it) },
                     onOpenAlbum = {
                         viewModel.closePlayer()
@@ -1378,7 +1349,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                 PlayerMoreBottomSheet(
                     track = currentTrack,
                     playback = playback,
-                    sleepTimer = sleepTimer,
+                    sleepTimerFlow = viewModel.sleepTimerState,
                     lyricsPrefs = ui.lyricsPrefs,
                     isDownloaded = currentTrack.identityKey in downloadedKeys,
                     initialPanel = playerMorePanel!!,
@@ -1483,7 +1454,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
 
             when (settingsSheet) {
                 "sleep" -> SleepTimerSheet(
-                    state = sleepTimer,
+                    stateFlow = viewModel.sleepTimerState,
                     onDismiss = { settingsSheet = null },
                     onStartMinutes = viewModel.playback::startSleepTimerMinutes,
                     onStartAfterCurrent = viewModel.playback::startSleepTimerAfterCurrentTrack,
@@ -1501,6 +1472,9 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
             // Unified Track Action Sheet (Q01 + D01 + L04 + L05)
             actionSheetTrack?.let { tr ->
                 val activePl = ui.activePlaylist
+                val hasLocalAlbum = remember(ui.localTracks, tr.album) {
+                    ui.localTracks.any { it.album == tr.album }
+                }
                 TrackActionBottomSheet(
                     track = tr,
                     isFavorite = tr.identityKey in ui.favoriteKeys,
@@ -1518,7 +1492,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                     onDownload = { viewModel.downloadTrack(tr) },
                     onShowDetails = { detailSheetTrack = tr },
                     onOpenArtist = viewModel::openArtist,
-                    onOpenAlbum = if (ui.localTracks.any { it.album == tr.album }) {
+                    onOpenAlbum = if (hasLocalAlbum) {
                         { _, _ -> viewModel.openMusicPage(MusicPage.Album(tr)) }
                     } else null,
                     onShareInfo = { if (!Sharing.shareTrackInfo(context, it)) viewModel.showMessage("无法打开分享面板") },
@@ -1747,34 +1721,11 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
         }
 
         // 关于 → 检查更新 → 发现新版本 (preview b2)
-        val updateDialog by viewModel.updates.dialogOpen.collectAsState()
-        val updateState by viewModel.updates.state.collectAsState()
-        val runUpdateStep: (UpdateStep) -> Unit = { step ->
-            when (step) {
-                is UpdateStep.OpenPage -> openWebPage(step.url)
-                UpdateStep.AllowInstalling, UpdateStep.Running -> Unit
-            }
-        }
-        val allowInstalling = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (context.packageManager.canRequestPackageInstalls()) runUpdateStep(viewModel.updates.startUpdate())
-        }
-        val startUpdate = {
-            val step = viewModel.updates.startUpdate()
-            if (step != UpdateStep.AllowInstalling) runUpdateStep(step) else runCatching {
-                allowInstalling.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-            }.onFailure { viewModel.showMessage("请在系统设置里允许 Cloudy 安装应用") }
-            Unit
-        }
-        val available = (updateState as? com.markio520.cloudymusic.ui.UpdateUiState.Available)?.result
-        if (updateDialog && available != null) {
-            UpdateAvailableDialog(
-                result = available,
-                onLater = viewModel.updates::dismissDialog,
-                onUpdate = startUpdate,
-            )
-        }
-        val updateInstall by viewModel.updates.install.collectAsState()
-        updateInstall?.let { UpdateProgressDialog(it, onClose = viewModel.updates::cancelInstall) }
+        UpdateDialogsHost(
+            updates = viewModel.updates,
+            openWebPage = ::openWebPage,
+            onMessage = viewModel::showMessage,
+        )
 
         // 设置 → 导出诊断: shown in full before anything leaves the app.
         diagnostics?.let { text ->
@@ -1847,4 +1798,121 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
       }
         }
     }
+}
+
+@Composable
+private fun BottomChromeOverlay(
+    isPrimaryPage: Boolean,
+    activeOverlay: AppOverlay,
+    selectedTab: MainTab,
+    onSelectTab: (MainTab) -> Unit,
+    currentTrack: TrackItem?,
+    hasLocalTracks: Boolean,
+    isPlaying: Boolean,
+    progress: () -> Float,
+    playerCovers: Boolean,
+    onOpenPlayerFromNav: () -> Unit,
+    onOpenPlayerFromMini: () -> Unit,
+    onDiscBounds: (androidx.compose.ui.geometry.Rect) -> Unit,
+    onMiniCoverBounds: (androidx.compose.ui.geometry.Rect) -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onAddMusic: () -> Unit,
+    onShuffle: () -> Unit,
+    onOpenQueue: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime
+    val keyboard by remember(ime, density) {
+        derivedStateOf { ime.getBottom(density) > 0 }
+    }
+    Box(modifier = modifier.fillMaxWidth()) {
+        AnimatedVisibility(
+            visible = isPrimaryPage && !keyboard,
+            enter = slideInVertically(Motion.tween(Motion.LONG, Motion.Decelerate)) { it / 2 } + fadeIn(Motion.tween(Motion.MEDIUM)),
+            exit = slideOutVertically(Motion.tween(Motion.SHORT, Motion.Accelerate)) { it / 2 } + fadeOut(Motion.tween(Motion.QUICK)),
+            modifier = Modifier.align(Alignment.BottomCenter).sideInsets(),
+        ) {
+            CompositionLocalProvider(LocalCoveredByPlayer provides playerCovers) {
+                CapsuleBottomBar(
+                    selectedTab = selectedTab, onSelectTab = onSelectTab,
+                    track = currentTrack, hasLocalTracks = hasLocalTracks,
+                    isPlaying = isPlaying, progress = progress,
+                    onOpenPlayer = onOpenPlayerFromNav,
+                    onCoverBounds = onDiscBounds,
+                    onTogglePlay = onTogglePlay,
+                    onPrevious = onPrevious,
+                    onNext = onNext,
+                    onAddMusic = onAddMusic,
+                    onShuffle = onShuffle,
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = activeOverlay.miniPlayer && currentTrack != null && !keyboard,
+            enter = slideInVertically(Motion.tween(Motion.LONG, Motion.Decelerate)) { it } + fadeIn(Motion.tween(Motion.MEDIUM)),
+            exit = slideOutVertically(Motion.tween(Motion.SHORT, Motion.Accelerate)) { it } + fadeOut(Motion.tween(Motion.QUICK)),
+            modifier = Modifier.align(Alignment.BottomCenter).sideInsets(),
+        ) {
+            val miniTrack = currentTrack ?: return@AnimatedVisibility
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                CompositionLocalProvider(LocalCoveredByPlayer provides playerCovers) {
+                    FloatingMiniPlayer(
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        track = miniTrack, isPlaying = isPlaying, progress = progress,
+                        onOpenPlayer = onOpenPlayerFromMini,
+                        onCoverBounds = onMiniCoverBounds,
+                        onTogglePlay = onTogglePlay,
+                        onNext = onNext,
+                        onOpenQueue = onOpenQueue,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateDialogsHost(
+    updates: com.markio520.cloudymusic.ui.AppUpdates,
+    openWebPage: (String) -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val updateDialog by updates.dialogOpen.collectAsStateWithLifecycle()
+    val updateState by updates.state.collectAsStateWithLifecycle()
+    val runUpdateStep: (UpdateStep) -> Unit = { step ->
+        when (step) {
+            is UpdateStep.OpenPage -> openWebPage(step.url)
+            UpdateStep.AllowInstalling, UpdateStep.Running -> Unit
+        }
+    }
+    val allowInstalling = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (context.packageManager.canRequestPackageInstalls()) runUpdateStep(updates.startUpdate())
+    }
+    val startUpdate = {
+        val step = updates.startUpdate()
+        if (step != UpdateStep.AllowInstalling) runUpdateStep(step) else runCatching {
+            allowInstalling.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
+        }.onFailure { onMessage("请在系统设置里允许 Cloudy 安装应用") }
+        Unit
+    }
+    val available = (updateState as? com.markio520.cloudymusic.ui.UpdateUiState.Available)?.result
+    if (updateDialog && available != null) {
+        UpdateAvailableDialog(
+            result = available,
+            onLater = updates::dismissDialog,
+            onUpdate = startUpdate,
+        )
+    }
+    val updateInstall by updates.install.collectAsStateWithLifecycle()
+    updateInstall?.let { UpdateProgressDialog(it, onClose = updates::cancelInstall) }
 }

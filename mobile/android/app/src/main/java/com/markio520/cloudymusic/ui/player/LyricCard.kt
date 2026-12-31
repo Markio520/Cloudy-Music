@@ -139,7 +139,7 @@ internal fun LyricCardSheet(
                     .padding(start = if (sideBySide) previewWidth else 0.dp, top = if (sideBySide) 0.dp else previewHeight)
                     .heightIn(max = 260.dp).padding(top = 10.dp),
             ) {
-                itemsIndexed(lines) { index, line ->
+                itemsIndexed(lines, key = { index, line -> "${line.startMs}_$index" }) { index, line ->
                     val text = shownLyricText(line, displayMode)
                     if (text.isBlank()) return@itemsIndexed
                     val selected = index in chosen

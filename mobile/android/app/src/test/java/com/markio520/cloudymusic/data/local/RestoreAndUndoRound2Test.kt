@@ -288,7 +288,9 @@ class RestoreAndUndoRound2Test {
         repo.undo(id, change)
         assertEquals(foreign, repo.stored(foreign.identityKey))
         val shown = repo.getPlaylistTracks(id).single()
-        assertEquals(listOf("content://media/1", "content://cover/1", "自己的词"), listOf(shown.uri, shown.coverUri, shown.lyricsText))
+        assertEquals(listOf("content://media/1", "content://cover/1", ""), listOf(shown.uri, shown.coverUri, shown.lyricsText))
+        val loaded = repo.db.getTrack(foreign.identityKey)!!
+        assertEquals(listOf("content://media/1", "content://cover/1", "自己的词"), listOf(loaded.uri, loaded.coverUri, loaded.lyricsText))
         assertEquals(file, repo.stored(file.identityKey))
     }
 }

@@ -15,7 +15,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -310,7 +310,7 @@ internal fun LibraryScreen(
     // Only the visible segment is computed, off the main thread. Play history matters to one sort order only.
     val recentForSort = if (prefs.sortField == LibrarySortField.RECENT_PLAYED) ui.recentEntries else emptyList()
     val stats = if (segTab != "playlists" && prefs.sortField == LibrarySortField.PLAY_COUNT && playStats != null) {
-        playStats.collectAsState().value
+        playStats.collectAsStateWithLifecycle().value
     } else emptyMap()
     val request = LibraryRequest(
         segTab, SnapshotRef(ui.localTracks), q, storedPrefs, SnapshotRef(recentForSort),

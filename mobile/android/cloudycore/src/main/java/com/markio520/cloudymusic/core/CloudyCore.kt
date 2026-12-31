@@ -3,6 +3,7 @@ package com.markio520.cloudymusic.core
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -41,10 +42,13 @@ object CloudyCore {
 
     private val callIds = AtomicLong()
 
-    // A call holds its thread until the core answers, for as long as a source or
-    // the cloud takes. The limit keeps them from using up the threads others need.
+    // Separate local and network pools so slow cloud sync or remote source HTTP calls
+    // never starve fast local JNI work (lyrics, text decoding, tag read/write, playlist matching).
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val dispatcher = Dispatchers.IO.limitedParallelism(8)
+    private val localDispatcher = Dispatchers.IO.limitedParallelism(4)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val networkDispatcher = Dispatchers.IO.limitedParallelism(8)
 
     private fun <T> parseEnvelope(raw: String, parser: (JSONObject) -> T): CoreResult<T> {
         return try {
@@ -91,7 +95,20 @@ object CloudyCore {
      * One call to the core. Cancelling the coroutine returns at once and ends the
      * work behind it, network requests included.
      */
+    private suspend fun <T> callLocal(
+        method: String,
+        payload: JSONObject.() -> Unit = {},
+        parser: (JSONObject) -> T,
+    ): CoreResult<T> = call(localDispatcher, method, payload, parser)
+
+    private suspend fun <T> callNetwork(
+        method: String,
+        payload: JSONObject.() -> Unit = {},
+        parser: (JSONObject) -> T,
+    ): CoreResult<T> = call(networkDispatcher, method, payload, parser)
+
     private suspend fun <T> call(
+        dispatcher: CoroutineDispatcher,
         method: String,
         payload: JSONObject.() -> Unit = {},
         parser: (JSONObject) -> T,
@@ -102,7 +119,7 @@ object CloudyCore {
             return@withContext CoreResult(ok = false, error = "请求内容有误", code = "bad_request")
         }
         val raw = try {
-            send(method, body)
+            send(dispatcher, method, body)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -111,7 +128,7 @@ object CloudyCore {
         parseEnvelope(raw.decodeToString(), parser)
     }
 
-    private suspend fun send(method: String, body: ByteArray): ByteArray {
+    private suspend fun send(dispatcher: CoroutineDispatcher, method: String, body: ByteArray): ByteArray {
         val carrier = transport
         val id = callIds.incrementAndGet()
         return suspendCancellableCoroutine { waiting ->
@@ -133,24 +150,24 @@ object CloudyCore {
         put("library", library)
     }
 
-    suspend fun version(): CoreResult<String> = call("version") {
+    suspend fun version(): CoreResult<String> = callLocal("version") {
         it.optString("version", "1.0.0")
     }
 
     /** The HTTP proxy of the current network as host:port, empty for none. */
     suspend fun setProxy(address: String, bypass: List<String>): CoreResult<Boolean> =
-        call("net.set_proxy", { put("proxy", address).put("bypass", JSONArray(bypass)) }) { true }
+        callLocal("net.set_proxy", { put("proxy", address).put("bypass", JSONArray(bypass)) }) { true }
 
     /** The text of a file, whether it is UTF-8, UTF-16 or GBK. */
     suspend fun decodeText(bytes: ByteArray): CoreResult<String> =
-        call("text.decode", { put("base64", bytes.toBase64()) }) { it.optString("text") }
+        callLocal("text.decode", { put("base64", bytes.toBase64()) }) { it.optString("text") }
 
     /**
      * Reads lyrics of any kind: LRC, word-timed LRC, YRC or plain text, with a
      * translation on the same time stamps. What kind [text] is, is told here only.
      */
     suspend fun parseLyrics(text: String): CoreResult<ParsedLyrics> =
-        call("lyrics.parse", { put("text", text) }, ::parseLyricsReply)
+        callLocal("lyrics.parse", { put("text", text) }, ::parseLyricsReply)
 
     /** For a source that sends the original, the translation and the word times apart. */
     suspend fun parseLyrics(lrc: String, translation: String, yrc: String): CoreResult<ParsedLyrics> {
@@ -159,7 +176,7 @@ object CloudyCore {
             put("translation", translation)
             put("yrc", yrc)
         }
-        return call("lyrics.parse", req, ::parseLyricsReply)
+        return callLocal("lyrics.parse", req, ::parseLyricsReply)
     }
 
     private fun parseLyricsReply(data: JSONObject): ParsedLyrics {
@@ -196,7 +213,7 @@ object CloudyCore {
             put("fd", fd)
             put("fileName", fileName)
         }
-        return call("track.read_tags", req) { data ->
+        return callLocal("track.read_tags", req) { data ->
             TrackTags(
                 title = data.optString("title"),
                 artist = data.optString("artist"),
@@ -220,7 +237,7 @@ object CloudyCore {
             put("sourceKey", sourceKey)
             put("localPath", localPath)
         }
-        return call("track.identity", req) { it.optString("identityKey", "") }
+        return callLocal("track.identity", req) { it.optString("identityKey", "") }
     }
 
     /** Edit mode keeps unrelated metadata and the original artwork unless a new cover is supplied. */
@@ -245,7 +262,7 @@ object CloudyCore {
             put("preserveYear", preserveYear)
             put("preserveTrack", preserveTrack)
         }
-        return call("track.write_tags", req) { }
+        return callLocal("track.write_tags", req) { }
     }
 
     private fun parseImportEntries(rows: JSONArray?): List<PlaylistImportEntry> = rows.mapObjects { e ->
@@ -270,7 +287,7 @@ object CloudyCore {
             put("input", input)
             put("name", name)
         }
-        return call("playlist.parse", req) { parsePlaylistReply(it, name) }
+        return callLocal("playlist.parse", req) { parsePlaylistReply(it, name) }
     }
 
     /** Reads a playlist file as it is on disk, xlsx and GBK text included. */
@@ -280,7 +297,7 @@ object CloudyCore {
             put("fileName", fileName)
             put("name", name)
         }
-        return call("playlist.parse", req) { parsePlaylistReply(it, name) }
+        return callLocal("playlist.parse", req) { parsePlaylistReply(it, name) }
     }
 
     private fun parsePlaylistReply(data: JSONObject, name: String): PlaylistImportPreview {
@@ -337,7 +354,7 @@ object CloudyCore {
                 })
             })
         }
-        return call("playlist.match", req) { data ->
+        return callLocal("playlist.match", req) { data ->
             data.optJSONArray("matches").mapObjects { m ->
                 val found = m.optJSONArray("tracks") ?: JSONArray()
                 PlaylistMatch(m.optString("status"), List(found.length()) { found.getInt(it) }, m.optInt("reading"))
@@ -355,7 +372,7 @@ object CloudyCore {
 
     /** [count] new ids at once, for changes that belong together. */
     suspend fun newCloudIds(count: Int): CoreResult<List<String>> =
-        call("cloud.new_ids", { put("count", count) }) { it.optJSONArray("ids").strings() }
+        callLocal("cloud.new_ids", { put("count", count) }) { it.optJSONArray("ids").strings() }
 
     suspend fun pair(invite: String, deviceName: String): CoreResult<PairOutcome> {
         val req: JSONObject.() -> Unit = {
@@ -363,7 +380,7 @@ object CloudyCore {
             put("deviceName", deviceName)
             put("platform", "android")
         }
-        return call("cloud.pair", req) { data ->
+        return callNetwork("cloud.pair", req) { data ->
             PairOutcome(
                 device = CloudDevice(
                     base = data.optString("base", ""),
@@ -392,7 +409,7 @@ object CloudyCore {
             put("deviceName", deviceName)
             put("platform", "android")
         }
-        return call("cloud.login", req) { data ->
+        return callNetwork("cloud.login", req) { data ->
             CloudDevice(
                 base = data.optString("base", base),
                 token = data.optString("token", ""),
@@ -406,7 +423,7 @@ object CloudyCore {
             put("base", base)
             put("pollToken", pollToken)
         }
-        return call("cloud.poll_approval", req) { data ->
+        return callNetwork("cloud.poll_approval", req) { data ->
             ApprovalPollOutcome(
                 status = data.optString("status", "pending"),
                 approvalMode = data.optString("approvalMode", ""),
@@ -437,7 +454,7 @@ object CloudyCore {
 
     suspend fun accountInfo(device: CloudDevice): CoreResult<AccountProfile> {
         val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
-        return call("cloud.account_info", req) { data ->
+        return callNetwork("cloud.account_info", req) { data ->
             val pendArr = data.optJSONArray("pendingApprovals") ?: JSONArray()
             val pending = List(pendArr.length()) { i -> parseApproval(pendArr.getJSONObject(i)) }
             AccountProfile(
@@ -465,7 +482,7 @@ object CloudyCore {
             put("device", device.toJson())
             put("nickname", nickname)
         }
-        return call("cloud.update_nickname", req) { it.optBoolean("updated", true) }
+        return callNetwork("cloud.update_nickname", req) { it.optBoolean("updated", true) }
     }
 
     suspend fun setInitialPassword(
@@ -480,7 +497,7 @@ object CloudyCore {
             put("password", password)
             put("nickname", nickname)
         }
-        return call("cloud.set_initial_password", req) { it.optBoolean("updated", true) }
+        return callNetwork("cloud.set_initial_password", req) { it.optBoolean("updated", true) }
     }
 
     suspend fun changePassword(
@@ -493,7 +510,7 @@ object CloudyCore {
             put("currentPassword", currentPassword)
             put("newPassword", newPassword)
         }
-        return call("cloud.change_password", req) { it.optBoolean("updated", true) }
+        return callNetwork("cloud.change_password", req) { it.optBoolean("updated", true) }
     }
 
     suspend fun resetPasswordWithCode(
@@ -508,12 +525,12 @@ object CloudyCore {
             put("resetCode", resetCode)
             put("newPassword", newPassword)
         }
-        return call("cloud.reset_password", req) { it.optBoolean("reset", true) }
+        return callNetwork("cloud.reset_password", req) { it.optBoolean("reset", true) }
     }
 
     suspend fun myDevices(device: CloudDevice): CoreResult<List<AuthorizedDevice>> {
         val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
-        return call("cloud.my_devices", req) { data ->
+        return callNetwork("cloud.my_devices", req) { data ->
             val arr = data.optJSONArray("devices") ?: JSONArray()
             List(arr.length()) { i ->
                 val d = arr.getJSONObject(i)
@@ -536,7 +553,7 @@ object CloudyCore {
             put("hash", hash)
             put("name", name)
         }
-        return call("cloud.rename_device", req) { it.optBoolean("renamed", true) }
+        return callNetwork("cloud.rename_device", req) { it.optBoolean("renamed", true) }
     }
 
     suspend fun removeDevice(device: CloudDevice, hash: String): CoreResult<Boolean> {
@@ -544,12 +561,12 @@ object CloudyCore {
             put("device", device.toJson())
             put("hash", hash)
         }
-        return call("cloud.remove_device", req) { it.optBoolean("removed", true) }
+        return callNetwork("cloud.remove_device", req) { it.optBoolean("removed", true) }
     }
 
     suspend fun inviteDevice(device: CloudDevice): CoreResult<DevicePairingInvite> {
         val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
-        return call("cloud.invite_device", req) { data ->
+        return callNetwork("cloud.invite_device", req) { data ->
             DevicePairingInvite(
                 link = data.optString("Link", data.optString("link", "")),
                 code = data.optString("Code", data.optString("code", "")),
@@ -560,7 +577,7 @@ object CloudyCore {
 
     suspend fun logout(device: CloudDevice): CoreResult<Boolean> {
         val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
-        return call("cloud.logout", req) { it.optBoolean("loggedOut", true) }
+        return callNetwork("cloud.logout", req) { it.optBoolean("loggedOut", true) }
     }
 
     suspend fun resolveApproval(device: CloudDevice, approvalId: String, approve: Boolean): CoreResult<Boolean> {
@@ -569,7 +586,7 @@ object CloudyCore {
             put("approvalId", approvalId)
             put("approve", approve)
         }
-        return call("cloud.resolve_approval", req) { it.optBoolean("resolved", true) }
+        return callNetwork("cloud.resolve_approval", req) { it.optBoolean("resolved", true) }
     }
 
     suspend fun requestQuotaIncrease(
@@ -582,7 +599,7 @@ object CloudyCore {
             put("requestedLimit", requestedLimit)
             put("reason", reason)
         }
-        return call("cloud.request_quota", req) { parseApproval(it) }
+        return callNetwork("cloud.request_quota", req) { parseApproval(it) }
     }
 
     suspend fun requestQuotaWithLogin(
@@ -599,7 +616,7 @@ object CloudyCore {
             put("requestedLimit", requestedLimit)
             put("reason", reason)
         }
-        return call("cloud.request_quota_login", req) { parseApproval(it) }
+        return callNetwork("cloud.request_quota_login", req) { parseApproval(it) }
     }
 
     suspend fun exchange(
@@ -612,7 +629,7 @@ object CloudyCore {
             put("after", after)
             put("changes", changesToJson(changes))
         }
-        return call("cloud.exchange", req) { data ->
+        return callNetwork("cloud.exchange", req) { data ->
             val changes = data.optJSONArray("Changes") ?: JSONArray()
             ExchangeOutcome(data.optLong("After", after), List(changes.length()) { parseChange(changes.getJSONObject(it)) })
         }
@@ -620,7 +637,7 @@ object CloudyCore {
 
     /** Repairs what can be repaired in the names of songs and says why the cloud would refuse the rest. */
     suspend fun checkChanges(changes: List<CloudChange>): CoreResult<List<CheckedChange>> =
-        call("cloud.check_changes", { put("changes", changesToJson(changes)) }) { data ->
+        callLocal("cloud.check_changes", { put("changes", changesToJson(changes)) }) { data ->
             val results = data.getJSONArray("results")
             List(results.length()) { i ->
                 val r = results.getJSONObject(i)
@@ -676,7 +693,7 @@ object CloudyCore {
                 }
             })
         }
-        return call("cloud.exchange_order", req) { data ->
+        return callNetwork("cloud.exchange_order", req) { data ->
             val records = data.optJSONArray("records") ?: JSONArray()
             val blocked = data.optJSONArray("blocked") ?: JSONArray()
             val exchanged = OrderExchange(data.getBoolean("supported"), data.optLong("after", after), List(records.length()) { i ->
@@ -839,7 +856,7 @@ object CloudyCore {
                 })
             }
         }
-        return call("cloud.exchange_extras", req) { parseExtrasOutcome(it, after) }
+        return callNetwork("cloud.exchange_extras", req) { parseExtrasOutcome(it, after) }
     }
 
     suspend fun syncImports(
@@ -862,7 +879,7 @@ object CloudyCore {
             })
             if (cursorJson.isNotEmpty()) put("cursor", JSONObject(cursorJson))
         }
-        return call("cloud.sync_imports", req) { data ->
+        return callNetwork("cloud.sync_imports", req) { data ->
             val revisions = data.getJSONObject("revisions")
             val newer = data.getJSONObject("lists")
             ImportsOutcome(
@@ -884,7 +901,7 @@ object CloudyCore {
 
     suspend fun loadProfile(device: CloudDevice): CoreResult<CloudProfileOutcome> {
         val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
-        return call("cloud.load_profile", req) { data ->
+        return callNetwork("cloud.load_profile", req) { data ->
             CloudProfileOutcome(
                 supported = data.optBoolean("supported", false),
                 profile = parseProfile(data.optJSONObject("profile")),
@@ -930,7 +947,7 @@ object CloudyCore {
             put("device", device.toJson())
             put("profile", profileJson)
         }
-        return call("cloud.save_profile", req) { data ->
+        return callNetwork("cloud.save_profile", req) { data ->
             CloudProfileOutcome(
                 supported = data.optBoolean("supported", true),
                 profile = parseProfile(data.optJSONObject("profile")),
@@ -940,7 +957,7 @@ object CloudyCore {
 
     suspend fun previewRestore(device: CloudDevice): CoreResult<CloudRestorePreview> {
         val req: JSONObject.() -> Unit = { put("device", device.toJson()) }
-        return call("cloud.preview_restore", req) { data ->
+        return callNetwork("cloud.preview_restore", req) { data ->
             CloudRestorePreview(
                 library = data.optString("library", device.library),
                 extraFailed = data.optBoolean("extraFailed", false),
@@ -973,11 +990,11 @@ object CloudyCore {
     )
 
     suspend fun previewSourceUrl(url: String): CoreResult<SourcePackPreview> =
-        call("source.preview_url", { put("url", url) }, ::parseSourcePreview)
+        callNetwork("source.preview_url", { put("url", url) }, ::parseSourcePreview)
 
     /** Also what checks a stored package again: pass its [SourcePackPreview.document]. */
     suspend fun previewSourceBytes(content: String): CoreResult<SourcePackPreview> =
-        call("source.preview_bytes", { put("content", content) }, ::parseSourcePreview)
+        callLocal("source.preview_bytes", { put("content", content) }, ::parseSourcePreview)
 
     private fun packsJson(packs: List<SourcePackSpec>) = JSONArray().apply {
         for (p in packs) put(JSONObject().put("raw", p.document).put("children", JSONArray(p.children)))
@@ -988,7 +1005,7 @@ object CloudyCore {
             put("query", query)
             put("packs", packsJson(packs))
         }
-        return call("source.search", req) { data ->
+        return callNetwork("source.search", req) { data ->
             data.optJSONArray("tracks").mapObjects { tr ->
                 RemoteTrack(
                     id = tr.optLong("id"),
@@ -1043,7 +1060,7 @@ object CloudyCore {
             put("packs", packsJson(packs))
             options()
         }
-        return call(method, req) { data ->
+        return callNetwork(method, req) { data ->
             ResolvedStream(
                 url = data.optString("url"),
                 format = data.optString("format"),
@@ -1061,19 +1078,19 @@ object CloudyCore {
             put("track", JSONObject(trackJson))
             put("packs", packsJson(packs))
         }
-        return call("source.lyrics", req) { it.optString("lrc") }
+        return callNetwork("source.lyrics", req) { it.optString("lrc") }
     }
 
     /** Which sources are being left alone after failing, and until when. */
     suspend fun sourceStatus(packs: List<SourcePackSpec>): CoreResult<List<SourceStatus>> =
-        call("source.status", { put("packs", packsJson(packs)) }) { data ->
+        callLocal("source.status", { put("packs", packsJson(packs)) }) { data ->
             data.optJSONArray("sources").mapObjects { s ->
                 SourceStatus(s.optString("id"), s.optString("name"), s.optLong("retryAt"))
             }
         }
 
     /** Asks every source again at once, for when this device's own network is back. */
-    suspend fun resetSourceStatus(): CoreResult<Unit> = call("source.reset_status") { }
+    suspend fun resetSourceStatus(): CoreResult<Unit> = callLocal("source.reset_status") { }
 
     suspend fun safeDownloadFilename(
         title: String,
@@ -1087,12 +1104,12 @@ object CloudyCore {
             put("album", album)
             put("ext", ext)
         }
-        return call("download.safe_filename", req) { it.optString("filename", "") }
+        return callLocal("download.safe_filename", req) { it.optString("filename", "") }
     }
 
     suspend fun validateAudioHeader(headerBase64: String): CoreResult<AudioHeaderValidation> {
         val req: JSONObject.() -> Unit = { put("headerBase64", headerBase64) }
-        return call("download.validate_header", req) { data ->
+        return callLocal("download.validate_header", req) { data ->
             AudioHeaderValidation(
                 valid = data.optBoolean("valid", false),
                 format = data.optString("format", ""),
@@ -1123,7 +1140,7 @@ object CloudyCore {
                 }
             })
         }
-        return call("playlist.export", req) { data ->
+        return callLocal("playlist.export", req) { data ->
             PlaylistExportResult(
                 content = data.optString("content", ""),
                 mimeType = data.optString("mimeType", "text/plain"),

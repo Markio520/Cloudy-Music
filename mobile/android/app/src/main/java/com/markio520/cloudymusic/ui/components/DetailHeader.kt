@@ -110,6 +110,7 @@ fun BlurredCoverBackdrop(
                 // Fade the layer once its contrast is known. The palette reader needs the raw drawable.
                 ImageRequest.Builder(context).data(coverUri).size(32).allowHardware(false).crossfade(false).build()
             }
+            val canBlur = remember(context) { supportsRenderEffectBlur(context) }
             AsyncImage(
                 model = request,
                 contentDescription = null,
@@ -125,7 +126,7 @@ fun BlurredCoverBackdrop(
                         scaleX = 1.25f
                         scaleY = 1.25f
                     }
-                    .blur(40.dp, BlurredEdgeTreatment.Unbounded),
+                    .then(if (canBlur) Modifier.blur(40.dp, BlurredEdgeTreatment.Unbounded) else Modifier),
             )
         } else {
             TopMistWash()

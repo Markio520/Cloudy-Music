@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -50,7 +52,7 @@ private fun SettingsSheet(onDismiss: () -> Unit, content: @Composable () -> Unit
 
 @Composable
 fun SleepTimerSheet(
-    state: SleepTimerState,
+    state: SleepTimerState = SleepTimerState(),
     onDismiss: () -> Unit,
     onStartMinutes: (Int, Boolean) -> Unit,
     onStartAfterCurrent: (Boolean) -> Unit,
@@ -58,9 +60,11 @@ fun SleepTimerSheet(
     onToggleFade: (Boolean) -> Unit,
     onExtend: () -> Unit,
     onCancel: () -> Unit,
+    stateFlow: StateFlow<SleepTimerState>? = null,
 ) = SettingsSheet(onDismiss) {
+    val current = stateFlow?.collectAsStateWithLifecycle()?.value ?: state
     SleepTimerPanelContent(
-        state = state,
+        state = current,
         onBack = onDismiss,
         onStartMinutes = onStartMinutes,
         onStartAfterCurrent = onStartAfterCurrent,

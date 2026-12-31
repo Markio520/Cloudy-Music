@@ -27,10 +27,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.markio520.cloudymusic.CloudyApp
 import com.markio520.cloudymusic.data.audio.*
 import com.markio520.cloudymusic.model.TrackItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -42,19 +45,21 @@ fun ProAudioPanel(onDismiss: () -> Unit) {
     val writes = remember { Dispatchers.IO.limitedParallelism(1) }
     val playback = app.playback
     val audio = app.proAudio
-    val device by audio.activeDeviceType.collectAsState()
-    val profiles by audio.deviceProfiles.collectAsState()
-    val config by audio.playbackConfig.collectAsState()
-    val player by playback.state.collectAsState()
-    val track = player.currentTrack
+    val device by audio.activeDeviceType.collectAsStateWithLifecycle()
+    val profiles by audio.deviceProfiles.collectAsStateWithLifecycle()
+    val config by audio.playbackConfig.collectAsStateWithLifecycle()
+    val trackFlow = remember(playback) {
+        playback.state.map { it.currentTrack }.distinctUntilChanged()
+    }
+    val track by trackFlow.collectAsStateWithLifecycle(initialValue = null)
     var selected by remember(device) { mutableStateOf(device) }
     val verified by rememberLoaded<VerifiedAudioInfo?>(null, app, track) {
-        if (track == null) return@rememberLoaded null
+        val current = track ?: return@rememberLoaded null
         withContext(Dispatchers.IO) {
-            RealAudioProbe.probeUri(app, track.uri, app.repository.getAudioQualityPreference())
+            RealAudioProbe.probeUri(app, current.uri, app.repository.getAudioQualityPreference())
         }
     }
-    val stream by playback.streamInfo.collectAsState()
+    val stream by playback.streamInfo.collectAsStateWithLifecycle()
     val info = if (verified?.isActualStreamVerified == true) verified
         else stream?.takeIf { it.first == track?.identityKey }?.second?.copy(userPreference = verified?.userPreference) ?: verified
     // The device in use is edited live; another one only in its stored profile.
@@ -65,7 +70,7 @@ fun ProAudioPanel(onDismiss: () -> Unit) {
             layout = playback.audioEffects.state.value,
         )
     }
-    val effects by editor.state.collectAsState()
+    val effects by editor.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { playback.audioEffects.retryIfRefused() }
     fun rewrite(change: () -> Unit) {
         scope.launch {

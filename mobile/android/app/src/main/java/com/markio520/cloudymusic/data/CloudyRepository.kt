@@ -401,8 +401,10 @@ class CloudyRepository(private val context: Context) {
                 }
                 libraryLock.withLock {
                     // Rows the library left out on purpose, such as downloads, are not brought back here.
-                    if (source === media) db.upsertTracks(read.filter { db.getTrack(it.identityKey)?.uri == it.uri })
-                    else db.importSafTracks(read, rescan = true)
+                    if (source === media) {
+                        val storedUris = db.trackUrisByKeys(read.map { it.identityKey })
+                        db.upsertTracks(read.filter { storedUris[it.identityKey] == it.uri })
+                    } else db.importSafTracks(read, rescan = true)
                 }
                 onProgress(ScanProgress(finished + done, pending))
             }
@@ -486,13 +488,12 @@ class CloudyRepository(private val context: Context) {
      * permission does not cover lyrics files. Lyrics the user bound stay.
      */
     private fun SourceListing.withSidecars(tracks: List<TrackItem>, folders: Collection<SourceListing>, before: List<TrackItem>): MutableList<TrackItem> {
-        val old = before.associateBy { it.identityKey }
         val bound = loadLyricsPrefs().boundLocalLyricsUri
         val since = db.getState("scan_mediastore").toLongOrNull() ?: 0L
         return tracks.mapTo(mutableListOf()) { track ->
             val name = names[track.identityKey]
             val lyrics = folders.firstNotNullOfOrNull { it.sidecars[name] } ?: return@mapTo track
-            val current = old[track.identityKey]?.lyricsText.orEmpty()
+            val current = db.getTrack(track.identityKey)?.lyricsText.orEmpty()
             val fresh = current.isBlank() || lyrics.modifiedMs == 0L || lyrics.modifiedMs >= since - 1000L
             if (!fresh || track.identityKey in bound) track else track.copy(lyricsText = lyrics.read())
         }
@@ -501,7 +502,7 @@ class CloudyRepository(private val context: Context) {
     /** Takes a chosen folder off the list, together with its songs. The files stay. */
     suspend fun removeScanFolder(uri: String): Pair<List<com.markio520.cloudymusic.data.local.ScanFolderEntry>, Set<String>> = withContext(Dispatchers.IO) {
         val removed = libraryLock.withLock {
-            val songs = db.getAllLocalTracks().filter { it.scanRoot == uri }.mapTo(hashSetOf()) { it.identityKey }
+            val songs = db.localTrackKeysByScanRoot(uri)
             db.removeScannedTracks(uri)
             songs
         }
@@ -513,6 +514,9 @@ class CloudyRepository(private val context: Context) {
     suspend fun getAllTracks(): List<TrackItem> = withContext(Dispatchers.IO) { db.getAllTracks() }
     suspend fun getFavoriteKeys(): Set<String> = withContext(Dispatchers.IO) { db.getFavoriteKeys() }
     suspend fun getFavoriteTracks(): List<TrackItem> = withContext(Dispatchers.IO) { db.getFavoriteTracks() }
+    suspend fun getFavoriteTracksWithTimes(): List<Pair<TrackItem, Long>> = withContext(Dispatchers.IO) { db.getFavoriteTracksWithTimes() }
+    suspend fun getLocalTrackLyrics(): Map<String, String> = withContext(Dispatchers.IO) { db.localTrackLyrics() }
+    suspend fun searchLocalLyrics(query: String): Map<String, String> = withContext(Dispatchers.IO) { db.searchLocalLyrics(query) }
     suspend fun getRecentTracks(): List<TrackItem> = withContext(Dispatchers.IO) { db.getRecentTracks() }
     suspend fun getRecentTracksWithTimestamps(): List<Pair<TrackItem, Long>> = withContext(Dispatchers.IO) { db.getRecentTracksWithTimestamps() }
     suspend fun deleteRecentPlays(keys: Collection<String>) = withContext(Dispatchers.IO) { db.deleteRecentPlays(keys) }
@@ -678,7 +682,7 @@ class CloudyRepository(private val context: Context) {
         libraryLock.withLock {
             db.writableDatabase.transaction {
                 // Read before the track row exists: a kept link to a removed song shows as not liked.
-                val isLiked = track.identityKey in db.getFavoriteKeys()
+                val isLiked = db.isFavorite(track.identityKey)
                 db.addListedTracks(listOf(track))
                 val nextLiked = !isLiked
                 setLiked(latest(listOf(track)).single(), nextLiked)
@@ -781,7 +785,8 @@ class CloudyRepository(private val context: Context) {
         val linked = db.playlistKeys(playlistId)
         val (known, fresh) = tracks.distinctBy { it.identityKey }.partition { it.identityKey in linked }
         // Linked but removed from the library: bring the recording back at its old position.
-        val hidden = known.filter { db.getTrack(it.identityKey) == null }
+        val existingKnown = if (known.isEmpty()) emptySet() else db.trackUrisByKeys(known.map { it.identityKey }).keys
+        val hidden = known.filter { it.identityKey !in existingKnown }
         db.addListedTracks(fresh + hidden)
         val added = db.addTracksToPlaylist(playlistId, fresh.map { it.identityKey })
         // All these identities were absent when this transaction began. A missing insert

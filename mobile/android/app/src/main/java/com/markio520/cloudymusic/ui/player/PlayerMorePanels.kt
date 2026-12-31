@@ -43,6 +43,8 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -117,7 +119,7 @@ fun playModeIcon(mode: PlayMode): ImageVector = when (mode) {
 fun PlayerMoreBottomSheet(
     track: TrackItem,
     playback: PlaybackUiState,
-    sleepTimer: SleepTimerState,
+    sleepTimer: SleepTimerState = SleepTimerState(),
     lyricsPrefs: LyricsUserPrefs,
     isDownloaded: Boolean,
     initialPanel: PlayerMoreSubPanel = PlayerMoreSubPanel.MENU,
@@ -172,7 +174,9 @@ fun PlayerMoreBottomSheet(
     onTryLyricStyle: (String?) -> Unit = {},
     /** Private FM only. */
     onFmReduceArtist: (() -> Unit)? = null,
+    sleepTimerFlow: StateFlow<SleepTimerState>? = null,
 ) {
+    val activeSleepTimer = sleepTimerFlow?.collectAsStateWithLifecycle()?.value ?: sleepTimer
     val c = CloudyTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
     // A whole file that is this song: not an online stream, and not one track cut out of an album file.
@@ -263,7 +267,7 @@ fun PlayerMoreBottomSheet(
                             onDismiss()
                             onOpenAudioEffects()
                         }),
-                        Triple(CloudyIcons.Timer, if (sleepTimer.active) sleepTimer.summaryText else "定时关闭", {
+                        Triple(CloudyIcons.Timer, if (activeSleepTimer.active) activeSleepTimer.summaryText else "定时关闭", {
                             panel = PlayerMoreSubPanel.SLEEP_TIMER
                         }),
                         Triple(CloudyIcons.Share, "分享…", {
@@ -409,7 +413,7 @@ fun PlayerMoreBottomSheet(
 
                 PlayerMoreSubPanel.SLEEP_TIMER -> {
                     SleepTimerPanelContent(
-                        state = sleepTimer,
+                        state = activeSleepTimer,
                         onBack = { panel = PlayerMoreSubPanel.MENU },
                         onStartMinutes = onStartSleepMinutes,
                         onStartAfterCurrent = onStartSleepAfterCurrent,

@@ -1,5 +1,8 @@
 package com.markio520.cloudymusic.ui.screens
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.markio520.cloudymusic.playback.SleepTimerState
+import kotlinx.coroutines.flow.StateFlow
 import com.markio520.cloudymusic.model.TapSongMode
 import com.markio520.cloudymusic.playback.wasKilledWhilePlaying
 import androidx.compose.ui.platform.LocalContext
@@ -122,6 +125,21 @@ internal enum class SettingsRow(val group: String, vararg val words: String) {
 
 /** Settings links to its groups from one home page; a search shows the controls themselves. */
 @Composable
+private fun SleepTimerSettingRow(
+    sleepSummary: String?,
+    sleepTimerFlow: StateFlow<SleepTimerState>?,
+    onOpenSleepTimer: () -> Unit,
+) {
+    val live = sleepTimerFlow?.collectAsStateWithLifecycle()?.value
+    val value = if (live != null) {
+        if (live.active) live.summaryText else "关闭"
+    } else {
+        sleepSummary ?: "关闭"
+    }
+    GroupRow(title = "定时关闭", value = value, onClick = onOpenSleepTimer)
+}
+
+@Composable
 fun SettingsScreen(
     ui: MainUiState,
     onBack: () -> Unit,
@@ -142,6 +160,8 @@ fun SettingsScreen(
     onOpenStorage: () -> Unit = {},
     /** What the running sleep timer says, null when none runs. */
     sleepSummary: String? = null,
+    /** Live sleep timer stream; when provided, only the timer row subscribes so outer screens do not recompose at 1Hz. */
+    sleepTimerFlow: StateFlow<SleepTimerState>? = null,
     onOpenSleepTimer: () -> Unit = {},
     desktopLyricsOn: Boolean = false,
     onOpenDesktopLyrics: () -> Unit = {},
@@ -244,7 +264,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(20.dp))
                     GroupCard {
-                        GroupRow(title = "定时关闭", value = sleepSummary ?: "关闭", onClick = onOpenSleepTimer)
+                        SleepTimerSettingRow(sleepSummary, sleepTimerFlow, onOpenSleepTimer)
                         GroupRow(title = "桌面小组件", value = "添加", onClick = onAddWidget, divider = true)
                     }
                     Spacer(Modifier.height(20.dp))
@@ -462,7 +482,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(24.dp))
                     GroupCard {
                         if (SettingsRow.SLEEP in shown) {
-                            GroupRow(title = "定时关闭", value = sleepSummary ?: "关闭", onClick = onOpenSleepTimer)
+                            SleepTimerSettingRow(sleepSummary, sleepTimerFlow, onOpenSleepTimer)
                         }
                         if (SettingsRow.WIDGET in shown) {
                             GroupRow(title = "桌面小组件", value = "添加", onClick = onAddWidget, divider = SettingsRow.SLEEP in shown)

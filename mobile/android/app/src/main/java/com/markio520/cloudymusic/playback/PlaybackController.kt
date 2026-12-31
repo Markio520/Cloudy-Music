@@ -56,6 +56,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.random.Random
 
+/** High-frequency playback progress, separated from [PlaybackUiState] so ~16Hz ticks do not churn UI state. */
+data class PlaybackProgress(
+    val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
+)
+
 data class PlaybackUiState(
     val currentTrack: TrackItem? = null,
     val queue: List<TrackItem> = emptyList(),
@@ -267,7 +273,21 @@ class PlaybackController(
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+    private val _progress = MutableStateFlow(PlaybackProgress())
+    val progress: StateFlow<PlaybackProgress> = _progress.asStateFlow()
     internal val streamInfo = MutableStateFlow<Pair<String, com.markio520.cloudymusic.data.audio.VerifiedAudioInfo>?>(null)
+
+    private fun setProgress(positionMs: Long, bufferedPositionMs: Long = _progress.value.bufferedPositionMs) {
+        val next = PlaybackProgress(positionMs.coerceAtLeast(0L), bufferedPositionMs.coerceAtLeast(0L))
+        if (_progress.value != next) _progress.value = next
+    }
+
+    internal fun stateWithLiveProgress(): PlaybackUiState {
+        val st = _state.value
+        val p = _progress.value
+        return if (st.positionMs == p.positionMs && st.bufferedPositionMs == p.bufferedPositionMs) st
+        else st.copy(positionMs = p.positionMs, bufferedPositionMs = p.bufferedPositionMs)
+    }
     private val _recentUpdates = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val recentUpdates = _recentUpdates.asSharedFlow()
     private val _favoriteUpdates = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 4)
@@ -388,10 +408,12 @@ class PlaybackController(
                 isPlaying = ctrl.isPlaying,
                 isBuffering = isBuffering,
             )
+            val buffered = ctrl.bufferedPosition.coerceAtLeast(0L)
+            setProgress(_progress.value.positionMs, buffered)
             _state.update {
                 it.copy(
                     isBuffering = isBuffering,
-                    bufferedPositionMs = ctrl.bufferedPosition.coerceAtLeast(0L),
+                    bufferedPositionMs = buffered,
                     durationMs = duration ?: it.durationMs,
                 )
             }
@@ -539,6 +561,7 @@ class PlaybackController(
                         val position = if (snap.queue[snap.index].playable) snap.positionMs.coerceAtLeast(0L) else 0L
                         val speed = speedFor(restored[index].durationMs)
                         queueSource = _state.value.reconnectedSource(restored)
+                        setProgress(position, 0L)
                         _state.value = PlaybackUiState(
                             queue = restored,
                             playSource = queueSource,
@@ -595,6 +618,7 @@ class PlaybackController(
         val mode = playModeFromPlayer(ctrl.shuffleModeEnabled, ctrl.repeatMode)
         val activeSpeed = clampPlaybackSpeed(ctrl.playbackParameters.speed)
         queueSource = _state.value.reconnectedSource(queue)
+        setProgress(ctrl.currentPosition.coerceAtLeast(0L), ctrl.bufferedPosition.coerceAtLeast(0L))
         _state.value = PlaybackUiState(
             queue = proAudioProvider()?.applyTagOverrides(queue) ?: queue,
             shuffleOrder = shuffleNow?.takeIf { it.first == queue.map { track -> track.identityKey } }?.second?.toList().orEmpty(),
@@ -933,6 +957,7 @@ class PlaybackController(
         val updated = _state.value.atPlayerPosition(
             ctrl.currentMediaItemIndex, ctrl.currentMediaItem?.mediaId, ctrl.currentPosition,
         ) ?: return false
+        setProgress(updated.positionMs, ctrl.bufferedPosition.coerceAtLeast(0L))
         _state.value = updated
         return true
     }
@@ -959,7 +984,7 @@ class PlaybackController(
             // Clear before a repeat reads the same track again on the serial dispatcher.
             clearLongAudioBookmark(previousTrack, previousState.durationMs)
         } else if (!reconnecting && previousTrack != null && previousTrack.identityKey != track.identityKey) {
-            saveLongAudioProgress(previousTrack, previousState.positionMs, previousState.durationMs)
+            saveLongAudioProgress(previousTrack, _progress.value.positionMs, previousState.durationMs)
         }
         if (!reconnecting && previousTrack != null && previousTrack.identityKey != track.identityKey) {
             if (recorded && goingBackTo != track.identityKey) history.push(previousTrack.identityKey)
@@ -986,6 +1011,9 @@ class PlaybackController(
             isPlaying = ctrl.isPlaying,
             isBuffering = isBuffering,
         )
+        val pos = ctrl.currentPosition.coerceAtLeast(0L)
+        val buffered = ctrl.bufferedPosition.coerceAtLeast(0L)
+        setProgress(pos, buffered)
         _state.update {
             it.copy(
                 currentTrack = track,
@@ -993,8 +1021,8 @@ class PlaybackController(
                 isPlaying = ctrl.isPlaying,
                 isActive = ctrl.runsOrLoads(),
                 isBuffering = isBuffering,
-                positionMs = ctrl.currentPosition.coerceAtLeast(0L),
-                bufferedPositionMs = ctrl.bufferedPosition.coerceAtLeast(0L),
+                positionMs = pos,
+                bufferedPositionMs = buffered,
                 durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: track.durationMs,
                 lyrics = emptyList(),
                 errorMessage = null,
@@ -1288,10 +1316,12 @@ class PlaybackController(
             cancelResumeForCurrent()
             listenTracker.onSeek(targetPos)
             ctrl.seekTo(targetPos)
-            _state.update { it.copy(positionMs = targetPos, bufferedPositionMs = ctrl.bufferedPosition.coerceAtLeast(0L)) }
+            val buffered = ctrl.bufferedPosition.coerceAtLeast(0L)
+            setProgress(targetPos, buffered)
+            _state.update { it.copy(positionMs = targetPos, bufferedPositionMs = buffered) }
             persistSnapshot()
             saveLongAudioProgressForCurrent()
-            com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
+            com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, stateWithLiveProgress())
         }
     }
 
@@ -1320,6 +1350,7 @@ class PlaybackController(
         if (ctrl.mediaItemCount == 0) return@select
         if (previousRestartsSong(ctrl.currentPosition, restart)) {
             ctrl.seekTo(0L)
+            setProgress(0L)
             _state.update { it.copy(positionMs = 0L) }
             start(ctrl)
             return@select
@@ -1471,7 +1502,7 @@ class PlaybackController(
         val track = st.currentTrack ?: return
         val ctrl = controller?.takeIf { it.isConnected && st.currentIndex == it.currentMediaItemIndex &&
             track.identityKey == it.currentMediaItem?.mediaId }
-        val pos = (ctrl?.currentPosition ?: st.positionMs).coerceAtLeast(0L)
+        val pos = (ctrl?.currentPosition ?: _progress.value.positionMs).coerceAtLeast(0L)
         val dur = ctrl?.duration?.takeIf { it > 0L } ?: st.durationMs
         saveLongAudioProgress(track, pos, dur)
     }
@@ -1519,6 +1550,7 @@ class PlaybackController(
             ) {
                 listenTracker.onSeek(resumePos)
                 ctrl.seekTo(resumePos)
+                setProgress(resumePos)
                 _state.update { it.copy(positionMs = resumePos) }
             }
         }
@@ -1800,6 +1832,7 @@ class PlaybackController(
             reconcileCurrent(ctrl)
         } else {
             val track = result.queue[result.currentIndex]
+            if (removedCurrent) setProgress(0L, 0L)
             _state.update {
                 it.copy(
                     queue = result.queue,
@@ -1837,6 +1870,7 @@ class PlaybackController(
             ctrl.stop()
             ctrl.clearMediaItems()
         }
+        setProgress(0L, 0L)
         _state.update {
             it.copy(
                 currentTrack = null,
@@ -1868,7 +1902,7 @@ class PlaybackController(
         undoSnapshot = QueueUndoSnapshot(
             queue = st.queue,
             currentIndex = st.currentIndex.coerceIn(0, st.queue.lastIndex),
-            positionMs = (controller?.currentPosition ?: st.positionMs).coerceAtLeast(0L),
+            positionMs = (controller?.currentPosition ?: _progress.value.positionMs).coerceAtLeast(0L),
             playSource = queueSource,
             currentLost = currentLost,
             shuffle = shuffleNow,
@@ -1899,6 +1933,7 @@ class PlaybackController(
             queueSource = snap.playSource
             leavingKey = null
             val index = keep ?: snap.currentIndex
+            if (keep == null) setProgress(snap.positionMs, 0L)
             _state.update { it.restoringQueue(snap, keep) }
             if (keep != null) {
                 val at = ctrl.currentMediaItemIndex
@@ -1952,7 +1987,7 @@ class PlaybackController(
             if (swaps.isNotEmpty()) {
                 forgetUndo()
                 val queue = st.queue.mapIndexed { i, track -> swaps[i] ?: track }
-                val position = controller?.currentPosition ?: st.positionMs
+                val position = controller?.currentPosition ?: _progress.value.positionMs
                 _state.update { it.copy(queue = queue) }
                 controller?.let { ctrl ->
                     for ((i, track) in swaps) {
@@ -2065,20 +2100,20 @@ class PlaybackController(
                 val isBuffering = ctrl.playbackState == Player.STATE_BUFFERING || streamJob?.isActive == true
                 listenTracker.onPlaybackStateChanged(isPlaying = ctrl.isPlaying, isBuffering = isBuffering)
                 val pos = ctrl.currentPosition.coerceAtLeast(0L)
+                val buffered = ctrl.bufferedPosition.coerceAtLeast(0L)
+                val duration = ctrl.duration.takeIf { d -> d > 0 }
                 if (!isFading()) sleepTimer.onTrackProgress(pos, ctrl.duration)
-                _state.update {
-                    it.copy(
-                        positionMs = pos,
-                        bufferedPositionMs = ctrl.bufferedPosition.coerceAtLeast(0L),
-                        durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: it.durationMs,
-                    )
+                setProgress(pos, buffered)
+                if (duration != null && duration != _state.value.durationMs) {
+                    _state.update { it.copy(durationMs = duration) }
                 }
                 val now = SystemClock.elapsedRealtime()
-                com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateLyric(context, _state.value, now)
+                val live = stateWithLiveProgress()
+                com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateLyric(context, live, now)
                 if (now - lastSavedAt > 5_000L) {
                     persistSnapshot()
                     saveLongAudioProgressForCurrent()
-                    com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, _state.value)
+                    com.markio520.cloudymusic.widget.CloudyWidgetUpdater.updateProgress(context, live)
                 }
                 val interval = progressIntervalMs(screenVisible, overlayVisible)
                 delay(if (sleepTimer.stopsAfterThisTrack && sleepTimer.isFadingOut()) minOf(interval, 250L) else interval)
@@ -2134,7 +2169,7 @@ class PlaybackController(
     }
 
     private fun persistSnapshot() {
-        val st = _state.value
+        val st = stateWithLiveProgress()
         lastSavedAt = SystemClock.elapsedRealtime()
         scope.launch(writes + storageErrors) { snapshots.save(st) }
     }

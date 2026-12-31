@@ -242,6 +242,7 @@ internal suspend fun evaluateEnqueueCandidate(
 
 /**
  * Pure, JVM-testable batch enqueue planner that enforces permission boundaries and deduplication counts.
+ * Uses pre-built HashSet / HashMap indexes so batch dedup runs in O(M + N) instead of O(M * N).
  */
 internal suspend fun evaluateBatchEnqueue(
     tracks: List<TrackItem>,
@@ -250,7 +251,17 @@ internal suspend fun evaluateBatchEnqueue(
     isCompletedFilePresent: (DownloadTask) -> Boolean,
     resolveStream: (suspend (TrackItem) -> ResolvedStream?)?,
 ): Pair<List<DownloadTask>, BatchEnqueueSummary> {
-    val workingTasks = existingTasks.toMutableList()
+    val activeKeys = HashSet<String>(existingTasks.size)
+    val completedByKey = HashMap<String, DownloadTask>()
+    for (task in existingTasks) {
+        if (task.isActive) {
+            activeKeys.add(task.trackIdentityKey)
+        }
+        if (task.hasCompletedFile && task.trackIdentityKey !in completedByKey) {
+            completedByKey[task.trackIdentityKey] = task
+        }
+    }
+    val completedPresenceCache = HashMap<String, Boolean>()
     val createdTasks = mutableListOf<DownloadTask>()
     var enqueued = 0
     var skippedDownloaded = 0
@@ -259,24 +270,42 @@ internal suspend fun evaluateBatchEnqueue(
     var skippedNotDownloadable = 0
 
     for (track in tracks) {
-        val decision = evaluateEnqueueCandidate(
-            track = track,
-            existingTasks = workingTasks,
-            isCompletedFilePresent = isCompletedFilePresent,
-            resolveStream = resolveStream,
-        )
-        when (decision.outcome) {
-            EnqueueOutcome.ENQUEUED -> {
-                val task = buildDownloadTask(track, decision.resolved, quality)
-                createdTasks.add(task)
-                workingTasks.add(0, task)
-                enqueued++
-            }
-            EnqueueOutcome.ALREADY_LOCAL -> skippedLocal++
-            EnqueueOutcome.ALREADY_DOWNLOADED -> skippedDownloaded++
-            EnqueueOutcome.ALREADY_IN_QUEUE -> skippedQueued++
-            EnqueueOutcome.NOT_DOWNLOADABLE, EnqueueOutcome.NO_SOURCE -> skippedNotDownloadable++
+        if (track.isLocal && track.uri.isNotBlank()) {
+            skippedLocal++
+            continue
         }
+        if (track.identityKey in activeKeys) {
+            skippedQueued++
+            continue
+        }
+        val existingCompleted = completedByKey[track.identityKey]
+        if (existingCompleted != null) {
+            val present = completedPresenceCache.getOrPut(existingCompleted.id) {
+                isCompletedFilePresent(existingCompleted)
+            }
+            if (present) {
+                skippedDownloaded++
+                continue
+            }
+        }
+        if (track.rawSourceJson.isBlank()) {
+            skippedNotDownloadable++
+            continue
+        }
+        val resolved = if (resolveStream == null) {
+            null
+        } else {
+            val r = resolveStream(track)
+            if (r == null || !r.downloadable || r.url.isBlank()) {
+                skippedNotDownloadable++
+                continue
+            }
+            r
+        }
+        val task = buildDownloadTask(track, resolved, quality)
+        createdTasks.add(task)
+        activeKeys.add(track.identityKey)
+        enqueued++
     }
 
     val summary = BatchEnqueueSummary(
@@ -288,6 +317,33 @@ internal suspend fun evaluateBatchEnqueue(
         totalRequested = tracks.size,
     )
     return createdTasks to summary
+}
+
+/** Coalesces rapid bursts of library-change notifications (e.g. batch download completions) into one callback. */
+internal class LibraryChangeCoalescer(
+    private val scope: CoroutineScope,
+    private val debounceMs: Long = 350L,
+    private val onNotify: () -> Unit,
+) {
+    private val lock = Any()
+    private var pendingJob: Job? = null
+
+    fun trigger() {
+        synchronized(lock) {
+            pendingJob?.cancel()
+            pendingJob = scope.launch {
+                delay(debounceMs)
+                onNotify()
+            }
+        }
+    }
+
+    fun cancel() {
+        synchronized(lock) {
+            pendingJob?.cancel()
+            pendingJob = null
+        }
+    }
 }
 
 internal fun buildDownloadTask(
@@ -358,11 +414,16 @@ class DownloadManager(
     private val networkLosses = NetworkLosses()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeConnections = ConcurrentHashMap<String, HttpURLConnection>()
+    private val activePartStreams = ConcurrentHashMap<String, java.io.Closeable>()
     /** Tasks out of the list that can still come back, by id; their files must stay. */
     private val heldForUndo = ConcurrentHashMap<String, Removed>()
 
     @Volatile
     private var localLibraryChangedListener: (() -> Unit)? = onLocalLibraryChanged
+
+    private val libraryChangeCoalescer = LibraryChangeCoalescer(scope) {
+        localLibraryChangedListener?.invoke()
+    }
 
     private val allowedOnce = MutableStateFlow(false)
     private var mobileDataAllowedOnce: Boolean by allowedOnce::value
@@ -803,6 +864,7 @@ class DownloadManager(
     /** Does not wait: the job may be inside a request that takes seconds to give up. */
     private fun stopJob(taskId: String) {
         activeJobs[taskId]?.cancel()
+        runCatching { activePartStreams.remove(taskId)?.close() }
         activeConnections.remove(taskId)?.let { conn ->
             // Closing a TLS connection can wait for the reader.
             scope.launch { runCatching { conn.disconnect() } }
@@ -923,7 +985,7 @@ class DownloadManager(
                     }
                 }
                 val saved = persistTasks(updated)
-                updateTasksLocked(updated, persist = false)
+                updateTasksLocked(updated, persist = false, refreshKeys = true)
                 if (saved) deletedFiles.filter { it.id in removedTaskIds }.forEach { removalMarker(it.id).delete() }
             }
             filesDeleted(deletedFiles.filterNot { it.fileRemoved })
@@ -1082,6 +1144,9 @@ class DownloadManager(
     }
 
     fun close() {
+        libraryChangeCoalescer.cancel()
+        activePartStreams.values.forEach { stream -> runCatching { stream.close() } }
+        activePartStreams.clear()
         activeConnections.values.forEach { conn -> runCatching { conn.disconnect() } }
         activeConnections.clear()
         activeJobs.values.forEach { it.cancel() }
@@ -1295,46 +1360,51 @@ class DownloadManager(
 
             connection.inputStream.use { input ->
                 FileOutputStream(partFile, appendMode).use { output ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        if (_settings.value.wifiOnly && !isOnWifi() && !mobileDataAllowedOnce) {
-                            updateSingleTask(taskId, persist = true) {
-                                it.copy(
-                                    status = DownloadStatus.QUEUED,
-                                    resolvedUrl = "",
-                                    downloadedBytes = downloaded,
-                                    totalBytes = totalBytes,
-                                    progress = computeProgress(downloaded, totalBytes),
-                                    speedBytesPerSec = 0L,
-                                    updatedAt = System.currentTimeMillis(),
-                                )
+                    activePartStreams[taskId] = output
+                    try {
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            if (_settings.value.wifiOnly && !isOnWifi() && !mobileDataAllowedOnce) {
+                                updateSingleTask(taskId, persist = true) {
+                                    it.copy(
+                                        status = DownloadStatus.QUEUED,
+                                        resolvedUrl = "",
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes,
+                                        progress = computeProgress(downloaded, totalBytes),
+                                        speedBytesPerSec = 0L,
+                                        updatedAt = System.currentTimeMillis(),
+                                    )
+                                }
+                                refreshMobileDataPromptLocked()
+                                return
                             }
-                            refreshMobileDataPromptLocked()
-                            return
-                        }
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
 
-                        val now = System.currentTimeMillis()
-                        val elapsed = now - lastEmitTime
-                        if (elapsed >= 350L) {
-                            val speed = ((downloaded - lastEmitBytes) * 1000L / elapsed.coerceAtLeast(1L)).coerceAtLeast(0L)
-                            lastEmitTime = now
-                            lastEmitBytes = downloaded
-                            updateSingleTask(taskId, persist = false) {
-                                it.copy(
-                                    downloadedBytes = downloaded,
-                                    totalBytes = totalBytes.coerceAtLeast(downloaded),
-                                    progress = computeProgress(downloaded, totalBytes),
-                                    speedBytesPerSec = speed,
-                                    updatedAt = now,
-                                )
+                            val now = System.currentTimeMillis()
+                            val elapsed = now - lastEmitTime
+                            if (elapsed >= 350L) {
+                                val speed = ((downloaded - lastEmitBytes) * 1000L / elapsed.coerceAtLeast(1L)).coerceAtLeast(0L)
+                                lastEmitTime = now
+                                lastEmitBytes = downloaded
+                                updateSingleTask(taskId, persist = false) {
+                                    it.copy(
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes.coerceAtLeast(downloaded),
+                                        progress = computeProgress(downloaded, totalBytes),
+                                        speedBytesPerSec = speed,
+                                        updatedAt = now,
+                                    )
+                                }
                             }
                         }
+                        output.flush()
+                    } finally {
+                        activePartStreams.remove(taskId, output)
                     }
-                    output.flush()
                 }
             }
 
@@ -1512,8 +1582,7 @@ class DownloadManager(
             }
             partFile.delete()
         }
-        localLibraryChangedListener?.invoke()
-        scanCacheStats()
+        libraryChangeCoalescer.trigger()
     }
 
     private suspend fun validateDownloadedFile(partFile: File): LocalHeaderValidation {
@@ -2114,6 +2183,7 @@ class DownloadManager(
     private suspend fun updateSingleTask(
         taskId: String,
         persist: Boolean,
+        refreshKeys: Boolean = persist,
         transform: (DownloadTask) -> DownloadTask,
     ) {
         stateMutex.withLock {
@@ -2122,13 +2192,19 @@ class DownloadManager(
             val updated = _tasks.value.map { task ->
                 if (task.id == taskId) transform(task) else task
             }
-            updateTasksLocked(updated, persist = persist)
+            updateTasksLocked(updated, persist = persist, refreshKeys = refreshKeys)
         }
     }
 
-    private fun updateTasksLocked(updated: List<DownloadTask>, persist: Boolean) {
+    private fun updateTasksLocked(
+        updated: List<DownloadTask>,
+        persist: Boolean,
+        refreshKeys: Boolean = persist,
+    ) {
         _tasks.value = updated
-        refreshDownloadedKeys(updated)
+        if (refreshKeys) {
+            refreshDownloadedKeys(updated)
+        }
         if (persist) {
             persistTasks(updated)
         }

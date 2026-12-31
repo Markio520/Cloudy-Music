@@ -10,14 +10,13 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -25,9 +24,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -41,13 +37,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.invalidatePlacement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
@@ -202,51 +214,189 @@ fun AnimatedContentTransitionScope<*>.navTransform(direction: NavDirection, redu
 }
 
 /** Pressed feedback for buttons / tiles / cards: scales to 0.96 with a spring while a finger is down. */
-fun Modifier.pressScale(enabled: Boolean = true): Modifier = if (!enabled) this else composed {
-    if (LocalReduceMotion.current) return@composed this
-    var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) Motion.PRESS_SCALE else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "pressScale",
-    )
-    this
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+fun Modifier.pressScale(enabled: Boolean = true): Modifier = if (!enabled) this else this then PressScaleElement
+
+private data object PressScaleElement : ModifierNodeElement<PressScaleNode>() {
+    override fun create(): PressScaleNode = PressScaleNode()
+    override fun update(node: PressScaleNode) = Unit
+    override fun InspectorInfo.inspectableProperties() {
+        name = "pressScale"
+    }
+}
+
+private class PressScaleNode :
+    Modifier.Node(),
+    LayoutModifierNode,
+    PointerInputModifierNode,
+    CompositionLocalConsumerModifierNode {
+
+    private var pressed = false
+    private var anim: Animatable<Float, AnimationVector1D>? = null
+    private var animJob: Job? = null
+
+    override fun onPointerEvent(
+        pointerEvent: PointerEvent,
+        pass: PointerEventPass,
+        bounds: IntSize,
+    ) {
+        if (pass != PointerEventPass.Main) return
+        if (!pressed && pointerEvent.changes.any { it.changedToDownIgnoreConsumed() }) {
+            if (currentValueOf(LocalReduceMotion)) return
+            pressed = true
+            animateTo(Motion.PRESS_SCALE)
+        } else if (pressed && (pointerEvent.changes.none { it.pressed } || pointerEvent.changes.any { it.isConsumed })) {
+            release()
         }
-        .pointerInput(Unit) {
-            // Observes the press without consuming it, so the clickable after this modifier still works.
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                pressed = true
-                waitForUpOrCancellation()
-                pressed = false
+    }
+
+    override fun onCancelPointerInput() {
+        release()
+    }
+
+    override fun onDetach() {
+        animJob?.cancel()
+        animJob = null
+        anim = null
+        pressed = false
+    }
+
+    private fun release() {
+        if (!pressed) return
+        pressed = false
+        animateTo(1f)
+    }
+
+    private fun animateTo(target: Float) {
+        if (!isAttached) return
+        val current = anim ?: Animatable(1f).also {
+            anim = it
+            invalidatePlacement()
+        }
+        animJob?.cancel()
+        animJob = coroutineScope.launch {
+            try {
+                current.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            } finally {
+                if (isAttached && !pressed && anim === current && current.value == 1f) {
+                    anim = null
+                    invalidatePlacement()
+                }
             }
         }
+    }
+
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        val currentAnim = anim
+        return layout(placeable.width, placeable.height) {
+            if (currentAnim == null) {
+                placeable.placeRelative(0, 0)
+            } else {
+                placeable.placeRelativeWithLayer(0, 0) {
+                    val s = currentAnim.value
+                    scaleX = s
+                    scaleY = s
+                }
+            }
+        }
+    }
 }
 
 /**
  * Heart toggle bounce: when [liked] turns on, the icon pops (1 → 1.3 → 1 with a bouncy spring);
  * turning off gives a small dip. Nothing happens on first composition.
  */
-fun Modifier.heartBounce(liked: Boolean, key: Any? = null): Modifier = composed {
-    if (stillDecor()) return@composed this
-    val factor = remember(key) { Animatable(1f) }
-    var previous by remember(key) { mutableStateOf(liked) }
-    LaunchedEffect(liked, key) {
-        if (previous == liked) return@LaunchedEffect
-        previous = liked
-        if (liked) {
-            factor.animateTo(1.3f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh))
-        } else {
-            factor.animateTo(0.82f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh))
-        }
-        factor.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = Spring.StiffnessMediumLow))
+fun Modifier.heartBounce(liked: Boolean, key: Any? = null): Modifier = this then HeartBounceElement(liked, key)
+
+private data class HeartBounceElement(
+    val liked: Boolean,
+    val key: Any?,
+) : ModifierNodeElement<HeartBounceNode>() {
+    override fun create(): HeartBounceNode = HeartBounceNode(liked, key)
+    override fun update(node: HeartBounceNode) {
+        node.update(liked, key)
     }
-    drawWithContent {
-        val value = factor.value
-        if (value == 1f) drawContent() else scale(value) { this@drawWithContent.drawContent() }
+    override fun InspectorInfo.inspectableProperties() {
+        name = "heartBounce"
+        properties["liked"] = liked
+        properties["key"] = key
+    }
+}
+
+private class HeartBounceNode(
+    private var liked: Boolean,
+    private var key: Any?,
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+
+    private var factor: Animatable<Float, AnimationVector1D>? = null
+    private var bounceJob: Job? = null
+
+    fun update(newLiked: Boolean, newKey: Any?) {
+        if (!isAttached) {
+            liked = newLiked
+            key = newKey
+            return
+        }
+        if (newKey != key) {
+            key = newKey
+            liked = newLiked
+            bounceJob?.cancel()
+            bounceJob = null
+            if (factor != null) {
+                factor = null
+                invalidateDraw()
+            }
+            return
+        }
+        if (newLiked == liked) return
+        liked = newLiked
+        if (currentValueOf(LocalReduceMotion) || currentValueOf(LocalCalmMotion)) {
+            bounceJob?.cancel()
+            bounceJob = null
+            if (factor != null) {
+                factor = null
+                invalidateDraw()
+            }
+            return
+        }
+        val anim = factor ?: Animatable(1f).also { factor = it }
+        invalidateDraw()
+        bounceJob?.cancel()
+        bounceJob = coroutineScope.launch {
+            try {
+                if (newLiked) {
+                    anim.animateTo(1.3f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh))
+                } else {
+                    anim.animateTo(0.82f, spring(dampingRatio = 1f, stiffness = Spring.StiffnessHigh))
+                }
+                anim.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = Spring.StiffnessMediumLow))
+            } finally {
+                if (factor === anim && anim.value == 1f) {
+                    factor = null
+                }
+            }
+        }
+    }
+
+    override fun onDetach() {
+        bounceJob?.cancel()
+        bounceJob = null
+        factor = null
+    }
+
+    override fun ContentDrawScope.draw() {
+        val value = factor?.value ?: 1f
+        if (value == 1f) {
+            drawContent()
+        } else {
+            scale(value) { this@draw.drawContent() }
+        }
     }
 }
 
@@ -277,20 +427,86 @@ fun rememberStaggerGate(): StaggerGate {
  * composed while the screen is first appearing animate; items reached later by scrolling (or the
  * same screen shown again after a tab switch) appear as-is.
  */
-fun Modifier.staggerIn(gate: StaggerGate, index: Int): Modifier = composed {
-    val reduce = stillDecor()
-    val delayMs = remember(gate) { gate.delayFor(index, reduce) } ?: return@composed this
-    var finished by remember(gate) { mutableStateOf(false) }
-    if (finished) return@composed this
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(gate, reduce) {
-        if (!reduce) progress.animateTo(1f, tween(Motion.STAGGER_ITEM_MS, delayMs, Motion.Decelerate))
-        finished = true
+fun Modifier.staggerIn(gate: StaggerGate, index: Int): Modifier = this then StaggerInElement(gate, index)
+
+private data class StaggerInElement(
+    val gate: StaggerGate,
+    val index: Int,
+) : ModifierNodeElement<StaggerInNode>() {
+    override fun create(): StaggerInNode = StaggerInNode(gate, index)
+    override fun update(node: StaggerInNode) {
+        node.update(gate, index)
     }
-    val rise = with(LocalDensity.current) { 12.dp.toPx() }
-    graphicsLayer {
-        alpha = progress.value
-        translationY = (1f - progress.value) * rise
+    override fun InspectorInfo.inspectableProperties() {
+        name = "staggerIn"
+        properties["index"] = index
+    }
+}
+
+private class StaggerInNode(
+    private var gate: StaggerGate,
+    private var index: Int,
+) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
+
+    private var progress: Animatable<Float, AnimationVector1D>? = null
+    private var staggerJob: Job? = null
+    private var playedForGate: StaggerGate? = null
+
+    override fun onAttach() {
+        startIfEligible()
+    }
+
+    fun update(newGate: StaggerGate, newIndex: Int) {
+        val gateChanged = newGate !== gate
+        gate = newGate
+        index = newIndex
+        if (gateChanged && isAttached) {
+            startIfEligible()
+        }
+    }
+
+    private fun startIfEligible() {
+        if (playedForGate === gate) return
+        playedForGate = gate
+        val reduce = currentValueOf(LocalReduceMotion) || currentValueOf(LocalCalmMotion)
+        val delayMs = gate.delayFor(index, reduce) ?: return
+        val anim = Animatable(0f)
+        progress = anim
+        invalidatePlacement()
+        staggerJob?.cancel()
+        staggerJob = coroutineScope.launch {
+            try {
+                anim.animateTo(1f, tween(Motion.STAGGER_ITEM_MS, delayMs, Motion.Decelerate))
+            } finally {
+                if (progress === anim) {
+                    progress = null
+                    if (isAttached) invalidatePlacement()
+                }
+            }
+        }
+    }
+
+    override fun onDetach() {
+        staggerJob?.cancel()
+        staggerJob = null
+        progress = null
+    }
+
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        val currentProgress = progress
+        return layout(placeable.width, placeable.height) {
+            if (currentProgress == null) {
+                placeable.placeRelative(0, 0)
+            } else {
+                val rise = 12.dp.toPx()
+                placeable.placeRelativeWithLayer(0, 0) {
+                    val p = currentProgress.value
+                    alpha = p
+                    translationY = (1f - p) * rise
+                }
+            }
+        }
     }
 }
 

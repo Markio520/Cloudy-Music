@@ -38,7 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -267,7 +267,7 @@ fun PlaylistDetailScreen(
     var sort by rememberSaveable(playlist?.id, collection?.id) { mutableStateOf(ListSort.SAVED) }
     var descending by rememberSaveable(playlist?.id, collection?.id) { mutableStateOf(false) }
     var choosingSort by rememberSaveable { mutableStateOf(false) }
-    val stats = if (sort == ListSort.PLAY_COUNT && playStats != null) playStats.collectAsState().value else emptyMap()
+    val stats = if (sort == ListSort.PLAY_COUNT && playStats != null) playStats.collectAsStateWithLifecycle().value else emptyMap()
     // Changing the query must not restart sorting, and a pending sort must not expose the old order to Save.
     val sorted = if (sort == ListSort.SAVED && !descending) tracks else {
         rememberRows(maxOf(tracks.size, stats.size), SnapshotRef(tracks), sort, descending, SnapshotRef(stats)) {

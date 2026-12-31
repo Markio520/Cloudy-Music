@@ -179,7 +179,10 @@ class LibraryDuplicateTest {
         scan()
         val rows = repo.db.getAllLocalTracks()
         assertEquals(4, rows.size)
-        for (song in rows) assertEquals("synthetic-${song.title}", song.lyricsText)
+        for (song in rows) {
+            assertEquals("", song.lyricsText)
+            assertEquals("synthetic-${song.title}", repo.db.getTrack(song.identityKey)?.lyricsText)
+        }
         assertEquals("Music/Live", excludedTreePath("primary:Music/Live"))
         assertEquals("Documents/Live", excludedTreePath("home:Live"))
     }
@@ -213,7 +216,9 @@ class LibraryDuplicateTest {
         val result = scan()
 
         assertEquals(listOf("local:ms/晴天"), library())
-        assertEquals("[00:01.00]故事的小黄花", repo.db.getAllLocalTracks().single().lyricsText)
+        val singleRow = repo.db.getAllLocalTracks().single()
+        assertEquals("", singleRow.lyricsText)
+        assertEquals("[00:01.00]故事的小黄花", repo.db.getTrack(singleRow.identityKey)?.lyricsText)
         // The folder still says how many songs it holds.
         assertEquals(1, result.config.folders.single().trackCount)
         scan(incremental = true)

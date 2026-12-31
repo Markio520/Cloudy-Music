@@ -3,7 +3,7 @@ package com.markio520.cloudymusic.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import com.markio520.cloudymusic.data.recommend.RecommendationPreferences
@@ -21,7 +21,7 @@ private fun currentPlayback(vm: MainViewModel): Pair<String?, Boolean> {
     val changes = remember(vm) {
         vm.playbackState.map { it.currentTrack?.identityKey to it.isPlaying }.distinctUntilChanged()
     }
-    return changes.collectAsState(null to false).value
+    return changes.collectAsStateWithLifecycle(null to false).value
 }
 
 /** Resolve each identity once, preferring library metadata over favorites and history. */
@@ -49,9 +49,9 @@ fun DailyRoute(
     onScan: () -> Unit,
     bottomContentPadding: androidx.compose.ui.unit.Dp,
 ) {
-    val recommendations by vm.music.daily.collectAsState()
-    val settings by vm.music.prefs.collectAsState()
-    val ui by vm.ui.collectAsState()
+    val recommendations by vm.music.daily.collectAsStateWithLifecycle()
+    val settings by vm.music.prefs.collectAsStateWithLifecycle()
+    val ui by vm.ui.collectAsStateWithLifecycle()
     val (playingKey, isPlaying) = currentPlayback(vm)
     val tracks = remember(recommendations) { recommendations.map { it.track } }
     val day = LocalDate.now()
@@ -67,7 +67,7 @@ fun DailyRoute(
         onBack = vm::closeOverlay,
         onPlayAll = { vm.playTracksFrom(tracks, 0, ListeningPlaySources.DAILY) },
         onRefreshBatch = vm.music::refreshDaily,
-        refreshing = vm.music.refreshingDaily.collectAsState().value,
+        refreshing = vm.music.refreshingDaily.collectAsStateWithLifecycle().value,
         onPlayTrack = { _, index -> vm.tapSong(tracks, index) { vm.playTracksFrom(tracks, index, ListeningPlaySources.DAILY) } },
         onToggleFavorite = vm::toggleFavorite,
         onAddToPlaylist = onAdd,
@@ -82,9 +82,9 @@ fun DailyRoute(
 
 @Composable
 fun PreferencesRoute(vm: MainViewModel) {
-    val ui by vm.ui.collectAsState()
+    val ui by vm.ui.collectAsStateWithLifecycle()
     val tracks = rememberInsightTracks(ui)
-    val config by vm.music.prefs.collectAsState()
+    val config by vm.music.prefs.collectAsStateWithLifecycle()
     RecommendationPrefsScreen(
         prefs = config,
         trackLookup = tracks.orEmpty(),
@@ -99,8 +99,8 @@ fun PreferencesRoute(vm: MainViewModel) {
 
 @Composable
 fun StatsRoute(vm: MainViewModel, onArtist: (String) -> Unit, onAlbum: (String, String) -> Unit) {
-    val ledger by vm.music.ledger.collectAsState()
-    val ui by vm.ui.collectAsState()
+    val ledger by vm.music.ledger.collectAsStateWithLifecycle()
+    val ui by vm.ui.collectAsStateWithLifecycle()
     val json = rememberLauncherForActivityResult(CreateDocument(StatsExportFormat.JSON.mimeType)) {
         if (it != null) vm.music.export(it, StatsExportFormat.JSON)
     }

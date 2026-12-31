@@ -19,6 +19,29 @@ private const val CURSOR_WINDOW_BYTES = 2 * 1024 * 1024
 open class SQLiteException(message: String? = null) : RuntimeException(message)
 class SQLiteBlobTooBigException(message: String) : SQLiteException(message)
 
+class SQLiteStatement internal constructor(
+    private val db: SQLiteDatabase,
+    private val sql: String,
+) : java.io.Closeable {
+    private val args = LinkedHashMap<Int, Any?>()
+
+    fun clearBindings() { args.clear() }
+    fun bindNull(index: Int) { args[index] = null }
+    fun bindLong(index: Int, value: Long) { args[index] = value }
+    fun bindDouble(index: Int, value: Double) { args[index] = value }
+    fun bindString(index: Int, value: String) { args[index] = value }
+
+    private fun orderedArgs(): Array<Any?> {
+        val count = args.keys.maxOrNull() ?: 0
+        return Array(count) { i -> args[i + 1] }
+    }
+
+    fun execute() { db.execSQL(sql, orderedArgs()) }
+    fun executeInsert(): Long { db.execSQL(sql, orderedArgs()); return 1L }
+    fun executeUpdateDelete(): Int { db.execSQL(sql, orderedArgs()); return 1 }
+    override fun close() { args.clear() }
+}
+
 private fun sqliteBinary(): String {
     val name = if (System.getProperty("os.name").orEmpty().startsWith("Windows")) "sqlite3.exe" else "sqlite3"
     val fromProperties = File("../local.properties").takeIf { it.exists() }?.readLines()
@@ -91,6 +114,9 @@ class SQLiteDatabase internal constructor(file: File) {
     }
 
     fun enableWriteAheadLogging(): Boolean = true
+    fun isReadOnly(): Boolean = false
+
+    fun compileStatement(sql: String): SQLiteStatement = SQLiteStatement(this, sql)
 
     fun execSQL(sql: String) { beforeWrite?.invoke(sql); run(sql) }
     fun execSQL(sql: String, args: Array<out Any?>) { beforeWrite?.invoke(sql); run(bind(sql, args)) }
@@ -133,7 +159,7 @@ class SQLiteDatabase internal constructor(file: File) {
         else {
             val list = mutableListOf<String>()
             var level = 0
-            var start = Regex("""^\s*SELECT\s+""", RegexOption.IGNORE_CASE).find(sql)!!.range.last + 1
+            var start = Regex("""^\s*SELECT\s+(?:DISTINCT\s+)?""", RegexOption.IGNORE_CASE).find(sql)!!.range.last + 1
             var i = start
             while (i < sql.length) {
                 when {

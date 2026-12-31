@@ -351,11 +351,12 @@ class FloatingLyricsService : Service() {
             applyConfigToView()
             val view = overlayView ?: return@launch
             val prefs = app.repository.lyricsPrefs.onSubscription { emit(withContext(Dispatchers.IO) { app.repository.loadLyricsPrefs() }) }
-            combine(app.playback.state, prefs) { playing, lyricsPrefs ->
+            combine(app.playback.state, app.playback.progress, prefs) { playing, progress, lyricsPrefs ->
+                val withPos = playing.copy(positionMs = progress.positionMs, bufferedPositionMs = progress.bufferedPositionMs)
                 val st = if (lyricsPrefs.hideCredits) {
-                    playing.copy(lyrics = com.markio520.cloudymusic.model.withoutCredits(playing.lyrics))
+                    withPos.copy(lyrics = com.markio520.cloudymusic.model.withoutCredits(withPos.lyrics))
                 } else {
-                    playing
+                    withPos
                 }
                 val offset = lyricsPrefs.offsetFor(st.currentTrack?.identityKey.orEmpty())
                 floatingLine(st, config, offset) to effectiveLyricPositionMs(st.positionMs, offset)

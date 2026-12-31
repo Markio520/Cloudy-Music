@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.ui.components
 
+import android.annotation.SuppressLint
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -239,6 +240,8 @@ fun <T : Any> rememberReorderState(
 }
 
 /** Goes on the row: lifts it while dragged, slides the others aside and offers 上移 / 下移 to screen readers. */
+// Retains LazyItemScope receiver so it can apply Modifier.animateItem(...) inside LazyColumn items.
+@SuppressLint("ModifierFactoryExtensionFunction")
 fun LazyItemScope.reorderRow(state: ReorderState<*>, key: Any, enabled: Boolean = true, draggedAlpha: Float = 0.92f): Modifier {
     if (!enabled) return Modifier
     val dragged = state.draggedKey == key

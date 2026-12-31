@@ -417,7 +417,8 @@ class CloudyDatabaseTest {
             assertEquals(old.sourceKey, row.sourceKey)
             assertEquals(next.uri, row.uri)
             assertEquals(42L, row.addedAt)
-            assertEquals(old.lyricsText, row.lyricsText)
+            assertEquals("", row.lyricsText)
+            assertEquals(old.lyricsText, db.getTrack(key)!!.lyricsText)
             assertEquals(row, db.getFavoriteTracks().single())
             assertEquals(row, db.getPlaylistTracks("p").single())
             assertEquals(row, db.getRecentTracks().single())
@@ -552,7 +553,8 @@ class CloudyDatabaseTest {
 
         // The file of "c" was deleted. The other two are still there, one of them invisible to the system scan.
         repo.db.replaceMediaStoreTracks(listOf(scanned(9)))
-        assertEquals(songs.take(2), repo.getPlaylistTracks(playlist.id))
+        assertEquals(songs.take(2).map { it.copy(lyricsText = "") }, repo.getPlaylistTracks(playlist.id))
+        for (s in songs.take(2)) assertEquals(s.lyricsText, repo.db.getTrack(s.identityKey)!!.lyricsText)
         assertEquals(setOf("local:dl:a"), repo.db.getFavoriteKeys())
         assertEquals(2, repo.db.getAllTracks().size)
     }

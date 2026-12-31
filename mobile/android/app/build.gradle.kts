@@ -152,6 +152,10 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+    lint {
+        // 正式包仅面向 ARM64 手机设备（arm64-v8a），不面向 ChromeOS x86_64 分发。
+        disable += "ChromeOsAbiSupport"
+    }
 }
 
 androidComponents {

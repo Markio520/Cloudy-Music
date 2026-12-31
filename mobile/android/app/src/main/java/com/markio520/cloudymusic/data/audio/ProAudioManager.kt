@@ -1141,17 +1141,47 @@ class ProAudioManager(private val store: KeyValueStore) {
 
     val longAudioProgressStore = LongAudioProgressStore(store)
 
+    @Volatile
+    private var loaded = false
+
     private val _activeDeviceType = MutableStateFlow(AudioOutputDeviceType.SPEAKER)
     val activeDeviceType: StateFlow<AudioOutputDeviceType> = _activeDeviceType.asStateFlow()
 
-    private val _deviceProfiles = MutableStateFlow(loadDeviceProfiles())
-    val deviceProfiles: StateFlow<Map<AudioOutputDeviceType, DeviceAudioProfile>> = _deviceProfiles.asStateFlow()
+    private val _deviceProfiles = MutableStateFlow(defaultDeviceProfiles())
+    private val deviceProfilesFlow: StateFlow<Map<AudioOutputDeviceType, DeviceAudioProfile>> = _deviceProfiles.asStateFlow()
+    val deviceProfiles: StateFlow<Map<AudioOutputDeviceType, DeviceAudioProfile>>
+        get() {
+            ensureLoaded()
+            return deviceProfilesFlow
+        }
 
-    private val _playbackConfig = MutableStateFlow(loadPlaybackConfig())
-    val playbackConfig: StateFlow<AdvancedPlaybackConfig> = _playbackConfig.asStateFlow()
+    private val _playbackConfig = MutableStateFlow(AdvancedPlaybackConfig())
+    private val playbackConfigFlow: StateFlow<AdvancedPlaybackConfig> = _playbackConfig.asStateFlow()
+    val playbackConfig: StateFlow<AdvancedPlaybackConfig>
+        get() {
+            ensureLoaded()
+            return playbackConfigFlow
+        }
 
-    private val _tagOverrides = MutableStateFlow(loadTagOverrides())
-    val tagOverrides: StateFlow<Map<String, TrackTagOverride>> = _tagOverrides.asStateFlow()
+    private val _tagOverrides = MutableStateFlow<Map<String, TrackTagOverride>>(emptyMap())
+    private val tagOverridesFlow: StateFlow<Map<String, TrackTagOverride>> = _tagOverrides.asStateFlow()
+    val tagOverrides: StateFlow<Map<String, TrackTagOverride>>
+        get() {
+            ensureLoaded()
+            return tagOverridesFlow
+        }
+
+    /** Loads persisted audio profiles, playback config, and tag overrides once (safe to call on IO). */
+    fun ensureLoaded() {
+        if (loaded) return
+        synchronized(this) {
+            if (loaded) return
+            _deviceProfiles.value = loadDeviceProfiles()
+            _playbackConfig.value = loadPlaybackConfig()
+            _tagOverrides.value = loadTagOverrides()
+            loaded = true
+        }
+    }
 
     // --- H02: Device Profiles & ReplayGain ---
 
@@ -1159,8 +1189,10 @@ class ProAudioManager(private val store: KeyValueStore) {
         _activeDeviceType.value = deviceType
     }
 
-    fun getDeviceProfile(deviceType: AudioOutputDeviceType = _activeDeviceType.value): DeviceAudioProfile =
-        _deviceProfiles.value[deviceType] ?: DeviceAudioProfile.defaultFor(deviceType)
+    fun getDeviceProfile(deviceType: AudioOutputDeviceType = _activeDeviceType.value): DeviceAudioProfile {
+        ensureLoaded()
+        return _deviceProfiles.value[deviceType] ?: DeviceAudioProfile.defaultFor(deviceType)
+    }
 
     /** Changes what [change] touches and nothing else, also when the panel and the player write at once. */
     @Synchronized
@@ -1169,6 +1201,7 @@ class ProAudioManager(private val store: KeyValueStore) {
 
     @Synchronized
     fun updateDeviceProfile(profile: DeviceAudioProfile) {
+        ensureLoaded()
         val sanitized = profile.copy(
             bassBoostStrength = profile.bassBoostStrength.coerceIn(0, 1000),
             channelBalance = if (profile.channelBalance.isNaN()) 0f else profile.channelBalance.coerceIn(-1f, 1f),
@@ -1201,7 +1234,9 @@ class ProAudioManager(private val store: KeyValueStore) {
 
     // --- H03: Advanced Playback ---
 
+    @Synchronized
     fun updatePlaybackConfig(config: AdvancedPlaybackConfig) {
+        ensureLoaded()
         val sanitized = config.sanitized()
         _playbackConfig.value = sanitized
         persistPlaybackConfig(sanitized)
@@ -1209,15 +1244,20 @@ class ProAudioManager(private val store: KeyValueStore) {
 
     // --- H04: Track Tag Overrides ---
 
-    fun getTagOverride(identityKey: String): TrackTagOverride? =
-        _tagOverrides.value[identityKey]
+    fun getTagOverride(identityKey: String): TrackTagOverride? {
+        ensureLoaded()
+        return _tagOverrides.value[identityKey]
+    }
 
-    fun applyTagOverrides(tracks: List<TrackItem>): List<TrackItem> =
-        applyOverrides(tracks, _tagOverrides.value)
+    fun applyTagOverrides(tracks: List<TrackItem>): List<TrackItem> {
+        ensureLoaded()
+        return applyOverrides(tracks, _tagOverrides.value)
+    }
 
     /** Keep unrelated legacy settings, including a custom lyrics path, even after a file edit. */
     @Synchronized
     internal fun saveEditedTags(track: TrackItem, fileWritten: Boolean, newCover: Boolean) {
+        ensureLoaded()
         val key = track.identityKey
         val previous = getTagOverride(key)
         if (fileWritten && previous == null) return
@@ -1248,8 +1288,11 @@ class ProAudioManager(private val store: KeyValueStore) {
 
     // --- JSON Persistence in kv_state ---
 
+    private fun defaultDeviceProfiles(): Map<AudioOutputDeviceType, DeviceAudioProfile> =
+        AudioOutputDeviceType.entries.associateWith { DeviceAudioProfile.defaultFor(it) }
+
     private fun loadDeviceProfiles(): Map<AudioOutputDeviceType, DeviceAudioProfile> {
-        val defaults = AudioOutputDeviceType.entries.associateWith { DeviceAudioProfile.defaultFor(it) }
+        val defaults = defaultDeviceProfiles()
         val raw = store.get(KEY_DEVICE_PROFILES, "")
         if (raw.isBlank()) return defaults
         return runCatching {

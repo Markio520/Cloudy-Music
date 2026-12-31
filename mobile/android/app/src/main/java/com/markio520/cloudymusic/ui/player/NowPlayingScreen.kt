@@ -82,15 +82,25 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import com.markio520.cloudymusic.ui.components.Motion
@@ -201,6 +211,8 @@ fun NowPlayingScreen(
     /** Drag-down offset, shared with [PlayerExpandHost] which draws it and animates the close. */
     dragState: PlayerDragState = remember { PlayerDragState() },
     sleepTimer: SleepTimerState = SleepTimerState(),
+    /** Live sleep timer stream; when provided, only the top-bar badge subscribes so 1Hz ticks do not recompose the player. */
+    sleepTimerFlow: StateFlow<SleepTimerState>? = null,
 ) {
     val track = playback.currentTrack ?: return
     // Lyrics open: 沉浸场景 shows the full list over the scene (09); 黑胶 temporarily switches to 流光.
@@ -379,6 +391,7 @@ fun NowPlayingScreen(
                 onDismiss = onDismiss,
                 onMore = { onOpenMore(PlayerMoreSubPanel.MENU) },
                 sleepTimer = sleepTimer,
+                sleepTimerFlow = sleepTimerFlow,
                 onSleepTimer = { onOpenMore(PlayerMoreSubPanel.SLEEP_TIMER) },
                 onSongMenu = { songMenu = true },
             )
@@ -712,6 +725,7 @@ private fun PlayerTopBar(
     onDismiss: () -> Unit,
     onMore: () -> Unit,
     sleepTimer: SleepTimerState,
+    sleepTimerFlow: StateFlow<SleepTimerState>? = null,
     onSleepTimer: () -> Unit,
     /** Tap on the title or the line under it: 歌手 / 专辑 / 歌曲信息. */
     onSongMenu: () -> Unit,
@@ -750,24 +764,40 @@ private fun PlayerTopBar(
                 )
             }
         }
-        if (sleepTimer.active) {
-            Row(
-                Modifier.alpha(chromeAlpha).clip(CircleShape).background(Color.Black.copy(alpha = 0.42f))
-                    .clickable(enabled = chromeAlpha > 0.5f, onClickLabel = "调整睡眠定时", onClick = onSleepTimer)
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Icon(CloudyIcons.Timer, "睡眠定时", tint = Color.White, modifier = Modifier.size(15.dp))
-                Text(sleepTimer.badgeText(), color = Color.White, fontSize = 12.sp, maxLines = 1)
-            }
-        }
+        SleepTimerBadge(
+            sleepTimer = sleepTimer,
+            sleepTimerFlow = sleepTimerFlow,
+            chromeAlpha = chromeAlpha,
+            onSleepTimer = onSleepTimer,
+        )
         IconButton(
             onClick = onMore,
             enabled = chromeAlpha > 0.5f,
             modifier = Modifier.size(48.dp).alpha(chromeAlpha),
         ) {
             Icon(CloudyIcons.More, "更多播放选项", tint = Color.White, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+@Composable
+private fun SleepTimerBadge(
+    sleepTimer: SleepTimerState,
+    sleepTimerFlow: StateFlow<SleepTimerState>?,
+    chromeAlpha: Float,
+    onSleepTimer: () -> Unit,
+) {
+    val activeTimer = sleepTimerFlow?.collectAsStateWithLifecycle()?.value ?: sleepTimer
+    if (activeTimer.active) {
+        Row(
+            Modifier.alpha(chromeAlpha).clip(CircleShape).background(Color.Black.copy(alpha = 0.42f))
+                .clickable(enabled = chromeAlpha > 0.5f, onClickLabel = "调整睡眠定时", onClick = onSleepTimer)
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(CloudyIcons.Timer, "睡眠定时", tint = Color.White, modifier = Modifier.size(15.dp))
+            Text(activeTimer.badgeText(), color = Color.White, fontSize = 12.sp, maxLines = 1)
         }
     }
 }
@@ -1234,27 +1264,36 @@ private fun VinylStage(
                         .graphicsLayer { rotationZ = angle.value },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val r = size.minDimension / 2f
-                        if (r <= 0f) return@Canvas
-                        drawCircle(
-                            brush = Brush.radialGradient(
+                    Spacer(
+                        modifier = Modifier.fillMaxSize().drawWithCache {
+                            val r = size.minDimension / 2f
+                            if (r <= 0f) return@drawWithCache onDrawBehind {}
+                            val discBrush = Brush.radialGradient(
                                 colors = listOf(Color(0xFF1F222C), Color(0xFF0E1016), Color(0xFF191C24), Color(0xFF0B0C10)),
                                 radius = r,
-                            ),
-                        )
-                        for (step in 0..35) {
-                            val grooveR = r * (0.65f + step * 0.0093f)
-                            drawCircle(
-                                color = Color.White.copy(alpha = if (step % 7 == 0) 0.105f else 0.045f),
-                                radius = grooveR,
-                                style = Stroke(width = r * 0.0035f),
                             )
-                        }
-                        drawCircle(Color(0xFF07080B), r * 0.628f, style = Stroke(r * 0.024f))
-                        drawCircle(Color(0x33FFFFFF), r * 0.638f, style = Stroke(r * 0.004f))
-                        drawCircle(Color(0x33FFFFFF), r * 0.991f, style = Stroke(r * 0.006f))
-                    }
+                            val majorGrooveColor = Color.White.copy(alpha = 0.105f)
+                            val minorGrooveColor = Color.White.copy(alpha = 0.045f)
+                            val grooveStroke = Stroke(width = r * 0.0035f)
+                            val innerDarkStroke = Stroke(r * 0.024f)
+                            val innerLightStroke = Stroke(r * 0.004f)
+                            val outerLightStroke = Stroke(r * 0.006f)
+                            onDrawBehind {
+                                drawCircle(brush = discBrush)
+                                for (step in 0..35) {
+                                    val grooveR = r * (0.65f + step * 0.0093f)
+                                    drawCircle(
+                                        color = if (step % 7 == 0) majorGrooveColor else minorGrooveColor,
+                                        radius = grooveR,
+                                        style = grooveStroke,
+                                    )
+                                }
+                                drawCircle(Color(0xFF07080B), r * 0.628f, style = innerDarkStroke)
+                                drawCircle(Color(0x33FFFFFF), r * 0.638f, style = innerLightStroke)
+                                drawCircle(Color(0x33FFFFFF), r * 0.991f, style = outerLightStroke)
+                            }
+                        },
+                    )
                     Box(
                         modifier = Modifier
                             .size(diameter * .567f)
@@ -1290,26 +1329,33 @@ private fun VinylStage(
                     }
                 }
                 // The room light stays fixed while the record turns beneath it.
-                Canvas(Modifier.size(diameter * .936f)) {
-                    val r = size.minDimension / 2f
-                    val reflection = Brush.sweepGradient(
-                        0f to Color.Transparent,
-                        0.06f to Color.Transparent,
-                        0.14f to Color(0x33EBF3FF),
-                        0.17f to Color(0x13DCE6F4),
-                        0.25f to Color.Transparent,
-                        0.54f to Color.Transparent,
-                        0.63f to Color(0x28EBF3FF),
-                        0.70f to Color.Transparent,
-                        1f to Color.Transparent,
-                    )
-                    drawCircle(reflection, r * 0.808f, style = Stroke(r * 0.376f))
-                    drawCircle(reflection, r * 0.617f, style = Stroke(r * 0.018f))
-                }
+                Spacer(
+                    Modifier.size(diameter * .936f).drawWithCache {
+                        val r = size.minDimension / 2f
+                        if (r <= 0f) return@drawWithCache onDrawBehind {}
+                        val reflection = Brush.sweepGradient(
+                            0f to Color.Transparent,
+                            0.06f to Color.Transparent,
+                            0.14f to Color(0x33EBF3FF),
+                            0.17f to Color(0x13DCE6F4),
+                            0.25f to Color.Transparent,
+                            0.54f to Color.Transparent,
+                            0.63f to Color(0x28EBF3FF),
+                            0.70f to Color.Transparent,
+                            1f to Color.Transparent,
+                        )
+                        val wideStroke = Stroke(r * 0.376f)
+                        val thinStroke = Stroke(r * 0.018f)
+                        onDrawBehind {
+                            drawCircle(reflection, r * 0.808f, style = wideStroke)
+                            drawCircle(reflection, r * 0.617f, style = thinStroke)
+                        }
+                    },
+                )
             }
 
             // Metallic Tonearm overlay with top-right mechanical pivot
-            Canvas(
+            Spacer(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(end = diameter * .06f)
@@ -1317,45 +1363,52 @@ private fun VinylStage(
                     .graphicsLayer {
                         transformOrigin = TransformOrigin(0.72f, 0.12f)
                         rotationZ = tonearmAngle
-                    },
-            ) {
-                val pivot = Offset(size.width * 0.72f, size.height * .12f)
-                val elbow = Offset(size.width * 0.48f, size.height * 0.62f)
-                val stylus = Offset(size.width * 0.24f, size.height * 0.86f)
-                val unit = size.width / 105f
-                if (unit <= 0f) return@Canvas
-                val cartridge = stylus + (elbow - stylus) * 0.39f
-                // Feather the contact shadow with increasingly narrow translucent strokes.
-                translate(0.5f * unit, 3.5f * unit) {
-                    for (spread in 0..3) {
-                        val shadow = Color(0x17000000)
-                        val width = (7f + spread * 2.4f) * unit
-                        drawLine(shadow, pivot, elbow, width, StrokeCap.Round)
-                        drawLine(shadow, elbow, stylus, width, StrokeCap.Round)
-                        drawLine(shadow, cartridge, stylus, width + 4f * unit, StrokeCap.Round)
-                        drawCircle(shadow, (14f + spread) * unit, pivot)
                     }
-                }
-                val steel = listOf(Color(0xFF646D80), Color(0xFFF9FCFF), Color(0xFFBDC7D4), Color(0xFF586173))
-                fun arm(start: Offset, end: Offset, width: Float) {
-                    val axis = end - start
-                    val edge = Offset(axis.y, -axis.x) * (width / (2f * axis.getDistance()))
-                    val metal = Brush.linearGradient(steel, start - edge, start + edge)
-                    drawLine(metal, start, end, width, StrokeCap.Round)
-                }
-                arm(pivot, elbow, 6f * unit)
-                arm(elbow, cartridge, 5f * unit)
-                drawLine(Color(0xFF161A23), cartridge, stylus, 11f * unit, StrokeCap.Round)
-                arm(cartridge, stylus, 8f * unit)
-                drawCircle(Color(0xFF303747), 3f * unit, stylus)
-                drawCircle(Color(0xFFFFD39A), 1.4f * unit, stylus)
-                val rim = Offset(11f, 9f) * unit
-                drawCircle(Color(0xFF111620), 14.5f * unit, pivot)
-                drawCircle(Brush.linearGradient(steel, pivot - rim, pivot + rim), 13f * unit, pivot)
-                drawCircle(Color(0xFF343947), 8f * unit, pivot)
-                drawCircle(Brush.linearGradient(steel, pivot + rim, pivot - rim), 5f * unit, pivot)
-                drawCircle(Color(0xFF252730), 1.5f * unit, pivot)
-            }
+                    .drawWithCache {
+                        val pivot = Offset(size.width * 0.72f, size.height * .12f)
+                        val elbow = Offset(size.width * 0.48f, size.height * 0.62f)
+                        val stylus = Offset(size.width * 0.24f, size.height * 0.86f)
+                        val unit = size.width / 105f
+                        if (unit <= 0f) return@drawWithCache onDrawBehind {}
+                        val cartridge = stylus + (elbow - stylus) * 0.39f
+                        val steel = listOf(Color(0xFF646D80), Color(0xFFF9FCFF), Color(0xFFBDC7D4), Color(0xFF586173))
+                        fun armBrush(start: Offset, end: Offset, width: Float): Brush {
+                            val axis = end - start
+                            val edge = Offset(axis.y, -axis.x) * (width / (2f * axis.getDistance()))
+                            return Brush.linearGradient(steel, start - edge, start + edge)
+                        }
+                        val upperArmBrush = armBrush(pivot, elbow, 6f * unit)
+                        val lowerArmBrush = armBrush(elbow, cartridge, 5f * unit)
+                        val headArmBrush = armBrush(cartridge, stylus, 8f * unit)
+                        val rim = Offset(11f, 9f) * unit
+                        val pivotOuterBrush = Brush.linearGradient(steel, pivot - rim, pivot + rim)
+                        val pivotInnerBrush = Brush.linearGradient(steel, pivot + rim, pivot - rim)
+                        val shadowColor = Color(0x17000000)
+                        onDrawBehind {
+                            // Feather the contact shadow with increasingly narrow translucent strokes.
+                            translate(0.5f * unit, 3.5f * unit) {
+                                for (spread in 0..3) {
+                                    val width = (7f + spread * 2.4f) * unit
+                                    drawLine(shadowColor, pivot, elbow, width, StrokeCap.Round)
+                                    drawLine(shadowColor, elbow, stylus, width, StrokeCap.Round)
+                                    drawLine(shadowColor, cartridge, stylus, width + 4f * unit, StrokeCap.Round)
+                                    drawCircle(shadowColor, (14f + spread) * unit, pivot)
+                                }
+                            }
+                            drawLine(upperArmBrush, pivot, elbow, 6f * unit, StrokeCap.Round)
+                            drawLine(lowerArmBrush, elbow, cartridge, 5f * unit, StrokeCap.Round)
+                            drawLine(Color(0xFF161A23), cartridge, stylus, 11f * unit, StrokeCap.Round)
+                            drawLine(headArmBrush, cartridge, stylus, 8f * unit, StrokeCap.Round)
+                            drawCircle(Color(0xFF303747), 3f * unit, stylus)
+                            drawCircle(Color(0xFFFFD39A), 1.4f * unit, stylus)
+                            drawCircle(Color(0xFF111620), 14.5f * unit, pivot)
+                            drawCircle(pivotOuterBrush, 13f * unit, pivot)
+                            drawCircle(Color(0xFF343947), 8f * unit, pivot)
+                            drawCircle(pivotInnerBrush, 5f * unit, pivot)
+                            drawCircle(Color(0xFF252730), 1.5f * unit, pivot)
+                        }
+                    },
+            )
         }
         }
 }
@@ -1474,7 +1527,7 @@ private fun ImmersiveLyricsView(
             ),
             verticalArrangement = Arrangement.spacedBy(if (sceneStyle) 10.dp else 20.dp),
         ) {
-            itemsIndexed(lines) { index, line ->
+            itemsIndexed(lines, key = { index, line -> "${line.startMs}_$index" }) { index, line ->
                 val isActive = index == current
                 Column(
                     modifier = Modifier
@@ -1654,9 +1707,45 @@ private fun TranslationText(
 ) {
     if (!light) return Text(text, style = style, maxLines = maxLines, overflow = overflow)
     var laid by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val shadowLayer = rememberGraphicsLayer()
     Text(
         text,
-        modifier = Modifier.drawBehind { laid?.let { softShadow(it) } },
+        modifier = Modifier.drawWithCache {
+            val layout = laid
+            val reachPx = kotlin.math.ceil(8.dp.toPx()).toInt()
+            val hasShadow = layout != null && layout.size.width > 0 && layout.size.height > 0
+            val layerPaint = if (hasShadow) Paint() else null
+            val shadow = if (hasShadow) Shadow(Color.Black.copy(alpha = 0.5f), Offset.Zero, 3.dp.toPx()) else null
+            val softwareBounds = if (hasShadow) Rect(-reachPx.toFloat(), -reachPx.toFloat(), size.width + reachPx, size.height + reachPx) else null
+            if (hasShadow) {
+                val layerW = layout!!.size.width + reachPx * 2
+                val layerH = layout.size.height + reachPx * 2
+                val bounds = Rect(0f, 0f, layerW.toFloat(), layerH.toFloat())
+                val offset = Offset(reachPx.toFloat(), reachPx.toFloat())
+                shadowLayer.record(size = IntSize(layerW, layerH)) {
+                    val canvas = drawContext.canvas
+                    canvas.saveLayer(bounds, layerPaint!!)
+                    drawText(layout, Color.Black, offset, shadow = shadow!!)
+                    drawText(layout, Color.Black, offset, shadow = Shadow.None, blendMode = BlendMode.DstOut)
+                    canvas.restore()
+                }
+            }
+            onDrawBehind {
+                if (hasShadow) {
+                    val canvas = drawContext.canvas
+                    if (canvas.nativeCanvas.isHardwareAccelerated) {
+                        translate(-reachPx.toFloat(), -reachPx.toFloat()) {
+                            drawLayer(shadowLayer)
+                        }
+                    } else {
+                        canvas.saveLayer(softwareBounds!!, layerPaint!!)
+                        drawText(layout!!, Color.Black, shadow = shadow!!)
+                        drawText(layout, Color.Black, shadow = Shadow.None, blendMode = BlendMode.DstOut)
+                        canvas.restore()
+                    }
+                }
+            }
+        },
         style = style.copy(color = style.color.copy(alpha = lightAlpha), shadow = LightLyricShadow),
         maxLines = maxLines,
         overflow = overflow,

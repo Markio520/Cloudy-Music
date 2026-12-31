@@ -238,7 +238,7 @@ internal fun LyricMotionList(
                 PaddingValues(start = side, end = side, top = (flow.lead + beyond).toDp(), bottom = (beyond + height * 0.7f).toDp())
             },
         ) {
-            itemsIndexed(lines) { index, line ->
+            itemsIndexed(lines, key = { index, line -> "${line.startMs}_$index" }) { index, line ->
                 // It only ends the line before it.
                 if (line.text.isBlank()) {
                     Spacer(Modifier)
@@ -288,6 +288,22 @@ private fun lineBlur(state: LyricMotionState, index: Int, pose: LinePose): Float
     return far * (1 - pose.focus.toFloat())
 }
 
+private const val MAX_CACHED_BLUR_QUARTERS = 128
+private val lyricBlurEffectCache = arrayOfNulls<BlurEffect>(MAX_CACHED_BLUR_QUARTERS + 1)
+
+/** Quantizes blur radius to 0.25px steps and caches [BlurEffect] instances to avoid per-frame allocations. */
+internal fun cachedLyricBlurEffect(blurPx: Float): BlurEffect? {
+    val quarters = (blurPx * 4f).roundToInt()
+    if (quarters < 2) return null
+    if (quarters <= MAX_CACHED_BLUR_QUARTERS) {
+        return lyricBlurEffectCache[quarters] ?: BlurEffect(quarters / 4f, quarters / 4f, TileMode.Decal).also {
+            lyricBlurEffectCache[quarters] = it
+        }
+    }
+    val soft = quarters / 4f
+    return BlurEffect(soft, soft, TileMode.Decal)
+}
+
 private fun GraphicsLayerScope.show(light: Float, size: Float, centered: Boolean, rtl: Boolean, edge: Float, blur: Float) {
     alpha = light
     scaleX = size
@@ -297,9 +313,7 @@ private fun GraphicsLayerScope.show(light: Float, size: Float, centered: Boolean
     transformOrigin = TransformOrigin(if (centered) 0.5f else if (rtl) 1 - side else side, 0.5f)
     // Letters over their own shadow only: no buffer for it.
     compositingStrategy = CompositingStrategy.ModulateAlpha
-    // In quarters of a px, so that a line at rest makes no new one.
-    val soft = (blur * 4).roundToInt() / 4f
-    renderEffect = if (soft >= 0.5f) BlurEffect(soft, soft, TileMode.Decal) else null
+    renderEffect = cachedLyricBlurEffect(blur)
 }
 
 /**

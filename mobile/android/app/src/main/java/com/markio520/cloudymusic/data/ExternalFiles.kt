@@ -1,10 +1,13 @@
 package com.markio520.cloudymusic.data
 
+import android.annotation.SuppressLint
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
+import android.os.storage.StorageManager
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.IOException
@@ -71,7 +74,11 @@ internal fun ContentResolver.displayName(uri: Uri): String {
  * Songs opened from another app whose permission ends with this run are copied here before playing. A copy
  * stays while its song is in the queue or in the library (「加入曲库」); everything else is removed.
  */
-internal class ExternalAudioCopies(private val dir: File, private val limitBytes: Long = 1L shl 30) {
+internal class ExternalAudioCopies(
+    private val dir: File,
+    private val limitBytes: Long = 1L shl 30,
+    private val storageManager: StorageManager? = null,
+) {
     // A copy isn't visible in either the queue or the library until the importing operation finishes.
     internal val operations = Mutex()
 
@@ -100,7 +107,7 @@ internal class ExternalAudioCopies(private val dir: File, private val limitBytes
         val part = File(folder, "audio$PART")
         // An interrupted large transfer must not consume its own retry quota.
         if (part.exists() && (!part.isFile || !part.delete())) return null
-        var room = minOf(limitBytes - size(), dir.usableSpace - SPARE)
+        var room = minOf(limitBytes - size(), allocatableSpaceBytes(dir) - SPARE)
         val whole = try {
             open()?.use { input ->
                 part.outputStream().use { output ->
@@ -137,6 +144,18 @@ internal class ExternalAudioCopies(private val dir: File, private val limitBytes
 
     fun size() = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
+    @SuppressLint("UsableSpace")
+    private fun allocatableSpaceBytes(path: File): Long {
+        val manager = storageManager
+        if (manager != null) {
+            val allocatable = runCatching { manager.getAllocatableBytes(manager.getUuidForPath(path)) }.getOrNull()
+            if (allocatable != null && allocatable > 0L) return allocatable
+        }
+        val statBytes = runCatching { StatFs(path.path).availableBytes }.getOrNull()
+        if (statBytes != null && statBytes > 0L) return statBytes
+        return path.usableSpace
+    }
+
     private fun key(source: String) =
         MessageDigest.getInstance("SHA-256").digest(source.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
 
@@ -144,6 +163,9 @@ internal class ExternalAudioCopies(private val dir: File, private val limitBytes
         private const val PART = ".part"
         private const val SPARE = 64L shl 20
 
-        fun of(context: Context) = ExternalAudioCopies(File(context.filesDir, "external_audio"))
+        fun of(context: Context) = ExternalAudioCopies(
+            dir = File(context.filesDir, "external_audio"),
+            storageManager = runCatching { context.getSystemService(StorageManager::class.java) }.getOrNull(),
+        )
     }
 }

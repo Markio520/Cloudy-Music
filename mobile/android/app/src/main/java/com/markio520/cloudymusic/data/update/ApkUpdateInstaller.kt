@@ -1,5 +1,6 @@
 package com.markio520.cloudymusic.data.update
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -9,6 +10,8 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.StatFs
+import android.os.storage.StorageManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -42,17 +45,28 @@ fun interface UpdateDownload {
 /** What an APK file says about itself. */
 data class ApkFacts(val applicationId: String, val versionCode: Long, val signingCertSha256: Set<String>)
 
+@SuppressLint("UsableSpace")
+private fun allocatableSpaceBytes(dir: File, storageManager: StorageManager? = null): Long {
+    if (storageManager != null) {
+        val allocatable = runCatching { storageManager.getAllocatableBytes(storageManager.getUuidForPath(dir)) }.getOrNull()
+        if (allocatable != null) return allocatable
+    }
+    return runCatching { StatFs(dir.path).availableBytes }.getOrElse { dir.usableSpace }
+}
+
 /** Downloads the whole package into [target] and checks length and digest; nothing partial is ever left behind. */
 suspend fun downloadUpdate(
     manifest: UpdateManifest,
     target: File,
     download: UpdateDownload,
+    storageManager: StorageManager? = null,
     onProgress: (UpdateInstallProgress) -> Unit,
 ) = withContext(Dispatchers.IO) {
     var whole = false
     try {
         target.parentFile?.mkdirs()
-        if ((target.parentFile?.usableSpace ?: 0L) < manifest.size) throw UpdateInstallException("手机剩余空间不足")
+        val available = target.parentFile?.let { allocatableSpaceBytes(it, storageManager) } ?: 0L
+        if (available < manifest.size) throw UpdateInstallException("手机剩余空间不足")
         val digest = MessageDigest.getInstance("SHA-256")
         var bytes = 0L
         var reported = -1L
@@ -109,7 +123,7 @@ class ApkUpdateInstaller(private val context: Context, private val download: Upd
     suspend fun install(manifest: UpdateManifest, onProgress: (UpdateInstallProgress) -> Unit) {
         val apk = File(File(context.cacheDir, "updates"), "update.apk")
         try {
-            downloadUpdate(manifest, apk, download, onProgress)
+            downloadUpdate(manifest, apk, download, context.getSystemService(StorageManager::class.java), onProgress)
             withContext(Dispatchers.IO) {
                 val installed = checkNotNull(facts(packages.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)))
                 // Android 9 reads the certificates of a file only when the old flag is there too.
