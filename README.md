@@ -11,15 +11,16 @@
 
 <br />
 
+[![Releases](https://img.shields.io/github/v/release/Markio520/Cloudy-Music?style=flat-square&label=Release&labelColor=18181B&color=E14249)](https://github.com/Markio520/Cloudy-Music/releases)
 [![Stars](https://img.shields.io/github/stars/Markio520/Cloudy-Music?style=flat-square&label=Stars&labelColor=18181B&color=F59E0B)](https://github.com/Markio520/Cloudy-Music/stargazers)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-E14249?style=flat-square&labelColor=18181B)](LICENSE)
-[![Windows](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&labelColor=18181B)](#双端体验)
-[![Android](https://img.shields.io/badge/Android-Compose%20%2B%20Media3-3DDC84?style=flat-square&labelColor=18181B)](#双端体验)
-[![Go](https://img.shields.io/badge/Go-1.27.3-00ADD8?style=flat-square&labelColor=18181B)](go.mod)
+[![Windows](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&labelColor=18181B)](#下载与安装)
+[![Android](https://img.shields.io/badge/Android-Compose%20%2B%20Media3-3DDC84?style=flat-square&labelColor=18181B)](#下载与安装)
+[![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8?style=flat-square&labelColor=18181B)](go.mod)
 
 <br />
 
-[功能特性](#功能特性) &nbsp;·&nbsp; [双端体验](#双端体验) &nbsp;·&nbsp; [私人云](#可选私人云--cloudy-server) &nbsp;·&nbsp; [常见问题](#常见问题) &nbsp;·&nbsp; [构建与文档](#开发者快速开始) &nbsp;·&nbsp; [致谢与许可](#致谢与开源许可)
+[下载与安装](#下载与安装) &nbsp;·&nbsp; [功能特性](#功能特性) &nbsp;·&nbsp; [双端体验](#双端体验) &nbsp;·&nbsp; [私人云](#可选私人云--cloudy-server) &nbsp;·&nbsp; [常见问题](#常见问题) &nbsp;·&nbsp; [构建与文档](#开发者快速开始) &nbsp;·&nbsp; [致谢与许可](#致谢与开源许可)
 
 <br />
 
@@ -28,6 +29,22 @@
 ---
 
 Cloudy Music 是一款专注本地无损听歌、可完全离线独立运行的原生音乐播放器，并配套提供可选、可独立部署的私人云服务端 **Cloudy Server**。无强制账号，无强制联网——无论是安静地听本机无损曲库，还是在多台设备间同步歌单与播放进度，一切都由你自己决定。
+
+---
+
+## 下载与安装
+
+前往 **[GitHub Releases](https://github.com/Markio520/Cloudy-Music/releases)** 下载对应平台的安装包（均附 `SHA256SUMS.txt` 校验清单）：
+
+| 平台 | 支持等级 | 安装包与方式 |
+| :--- | :--- | :--- |
+| **Windows（x64）** | 主力正式版 | `Cloudy-Music-Setup.exe`（安装版）或 `Cloudy-Music-Portable.zip`（便携版） |
+| **Android（ARM64，API 28+）** | 主力正式版 | `CloudyMusic-android-release.apk`（已完成正式签名与 16 KB 对齐，约 17 MB） |
+| **Cloudy Server（可选）** | 主力正式版 | Windows `.zip`（含图形管理窗）/ Linux `amd64` & `arm64` `.tar.gz` |
+| **Linux（x64 / ARM64）** | 实验性构建 | `.deb` 或 `.tar.gz` + `install.sh`（依赖 GTK 3，作者暂缺真机实测，欢迎反馈） |
+| **macOS（Apple Silicon / Intel）** | 实验性构建 | `.zip` 解压后拖入「应用程序」（macOS 13.0+，作者暂缺真机实测，欢迎反馈） |
+
+> **关于系统安全提示**：个人开源项目暂未购买 Windows 商业代码签名与 Apple 公证。Windows 首次运行如遇 SmartScreen 提示，点 **「更多信息」→「仍要运行」** 即可；macOS 如提示无法验证开发者，执行 `xattr -cr "/Applications/Cloudy Music.app"` 或在「系统设置 → 隐私与安全性」点击「仍要打开」。
 
 ---
 
@@ -135,7 +152,7 @@ flowchart LR
 
 ### Windows 桌面端与 Go 模块
 
-需要 **Go 1.27.3**（见 [go.mod](go.mod)），在仓库根目录执行：
+需要 **Go 1.27.5**（见 [go.mod](go.mod)），在仓库根目录执行：
 
 ```powershell
 # 代码格式与静态检查（跳过 build/）

@@ -199,7 +199,9 @@ Expand-Archive -LiteralPath "$root/Server/Cloudy-Server-Windows.zip" -Destinatio
 & $SevenZip x "$root/Installer/Cloudy-Music-Setup.exe" "-o$work/安装内容" -y | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "7z extraction failed with exit code $LASTEXITCODE" }
 $nsisExtras = @('$PLUGINSDIR/modern-wizard.bmp', '$PLUGINSDIR/nsDialogs.dll', '$PLUGINSDIR/nsExec.dll', '$PLUGINSDIR/System.dll')
-Assert-FileInventory ($player + $nsisExtras) @(Get-RelativeInventory "$work/安装内容") 'NSIS'
+# Newer 7-Zip versions extract the NSIS-generated uninstaller stub as Uninstall.exe.
+$nsisActual = @(Get-RelativeInventory "$work/安装内容" | Where-Object { $_ -cne 'Uninstall.exe' })
+Assert-FileInventory ($player + $nsisExtras) $nsisActual 'NSIS'
 Assert-FileInventory $player @(Get-RelativeInventory "$work/便携") 'portable'
 foreach ($file in Get-ChildItem "$root/Player" -Recurse -File) {
     $rel = Get-RelativePathCompat "$root/Player" $file.FullName
