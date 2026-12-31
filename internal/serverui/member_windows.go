@@ -691,9 +691,9 @@ func platformName(raw string) string {
 }
 
 type deviceSlot struct {
-	id, name, platform, legacy string
-	online                     bool
-	seen                       int64
+	id, name, rawName, platform, legacy string
+	online                              bool
+	seen                                int64
 }
 
 func (w *window) deviceSlots() []deviceSlot {
@@ -705,17 +705,24 @@ func (w *window) deviceSlots() []deviceSlot {
 	}
 	var out []deviceSlot
 	for _, d := range w.memberDevices {
-		name := clean(d.Name)
+		raw := strings.TrimSpace(d.Name)
+		name := clean(raw)
 		if name == unnamedDevice {
+			raw = ""
 			name += " " + d.Hash[:min(len(d.Hash), 6)]
 		}
-		out = append(out, deviceSlot{id: d.Hash, name: name, platform: platformName(d.Platform), online: d.Online, seen: d.LastSeenAt})
+		out = append(out, deviceSlot{id: d.Hash, name: name, rawName: raw, platform: platformName(d.Platform), online: d.Online, seen: d.LastSeenAt})
 	}
 	if len(out) > 0 {
 		return out
 	}
 	for _, id := range w.devices {
-		out = append(out, deviceSlot{id: id, name: clean(w.deviceNames[id]), legacy: "设备标识  " + id[:min(len(id), 12)]})
+		raw := strings.TrimSpace(w.deviceNames[id])
+		name := clean(raw)
+		if name == unnamedDevice {
+			raw = ""
+		}
+		out = append(out, deviceSlot{id: id, name: name, rawName: raw, legacy: "设备标识  " + id[:min(len(id), 12)]})
 	}
 	return out
 }
@@ -765,6 +772,23 @@ func (w *window) revokeDevice(u cloud.User, id string) {
 	})
 }
 
+func (w *window) renameDevice(u cloud.User, id, name string) {
+	w.performSelection(func() (func(), error) {
+		if err := managed(cloud.LocalRenameDevice(w.dir, id, name)); err != nil {
+			return nil, err
+		}
+		apply, err := w.loadMember(u)()
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			w.renameDevID, w.renameDevName = "", ""
+			apply()
+			w.setNotice("已更新设备名称")
+		}, nil
+	})
+}
+
 // deviceList shows the devices as rows of one card, with adding at its end.
 func (w *window) deviceList(k *kit, u cloud.User, slots []deviceSlot) {
 	c := k.ctx()
@@ -790,13 +814,23 @@ func (w *window) deviceList(k *kit, u cloud.User, slots []deviceSlot) {
 			k.deviceRow(d.id, d.name, status, d.tip(), d.icon(), d.online, func() {
 				// A narrow window spells the action out; there is no hover to explain a cross.
 				if winW < 600 {
-					k.confirm(key, "移除", w.busy, func() { w.revokeDevice(u, d.id) })
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						if k.action("rename-"+d.id, "改名", nil, w.busy, false).Clicked() {
+							w.renameDevID, w.renameDevName = d.id, d.rawName
+						}
+						k.confirm(key, "移除", w.busy, func() { w.revokeDevice(u, d.id) })
+					})
 					return
 				}
-				remove := k.iconButton("x-"+d.id, "移除", iconClose, w.busy)
-				if remove.Clicked() {
-					w.confirm = key
-				}
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					if k.iconButton("rename-"+d.id, "改名", iconEdit, w.busy).Clicked() {
+						w.renameDevID, w.renameDevName = d.id, d.rawName
+					}
+					remove := k.iconButton("x-"+d.id, "移除", iconClose, w.busy)
+					if remove.Clicked() {
+						w.confirm = key
+					}
+				})
 			})
 		}
 		if !addable {

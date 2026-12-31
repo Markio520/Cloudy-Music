@@ -37,6 +37,26 @@ func (w *window) dialogs(c *ui.Context, p palette) {
 			head = dialogHead{title: "删除成员？", name: name}
 		}
 		w.dialog(k, "delete-member", head, closeForm, func() { w.deleteMemberForm(k, u) }, func() { w.deleteMemberActions(k, u, closeForm) })
+	case w.renameDevID != "" && w.online:
+		u, ok := w.memberByID(w.selected)
+		var slot deviceSlot
+		found := false
+		if ok {
+			for _, d := range w.deviceSlots() {
+				if d.id == w.renameDevID {
+					slot, found = d, true
+					break
+				}
+			}
+		}
+		if !found {
+			w.renameDevID, w.renameDevName = "", ""
+			return
+		}
+		closeForm := func() { w.renameDevID, w.renameDevName = "", "" }
+		enter := false
+		w.dialog(k, "rename-device", dialogHead{title: "重命名设备", subtitle: slot.name}, closeForm,
+			func() { enter = w.renameDeviceForm(k) }, func() { w.renameDeviceActions(k, u, slot.id, enter, closeForm) })
 	case w.inviting && w.online:
 		enter := false
 		w.dialog(k, "invite-form", dialogHead{title: "邀请成员", subtitle: "为新成员创建独立的私人云空间。"}, func() { w.inviting = false },
@@ -440,5 +460,27 @@ func (w *window) deleteMemberActions(k *kit, u cloud.User, closeForm func()) {
 			}
 			return func() { w.resetSelection(); w.setNotice("成员及其云端数据已删除") }, nil
 		})
+	}
+}
+
+func (w *window) renameDeviceForm(k *kit) bool {
+	c := k.ctx()
+	ui.Text(c, "设备名称（1 到 48 个字符）").FontSize(13).TextColor(k.p.muted)
+	ui.Row(c).Shrink(0).Children(func() {
+		k.input("rename-device-name", "设备名称", "例如：客厅电脑、我的手机", &w.renameDevName, 0, false)
+	})
+	return k.entered
+}
+
+func (w *window) renameDeviceActions(k *kit, u cloud.User, devID string, enter bool, closeForm func()) {
+	if wide(k.action("rename-cancel", "取消", nil, w.busy, false)).Clicked() {
+		closeForm()
+		return
+	}
+	name := strings.TrimSpace(w.renameDevName)
+	valid := name != "" && utf8.RuneCountInString(name) <= 48
+	disabled := w.busy || !valid
+	if (wide(k.primaryAction("rename-save", "保存", nil, disabled)).Clicked() || enter) && !disabled {
+		w.renameDevice(u, devID, name)
 	}
 }

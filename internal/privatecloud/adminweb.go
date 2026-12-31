@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -50,7 +51,7 @@ var adminSections = map[string]string{
 // valid return address, and where its own address leads when opened directly.
 func adminSection(path string) string {
 	switch path {
-	case "/admin/users", "/admin/delete-member", "/admin/disable", "/admin/enable", "/admin/revoke", "/admin/quota", "/admin/space", "/admin/user-policy", "/admin/invite", "/admin/register-invite", "/admin/invite-member", "/admin/reset-password":
+	case "/admin/users", "/admin/delete-member", "/admin/disable", "/admin/enable", "/admin/revoke", "/admin/rename-device", "/admin/quota", "/admin/space", "/admin/user-policy", "/admin/invite", "/admin/register-invite", "/admin/invite-member", "/admin/reset-password":
 		return "/admin/members"
 	case "/admin/approval/approve", "/admin/approval/reject":
 		return "/admin/approvals"
@@ -179,6 +180,8 @@ func disablePath(id string) string { return adminMemberPrefix + id + "/disable" 
 
 func revokePath(id, hash string) string { return adminMemberPrefix + id + "/remove/" + hash }
 
+func renameDevicePath(id, hash string) string { return adminMemberPrefix + id + "/rename/" + hash }
+
 func removeSourcePath(id string) string { return adminSourcePrefix + id + "/remove" }
 
 // confirmPath splits the address of a confirmation page into the action, its
@@ -199,6 +202,9 @@ func confirmPath(path string) (action, target, ret string) {
 	}
 	if hash, ok := strings.CutPrefix(rest, "remove/"); ok {
 		return "revoke", hash, adminMemberPrefix + id
+	}
+	if hash, ok := strings.CutPrefix(rest, "rename/"); ok {
+		return "rename-device", hash, adminMemberPrefix + id
 	}
 	return "", "", ""
 }
@@ -243,6 +249,19 @@ func (a *adminServer) confirmDialog(r *http.Request, csrf, action, target, ret s
 			return "", 400, "无法删除该成员。"
 		}
 		return deleteMemberDialog(csrf, ret, target, name, ""), 200, ""
+	case "rename-device":
+		if !validLowerHex64(target) {
+			return "", 400, "设备标识无效"
+		}
+		var name string
+		a.srv.dbRW.RLock()
+		err := a.srv.db.QueryRowContext(r.Context(), `SELECT COALESCE(n.name,'')
+FROM devices d LEFT JOIN device_names n ON n.hash=d.token_hash WHERE d.token_hash=?`, target).Scan(&name)
+		a.srv.dbRW.RUnlock()
+		if err != nil {
+			return "", 404, "该设备不存在或已移除。"
+		}
+		return renameDeviceDialog(csrf, ret, target, strings.TrimSpace(name), ""), 200, ""
 	}
 	var icon, title, sub, label string
 	var facts []fact
@@ -332,6 +351,18 @@ func deleteMemberDialog(csrf, ret, id, name, typed string) string {
 		block+adminPostForm("delete-member", csrf, "/admin/members", "", "id", id)+
 			`<label class="field"><span>输入成员昵称以确认</span><input class="input" name="confirmation" value="`+html.EscapeString(typed)+`" autocomplete="off" maxlength="48" required autofocus`+invalid+`></label>`+fieldError(msg)+
 			`<div class="acts"><a class="btn" href="`+back+`">取消</a><button class="btn p">删除成员</button></div></form>`)
+}
+
+func renameDeviceDialog(csrf, ret, hash, name, errMsg string) string {
+	invalid := ""
+	if errMsg != "" {
+		invalid = ` aria-invalid="true"`
+	}
+	back := html.EscapeString(ret)
+	return adminDialog("", "重命名设备", ret,
+		adminPostForm("rename-device", csrf, ret, "", "hash", hash)+
+			`<label class="field"><span>设备名称</span><input class="input" name="name" value="`+html.EscapeString(name)+`" placeholder="例如：客厅电脑、我的手机" autocomplete="off" maxlength="48" required autofocus`+invalid+`></label>`+fieldError(errMsg)+
+			`<div class="acts"><a class="btn" href="`+back+`">取消</a><button class="btn p">保存</button></div></form>`)
 }
 
 // firstSubmit takes the number of a one-time form. Forms without one are not
@@ -534,6 +565,20 @@ func (a *adminServer) action(w http.ResponseWriter, r *http.Request) {
 		}
 		message = "设备授权已撤销"
 		err = a.srv.Revoke(hash)
+	case "/admin/rename-device":
+		hash := r.PostForm.Get("hash")
+		if !validLowerHex64(hash) {
+			a.actionError(w, r, 400, "设备标识无效", ret)
+			return
+		}
+		name := strings.TrimSpace(r.PostForm.Get("name"))
+		if name == "" || !validDeviceName(name) || strings.IndexFunc(name, func(c rune) bool { return unicode.In(c, unicode.Bidi_Control) }) >= 0 {
+			csrf := r.PostForm.Get("csrf")
+			a.respond(w, csrf, ret, 400, renameDeviceDialog(csrf, ret, hash, name, "设备名称需为 1 到 48 个字符"))
+			return
+		}
+		message = "设备名称已更新"
+		err = a.srv.RenameDevice(hash, name)
 	case "/admin/quota":
 		limit, ok := parseQuotaMB(r.PostForm.Get("mb"))
 		if !ok {

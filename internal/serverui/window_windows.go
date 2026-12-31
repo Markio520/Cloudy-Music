@@ -84,6 +84,7 @@ type window struct {
 	menuOpen, inviting              bool
 	creating                        bool
 	deleteID, deleteName            string
+	renameDevID, renameDevName      string
 	adapters                        []cloud.LANAdapter
 	adaptersAt                      time.Time
 	policyUserID                    string
@@ -603,6 +604,7 @@ func (w *window) resetSelection() {
 	w.inviting = false
 	w.creating = false
 	w.deleteID, w.deleteName = "", ""
+	w.renameDevID, w.renameDevName = "", ""
 	w.stepKey = ""
 }
 
@@ -686,7 +688,7 @@ func (w *window) view(c *ui.Context) {
 	nonSetupConfirm := w.confirm != "" && w.confirm != setupOptions && w.confirm != setupReview
 	single := width < twoPaneWidth
 	inPeople := w.activePage() == pagePeople
-	overlay := w.code != nil || w.inviting || w.creating || w.deleteID != "" || w.passwordReset != nil || w.menuOpen
+	overlay := w.code != nil || w.inviting || w.creating || w.deleteID != "" || w.renameDevID != "" || w.passwordReset != nil || w.menuOpen
 	canEscape := overlay || !w.busy && (nonSetupConfirm ||
 		w.editingBase || w.editingProxies ||
 		(w.page == pageShare && w.packDraft != nil) ||
@@ -702,6 +704,8 @@ func (w *window) view(c *ui.Context) {
 			w.creating = false
 		case w.deleteID != "":
 			w.deleteID, w.deleteName = "", ""
+		case w.renameDevID != "":
+			w.renameDevID, w.renameDevName = "", ""
 		case w.inviting:
 			w.inviting = false
 		case w.passwordReset != nil:

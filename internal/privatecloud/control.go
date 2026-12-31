@@ -328,6 +328,21 @@ func (lc *localControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+	case "/control/rename-device":
+		var req struct {
+			Hash string `json:"hash"`
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := lc.srv.RenameDevice(req.Hash, req.Name); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": ErrorText(err)})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 	case "/control/shutdown":
 		// Shutdown immediately closes the listener and all open connections.
 		// Finish the fixed-size reply before signaling the daemon.
@@ -571,6 +586,11 @@ func CallLocalDevices(dir string) ([]string, bool, error) {
 // CallLocalRevoke revokes a device hash on a running cloudyd instance.
 func CallLocalRevoke(dir, hash string) (bool, error) {
 	return callLocalControl(dir, "/control/revoke", map[string]string{"hash": hash}, nil)
+}
+
+// LocalRenameDevice renames an authorized device on a running cloudyd instance.
+func LocalRenameDevice(dir, hash, name string) (bool, error) {
+	return callLocalControl(dir, "/control/rename-device", map[string]string{"hash": hash, "name": name}, nil)
 }
 
 // CallLocalShutdown requests a running cloudyd instance to exit gracefully.
