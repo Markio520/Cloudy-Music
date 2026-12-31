@@ -38,9 +38,11 @@ jobs:
             exit 1
           fi
       - name: go vet
-        run: go vet ./internal/... ./scripts/... ./cmd/...
+        run: go vet . ./internal/... ./scripts/... ./cmd/...
+      - name: mygo vet
+        run: go tool mygo vet .
       - name: go test, but for internal/app
-        run: go test $(go list ./internal/... ./scripts/... ./cmd/... | grep -v '/internal/app$')
+        run: go test $(go list . ./internal/... ./scripts/... ./cmd/... | grep -v '/internal/app$')
 
   app:
     name: app ${{ matrix.shard }}
@@ -82,7 +84,37 @@ jobs:
       - name: go build arm64
         run: GOARCH=arm64 go build ./...
       - name: go vet
-        run: GOARCH=amd64 go vet ./internal/... ./scripts/... ./cmd/...
+        run: GOARCH=amd64 go vet . ./internal/... ./scripts/... ./cmd/...
+      - name: go test -race (linux server & sync)
+        if: matrix.os == 'linux'
+        env:
+          CGO_ENABLED: 1
+        run: go test -race ./internal/privatecloud ./internal/syncclient ./cmd/cloudyd ./cmd/cloudyd-ctl ./scripts/server/...
+
+  mobile-go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+      - name: gofmt
+        run: |
+          out=$(gofmt -l main.go core client tools)
+          if [ -n "$out" ]; then
+            echo "Run gofmt -w on mobile/:"
+            echo "$out"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./core ./client ./tools/...
+      - name: go test
+        run: go test ./core ./client ./tools/...
 
   windows-candidate:
     runs-on: windows-latest
@@ -111,7 +143,7 @@ jobs:
         run: go test ./scripts/signedupdate -count=1 -v -timeout=15m
 
   test:
-    needs: [check, app, platforms, windows-candidate]
+    needs: [check, app, platforms, mobile-go, windows-candidate]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

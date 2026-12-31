@@ -1,6 +1,24 @@
 # Cloudy 进度与验收台账
 
-快照日期 2026-12-29 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
+快照日期 2026-12-31 · [文档导航](README.md) · [产品形态](product-scope.md) · [开发总计划](ROADMAP.md)
+
+## 2026-12-30 至 31 日 · 三批工程与性能专项优化（桌面渲染、SQLite 大库、私人云预算与 CI 补齐）
+
+- 基于 `865a89a`（含 12-30～31 已合入的安卓精修、`serverui`/网页后台设备重命名、Windows 圆形柔光窗控按钮）及当前未提交工作树（含本轮第一、二批桌面/安卓状态与渲染优化及第三批专项优化），在 Windows x64、Go 1.27.5 隔离环境下完成验证；未执行 `git commit`、`git push`、发布或操作生产私人云，未改动 `D:\Cloudy-Sources`、SQLite 业务表结构、同步协议与品牌/版本号。
+- **第一、二批（工作树既有优化）**：统一桌面窗口控制按钮、歌词动效/全屏/主界面细节及安卓组件、数据库、播放/状态管理与回归测试（`Section3And4OptimizationTest`、`StateAndPlayerOptimizationTest` 等）。
+- **第三批（本轮完成与验证）**：
+  - **Windows 桌面渲染与退出清理**：在 `internal/lyrics/motion` 抽离单帧共享 `FrameContext` 消除每行重复二分查找，`lyric_motion.go` 增加非 `Pair` 样式视口行裁剪与边缘虚化降采样（最坏 `7×12` 降至 `4×4`）；`lyric_sweep.go`、`ui_barglass.go`、`backdrop*.go` 统一 `sync.OnceValue` + `NewValues()` 预绑定着色器 uniform 零分配；`artwork.go` 复解析 `still`/配置、提色后即时释放 `img` 引用避免双倍 4K 像素峰值，并用单一合并定时器替代逐图 `time.AfterFunc`；`app.go`/`ui_zoom.go` 补齐 `cleanupOnQuit` 定时器停止与退出期 `cancelPending()`，新增 `cleanup_quit_test.go`。
+  - **`syncclient` 与 `library` 大库 SQLite 优化**：`syncclient/replica.go` 将 `CommitPlan` 的 `Blocked` 清理降至 O(N+M)，`Apply("remove")` / `Capture` / `MergePlaylistSongs` 改为 map 索引，未变更歌单跳过重写并复用 `tx.Prepare`；`independent_store.go` 消除同步提交后二次全库解码并缓存冲突副本（切歌 `"play"` 不再查库）；`library/store.go` 的 `ReorderPlaylist` 改用 `tx.Prepare`，`RelinkTrack` 优先按 `track_key` 检索并在存在历史无键行时回退全表扫描；新增 `perf_opt_test.go`、`store_opt_test.go`、`independent_store_opt_test.go`（800 曲目 + 802 条阻塞记录清理实测 ~11 ms）。
+  - **私人云 100 MB 预算加固与 ServerUI 响应性**：`admitSync` 增加并发预读槽位门控、解码后立即置 `r.Body = http.NoBody` 并去除下游重复 `MaxBytesReader`；`readStateFingerprint` 改为流式 `sha256.New()` 逐行哈希并覆盖 `device_names`；`/healthz` 在热备持写锁期间通过原子 `backupActive` 走轻量存活通道；定时热备与不可信恢复校验分离；为 `faultLog.last`、`adminServer.submitted` 封顶，补齐 `ReadHeaderTimeout`（5s）、节流 `maybeReleaseMem`（5s）、`handleUpload` 复用 `pkgCache`；`cloudyd` 与 `cloudyd-ctl` 补齐 `-rename-device` / `-device-name`；`internal/serverui` 将网卡枚举移至后台 goroutine 异步刷新；新增 `hardening_test.go`、`cmd/cloudyd/main_test.go`、`cmd/cloudyd-ctl/main_test.go`、`lan_async_windows_test.go`。
+  - **CI、脚本与目录卫生**：`.github/workflows/test.yml` 补齐 `go tool mygo vet .`、根包 `.`、Linux `-race` 服务端/同步单测与 `mobile-go` 检查；`scripts/mobile/launch-emulator.ps1` 对齐 `launch-emulator.bat` 自动发现/安装最新 Debug APK 与启动逻辑；核验根目录未跟踪的 `cloudy-android-refine-20261231.zip` 内补丁与 `git diff 4d063c4..c8a92e8` SHA-256 完全一致，已移至 `build/temp/cloudy-android-refine-20261231.zip` 留存。
+- **本轮验证结果**：
+  - `gofmt -l main.go cmd internal scripts` 及 `mobile`（`core`、`client`、`tools`）：均为空（0 项未格式化）。
+  - `go vet ./internal/... ./cmd/... ./scripts/...`、`go tool mygo vet .`、`mobile` 下 `go vet ./core ./client ./tools/...`：全部通过。
+  - 核心/服务端/歌词/命令与脚本单测（22 个包，含 `internal/privatecloud`、`internal/serverui`、`internal/syncclient`、`internal/library`、`internal/lyrics/...`、`cmd/...`、`scripts/...`）与 `mobile` 单测（`./core ./client ./tools/...`）：全部通过，0 失败。
+  - Windows 桌面 8 分片全量回归（`go run ./scripts/testshard`）：共 1,274 通过、70 跳过（环境/图集门控用例）、0 失败。
+  - 跨平台检查：`GOOS=linux GOARCH=amd64` 与 `GOOS=darwin GOARCH=arm64` 下 `go build ./...` 与 `go vet ./...` 全部通过。
+  - UI 快照同步：已运行 `scripts/server/sync-ui-shots.ps1` 更新 `build/evidence/latest-ui/` 下 `manager` 与 `web-admin`（16 张）快照并清理过期旧图。
+- **受限与尚未验证项**：Windows 本机未安装 `gcc`/`clang`，无法在宿主机执行 `go test -race`（已接入 GitHub Actions `ubuntu-latest` CI）；Linux/macOS 目标机运行、Android 真机/模拟器本轮合入实测、真实多物理机私人云与长期稳定性尚未实测。
 
 ## 2026-12-29 · 私人云配对修复与多端界面
 
@@ -102,7 +120,7 @@
 - **范围**：服务端、网页后台、Windows 管理窗口、桌面端、安卓端和跨端同步，共 290 条：已修 275、部分修 12、未修 1、核对后不是问题 2。没有发现 P0。没有改同步协议、依赖和版本号。
 - **数据库**：安卓本地库由版本 1 升到 2，新增两张导入明细表和一个索引；升级后不能直接装回旧版应用。
 - **新增能力**：恢复旧备份后可在桌面和安卓“重新开始同步”，两边内容合并、都不删；登录按来访地址限流（要配置可信代理才生效）；两端认出已下载的在线歌曲，不重复下载，播放先用本地文件；安卓本机歌曲编号每台手机不同；安卓重新导入不再加回移出过的歌。
-- **没有完全修好的**：磁盘写满时一台没用上的设备可能多占一个名额（R4-SRV-10，未修）；另有 12 条部分修，见随补丁交付的改动清单。
+- **没有完全修好的**：磁盘写满时一台没用上的设备可能多占一个名额（R4-SRV-10，未修；注：2026-12-26 已在代码层修复）；另有 12 条部分修，见随补丁交付的改动清单。
 - **验证**（Linux）：`internal/app` 1160 条，1080 通过、75 跳过、5 失败；服务端 183 条、安卓 286 条（JVM，含手机共享核心接口 7 条）、同步、曲库、下载、音源、命令行工具、部署脚本和手机共享核心全部通过；安卓调试包能编出；Linux 与 `GOOS=windows` 的 `go vet`、`mygo vet` 通过。
 - **没过的用例（基线上同样不过）**：5 个桥接组件用例、`internal/player` 3 个 AAC 用例；`TestCadenzaSeekShowsThePlayedFrame` 要求逐字节相同，之前几次差 3 个像素、各 1/255 而没过，这次全量通过。
 - **尚未验证**：Windows 和 macOS 实机、安卓真机与模拟器、NAS、Docker、反向代理、真实音源与弱网、真的写满磁盘和断电。
