@@ -208,6 +208,9 @@ data class MainUiState(
     val searchHistory: List<String> = emptyList(),
     val isSearching: Boolean = false,
     val remoteSearchResults: List<TrackItem> = emptyList(),
+    /** The query [remoteSearchResults]/[submitted]/[searchError] belong to, so flipping scope and back
+     *  (全部/在线) restores the fetched results instead of forcing a re-search (精修 batch 2, confirmed). */
+    val remoteResultsQuery: String? = null,
     val searchError: String? = null,
     // Private Cloud
     val cloudDevice: CloudDevice? = null,
@@ -1408,11 +1411,17 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         saveOpenOrder(songs.toMutableList().apply { add(toIndex, removeAt(fromIndex)) })
     }
 
-    /** Makes [songs] the order of the open playlist, or of 我喜欢的音乐. Only a failure is worth a message. */
-    fun saveOpenOrder(songs: List<TrackItem>) {
+    /**
+     * Makes [songs] the order of the open playlist, or of 我喜欢的音乐; overwrites whatever manual order
+     * was saved before. [announce] shows a snackbar with an 撤销 that restores the prior order — the
+     * sort panel's「按此顺序保存」wants that; silent internal callers (e.g. a drag in 调整顺序, which is
+     * already undoable per-move) do not.
+     */
+    fun saveOpenOrder(songs: List<TrackItem>, announce: Boolean = false) {
         val playlist = _ui.value.activePlaylist
         val favorites = _ui.value.activeCollection?.id == "virtual_likes"
         if (playlist == null && !favorites) return
+        val priorOrder = (if (playlist != null) _ui.value.activePlaylistTracks else _ui.value.favoriteTracks).orEmpty()
         val keys = songs.map { it.identityKey }
         _ui.update {
             if (playlist != null) it.copy(activePlaylistTracks = songs)
@@ -1425,12 +1434,39 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             previous?.join()
             try {
                 if (playlist != null) repo.reorderPlaylistTracks(playlist.id, keys) else repo.reorderFavorites(keys)
+                if (announce) showUndoable("已保存播放顺序") { restoreOrder(playlist?.id, priorOrder) }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 refreshPlaylists()
                 refreshFavorites()
                 showMessage("顺序没有保存，请重试")
             }
+        }
+    }
+
+    /**
+     * 撤销 of 「按此顺序保存」 for the list it was made on ([playlistId] null is 我喜欢的音乐), which need not be
+     * the one open now. Songs removed since stay removed; songs added since go to the end.
+     */
+    private fun restoreOrder(playlistId: String?, prior: List<TrackItem>) {
+        val open = if (playlistId != null) _ui.value.activePlaylist?.id == playlistId
+        else _ui.value.activePlaylist == null && _ui.value.activeCollection?.id == "virtual_likes"
+        if (open) {
+            val at = prior.withIndex().associate { it.value.identityKey to it.index }
+            val current = (if (playlistId != null) _ui.value.activePlaylistTracks else _ui.value.favoriteTracks).orEmpty()
+            saveOpenOrder(current.sortedBy { at[it.identityKey] ?: Int.MAX_VALUE })
+            return
+        }
+        val keys = prior.map { it.identityKey }
+        val previous = reorderJob
+        reorderJob = viewModelScope.launch {
+            previous?.join()
+            try {
+                if (playlistId != null) repo.reorderPlaylistTracks(playlistId, keys) else repo.reorderFavorites(keys)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { showMessage("顺序没有保存，请重试") }
+            refreshPlaylists()
+            refreshFavorites()
         }
     }
 
@@ -1583,7 +1619,7 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     fun updateSearchQuery(q: String) {
         if (_ui.value.searchQuery == q) return
         searchJob?.cancel()
-        _ui.update { it.copy(searchQuery = q, submitted = false, searchError = null, isSearching = false, remoteSearchResults = emptyList()) }
+        _ui.update { it.copy(searchQuery = q, submitted = false, searchError = null, isSearching = false, remoteSearchResults = emptyList(), remoteResultsQuery = null) }
     }
 
     /** Looks for the same song in the sources that are installed now. */
@@ -1597,7 +1633,13 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
     fun setSearchScope(scope: SearchScope) {
         if (_ui.value.searchScope == scope) return
         searchJob?.cancel()
-        _ui.update { it.copy(searchScope = scope, submitted = false, remoteSearchResults = emptyList(), isSearching = false, searchError = null) }
+        // Switching scope away and back (e.g. 在线 -> 本地 -> 在线) restores the online results already
+        // fetched for the current words instead of clearing them and forcing another round-trip.
+        val keepRemote = _ui.value.searchQuery.trim().let { it.isNotEmpty() && it == _ui.value.remoteResultsQuery }
+        _ui.update {
+            if (keepRemote) it.copy(searchScope = scope, isSearching = false)
+            else it.copy(searchScope = scope, submitted = false, remoteSearchResults = emptyList(), remoteResultsQuery = null, isSearching = false, searchError = null)
+        }
     }
 
     fun removeSearchHistory(term: String) {
@@ -1641,14 +1683,14 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         if (_ui.value.searchScope == SearchScope.LOCAL || _ui.value.sourcePacks.none { it.enabled }) return
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            _ui.update { it.copy(isSearching = true, submitted = true, remoteSearchResults = emptyList(), searchError = null) }
+            _ui.update { it.copy(isSearching = true, submitted = true, remoteSearchResults = emptyList(), remoteResultsQuery = null, searchError = null) }
             val res = repo.searchDeclarativeSources(q)
             if (!isActive || _ui.value.searchQuery.trim() != q) return@launch
             if (res.ok && res.data != null) {
                 val mapped = app.proAudio.applyTagOverrides(res.data!!.map { it.toSearchTrack() })
-                _ui.update { it.copy(isSearching = false, remoteSearchResults = mapped) }
+                _ui.update { it.copy(isSearching = false, remoteSearchResults = mapped, remoteResultsQuery = q) }
             } else {
-                _ui.update { it.copy(isSearching = false, searchError = res.error) }
+                _ui.update { it.copy(isSearching = false, searchError = res.error, remoteResultsQuery = q) }
             }
         }
     }
@@ -2230,6 +2272,28 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
         }
     }
 
+    /**
+     * Same as [downloadTracks], but still starts right away without a confirm dialog and instead offers
+     * an 撤销 on the toast that cancels whatever of this batch is still queued or downloading (歌单详情's
+     * 下载全部).
+     */
+    fun downloadAllUndoable(tracks: List<TrackItem>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val summary = downloadManager.enqueueTracks(tracks)
+            // Only what this tap added: songs that were already downloading or paused are not its to cancel.
+            val added = summary.enqueuedIds
+            if (summary.enqueuedCount > 0) {
+                showUndoable(summary.toUserMessage()) {
+                    val ids = downloadManager.tasks.value.filter { it.id in added && it.isActive }.map { it.id }
+                    if (ids.isNotEmpty()) downloadManager.cancelTasks(ids)
+                }
+            } else {
+                showMessage(summary.toUserMessage())
+            }
+        }
+    }
+
     fun setDownloadFolderTree(uri: Uri) {
         val label = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "自定义目录" } ?: "自定义目录"
         downloadManager.setDownloadTreeUri(uri, label)
@@ -2580,7 +2644,15 @@ class MainViewModel(application: Application, saved: SavedStateHandle) : Android
             val next = rec.copy(
                 items = rec.items.map { if (it.id == itemId) it.matchedTo(replacement, locked = true) else it },
             ).recalculateCounts()
-            repo.replaceImportedSongs(next, listOf(old.songKey to replacement))
+            try {
+                repo.replaceImportedSongs(next, listOf(old.songKey to replacement))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Another device may have deleted the playlist, or the storage is full.
+                showMessage("没能保存匹配，请重试")
+                return@launch
+            }
             _ui.update { it.copy(playlistImportRecords = it.playlistImportRecords + (playlistId to next)) }
             refreshPlaylists()
             showMessage("已匹配并锁定「${replacement.title}」")

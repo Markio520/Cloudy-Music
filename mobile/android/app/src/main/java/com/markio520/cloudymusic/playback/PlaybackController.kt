@@ -1754,9 +1754,10 @@ class PlaybackController(
     /** [undoable] is off where the queue drops played songs by itself. */
     fun clearPlayedTracks(undoable: Boolean = true, notice: (String) -> Unit) {
         val st = _state.value
-        if (st.currentIndex <= 0 || st.currentIndex !in st.queue.indices) return notice("当前没有已播放的歌曲")
-        val label = "已移除 ${st.currentIndex} 首已播放"
-        removeRows((0 until st.currentIndex).toList(), label.takeIf { undoable })
+        val rows = playedRows(st.queue.size, st.currentIndex, st.playMode, st.shuffleOrder)
+        if (rows.isEmpty()) return notice("当前没有已播放的歌曲")
+        val label = "已移除 ${rows.size} 首已播放"
+        removeRows(rows, label.takeIf { undoable })
         notice(label)
     }
 
@@ -2512,6 +2513,23 @@ internal fun reorderQueue(
         else -> currentIndex
     }
     return QueueReorderResult(updated, nextCurrent)
+}
+
+/**
+ * Which rows count as "already played" for 清除已播放. In [PlayMode.SHUFFLE], with a shuffle order
+ * that matches the current queue size, that is every row before [currentIndex]'s position in the
+ * shuffle order — not every row before it in the (unrelated) queue/original order, which would both
+ * miss unplayed songs that merely precede it and clear songs actually still to come. Until the
+ * shuffle order catches up with a just-changed queue (sizes differ), fall back to original order.
+ */
+internal fun playedRows(queueSize: Int, currentIndex: Int, playMode: PlayMode, shuffleOrder: List<Int>): List<Int> {
+    if (currentIndex <= 0 || currentIndex !in 0 until queueSize) return emptyList()
+    if (playMode == PlayMode.SHUFFLE && shuffleOrder.size == queueSize) {
+        val pos = shuffleOrder.indexOf(currentIndex)
+        if (pos <= 0) return emptyList()
+        return shuffleOrder.subList(0, pos)
+    }
+    return (0 until currentIndex).toList()
 }
 
 internal fun removeTracksByIdentity(

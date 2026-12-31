@@ -943,7 +943,11 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                         onExportedNotice = viewModel::showMessage,
                         onCopyM3u8 = copyM3u8,
                         onResetCover = viewModel::resetPlaylistCover,
-                        onSaveOrder = viewModel::saveOpenOrder.takeIf { ui.openList != null },
+                        // 按此顺序保存 is the only caller of onSaveOrder (dragging in 调整顺序 goes through
+                        // onMoveTrack instead), so it always gets the undo toast.
+                        onSaveOrder = { songs: List<com.markio520.cloudymusic.model.TrackItem> ->
+                            viewModel.saveOpenOrder(songs, announce = true)
+                        }.takeIf { ui.openList != null },
                         playlistMeta = pl?.let { ui.playlistExtraMeta[it.id] },
                         hasImportRecord = pl != null && ui.playlistImportRecords.containsKey(pl.id),
                         removeUndo = ui.playlistRemoveUndo,
@@ -964,7 +968,8 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                         },
                         onBatchFavorite = viewModel::batchSmartToggleFavorite,
                         onBatchAddToPlaylist = requestBatchAdd,
-                        onBatchDownload = viewModel::downloadTracks,
+                        // 下载全部 keeps no confirm dialog; the toast gets an 撤销 instead (confirmed decision).
+                        onBatchDownload = viewModel::downloadAllUndoable,
                         onBatchRemoveFromPlaylist = viewModel::batchRemoveFromPlaylist,
                         onOpenTrackActions = { actionSheetTrack = it },
                         playStats = viewModel.music.stats,
@@ -1087,6 +1092,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                         onPlayDownloadSelection = { ids -> viewModel.openDownloads(selection = ids) },
                         bottomContentPadding = subPageBottomPadding,
                         notice = { DownloadNotificationRow() },
+                        onRemoved = { message, undo -> viewModel.showAction(message, "撤销", undo) },
                         startWithCache = AppOverlay.SETTINGS in ui.overlayStack,
                     )
                 }
@@ -1726,7 +1732,7 @@ private fun CloudyRoot(viewModel: MainViewModel, uiPrefs: UiPrefs) {
                     if (notes.isNotEmpty()) {
                         Text(notes.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = c.warn)
                     }
-                    if (plan.tracks.isEmpty()) Text("没有有效歌曲，请重新选择文件")
+                    if (plan.tracks.isEmpty()) Text("没有有效歌曲，请重新选择文件", style = MaterialTheme.typography.bodyMedium, color = c.warn)
                     preview.entries.take(4).forEach { e ->
                         Text(
                             "• ${e.title} - ${e.artists.joinToString("/")}",

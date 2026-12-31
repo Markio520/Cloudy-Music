@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
@@ -344,6 +345,8 @@ class DownloadManager(
     private val online: (() -> Boolean)? = null,
     /** Installed before restoration. Called under stateMutex on IO, only to retire a cached URL. */
     private val onFileDownloaded: (String) -> Unit = {},
+    /** How long a download removed with [removeUndoable] keeps its partial data. */
+    private val undoWindowMs: Long = 30_000L,
 ) {
     private val appContext = context.applicationContext
     private val externalAudio = (appContext as? com.markio520.cloudymusic.CloudyApp)?.externalAudioCopies
@@ -355,6 +358,8 @@ class DownloadManager(
     private val networkLosses = NetworkLosses()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeConnections = ConcurrentHashMap<String, HttpURLConnection>()
+    /** Tasks out of the list that can still come back, by id; their files must stay. */
+    private val heldForUndo = ConcurrentHashMap<String, Removed>()
 
     @Volatile
     private var localLibraryChangedListener: (() -> Unit)? = onLocalLibraryChanged
@@ -436,6 +441,8 @@ class DownloadManager(
                 _tasks.value = restored
                 refreshDownloadedKeys(restored)
             }
+            // Parts held for an 撤销 when the app ended belong to no task any more. Before anything new starts.
+            if (loaded?.complete == true) deleteOrphanParts(restored)
             restoredState.complete(Unit)
             // A corrupt task list proves nothing about which covers are orphaned.
             if (loaded?.complete == true) runCatching { deleteOrphanCovers() }
@@ -578,6 +585,7 @@ class DownloadManager(
             var extraQueued = 0
             var extraDownloaded = 0
             var acceptedCount = 0
+            var acceptedIds = emptySet<String>()
             stateMutex.withLock {
                 val current = _tasks.value
                 val activeKeys = current.filter { it.isActive }.mapTo(HashSet()) { it.trackIdentityKey }
@@ -596,6 +604,7 @@ class DownloadManager(
                     }
                 }
                 acceptedCount = accepted.size
+                acceptedIds = accepted.mapTo(HashSet()) { it.id }
                 if (accepted.isNotEmpty()) {
                     val acceptedKeys = accepted.mapTo(HashSet()) { it.trackIdentityKey }
                     val retained = current.filterNot {
@@ -612,8 +621,10 @@ class DownloadManager(
                     enqueuedCount = acceptedCount,
                     skippedQueuedCount = summary.skippedQueuedCount + extraQueued,
                     skippedDownloadedCount = summary.skippedDownloadedCount + extraDownloaded,
+                    enqueuedIds = acceptedIds,
                 )
             }
+            return@withContext summary.copy(enqueuedIds = acceptedIds)
         }
         summary
     }
@@ -712,6 +723,81 @@ class DownloadManager(
             refreshMobileDataPromptLocked()
             scheduleDownloads()
         }
+    }
+
+    private class Removed(val task: DownloadTask, val index: Int)
+
+    /**
+     * [cancelTask] with a way back: the task leaves the list at once, its partial data only when
+     * [undoWindowMs] has passed. The returned action puts it back where it was.
+     */
+    fun removeUndoable(taskId: String): () -> Unit {
+        var removed: Removed? = null
+        control {
+            val taken = stateMutex.withLock {
+                val current = _tasks.value
+                val index = current.indexOfFirst { it.id == taskId }
+                if (index < 0) return@withLock null
+                val entry = Removed(current[index], index)
+                // Held before the job is stopped: its own cleanup looks here.
+                heldForUndo[taskId] = entry
+                stopJob(taskId)
+                updateTasksLocked(current.filterNot { it.id == taskId }, persist = true)
+                entry
+            } ?: return@control
+            removed = taken
+            scope.launch {
+                delay(undoWindowMs)
+                control { stateMutex.withLock { dropHeld(taken) } }
+            }
+            refreshMobileDataPromptLocked()
+            scheduleDownloads()
+        }
+        // Controls run in the order they were asked for, so [removed] is set by the time this one runs.
+        return { control { restore(removed) } }
+    }
+
+    /** Under [stateMutex]. The time to undo this removal is over. */
+    private fun dropHeld(removed: Removed) {
+        val id = removed.task.id
+        if (!heldForUndo.remove(id, removed)) return
+        // A finished download's library song still uses its cover and lyrics.
+        if (removed.task.status != DownloadStatus.COMPLETED && _tasks.value.none { it.id == id }) deleteLeftovers(id)
+    }
+
+    private suspend fun restore(removed: Removed?) {
+        if (removed == null) return
+        val old = removed.task
+        val restored = stateMutex.withLock {
+            if (heldForUndo[old.id] !== removed) return@withLock false
+            val current = _tasks.value
+            // The same song was asked for again meanwhile: that task stands.
+            if (current.any { it.trackIdentityKey == old.trackIdentityKey && (it.isActive || it.hasCompletedFile) }) {
+                dropHeld(removed)
+                return@withLock true
+            }
+            val part = File(downloadTmpDir, "${old.id}.part")
+            val back = if (old.status == DownloadStatus.DOWNLOADING) {
+                old.waitForNetwork(if (part.exists()) part.length() else 0L)
+            } else {
+                old
+            }
+            heldForUndo.remove(old.id)
+            updateTasksLocked(current.toMutableList().apply { add(removed.index.coerceAtMost(size), back) }, persist = true)
+            true
+        }
+        if (!restored) {
+            _notices.emit("撤销时间已过")
+            return
+        }
+        refreshMobileDataPromptLocked()
+        scheduleDownloads()
+    }
+
+    private fun deleteOrphanParts(tasks: List<DownloadTask>) {
+        val wanted = tasks.mapTo(HashSet()) { "${it.id}.part" }
+        downloadTmpDir.listFiles { file -> file.name.endsWith(".part") && file.name !in wanted }
+            ?.forEach { it.delete() }
     }
 
     /** Does not wait: the job may be inside a request that takes seconds to give up. */
@@ -980,6 +1066,7 @@ class DownloadManager(
         val protectedParts = _tasks.value
             .filter { it.isActive }
             .mapTo(HashSet()) { "${it.id}.part" }
+        heldForUndo.keys.forEach { protectedParts.add("$it.part") }
         CacheDirectoryPolicy.clearDirContentsSafely(playbackCacheDir, appContext.cacheDir)
         CacheDirectoryPolicy.clearDirContentsSafely(
             targetDir = downloadTmpDir,
@@ -1042,7 +1129,9 @@ class DownloadManager(
             }
         } finally {
             withContext(NonCancellable) {
-                stateMutex.withLock { if (_tasks.value.none { it.id == taskId }) deleteLeftovers(taskId) }
+                stateMutex.withLock {
+                    if (!heldForUndo.containsKey(taskId) && _tasks.value.none { it.id == taskId }) deleteLeftovers(taskId)
+                }
             }
         }
     }

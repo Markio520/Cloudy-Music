@@ -192,6 +192,8 @@ data class BatchEnqueueSummary(
     val skippedLocalCount: Int = 0,
     val skippedNotDownloadableCount: Int = 0,
     val totalRequested: Int = 0,
+    /** Tasks this call put in the list. */
+    val enqueuedIds: Set<String> = emptySet(),
 ) {
     fun toUserMessage(): String {
         val parts = mutableListOf<String>()
